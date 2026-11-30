@@ -1,4 +1,8 @@
-﻿## [0.4.4] - 2026-12-01
+﻿## [0.4.5] - 2026-12-01
+
+- The service logs DuckDB's effective memory_limit at start (DuckDB memory limit memory_limit=3.7 GiB for the 4 GB default), so the cap is observable instead of assumed.
+
+## [0.4.4] - 2026-12-01
 
 - Go heap profiling is the only live-memory reader left; JVM/JFR and native allocator readers were removed.
 - `duckdb_memory_limit` default raised to 4GB (a ceiling, not a reservation).

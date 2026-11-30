@@ -5137,6 +5137,15 @@ fn tune_connection(conn: &Connection, path: &Path, cfg: &StoreConfig) -> Result<
             warn!("skipping DuckDB setting `{sql}`: {err}");
         }
     }
+    // Read the effective value back rather than trusting the SET: an operator
+    // who wonders whether the 4 GB cap is live should find the answer in the
+    // log, not in the source.
+    match conn.query_row("SELECT current_setting('memory_limit')", [], |row| {
+        row.get::<_, String>(0)
+    }) {
+        Ok(limit) => info!(memory_limit = %limit, "DuckDB memory limit"),
+        Err(err) => warn!(%err, "could not read DuckDB's memory limit back"),
+    }
     Ok(())
 }
 
