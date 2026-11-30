@@ -76,7 +76,21 @@ pub const MAX_SCAN_ROWS: usize = 2_000_000;
 /// worst case is the old latency and never an OOM. Two million stacks is around
 /// a hundred megabytes, which is the same order as the ingest-side frame cache
 /// and well under the default DuckDB memory limit.
-const DICT_CACHE_ROWS: usize = 2_000_000;
+///
+/// Set to zero, which disables the cache entirely: a large cluster querying a
+/// 24 h window grew both caches to their two-million-row ceiling, charged
+/// hundreds of megabytes per tenant to a pod whose limit is 4 GiB, and took the
+/// node down with it. Residency is now zero and every read pays a dictionary
+/// scan; the ceiling is the knob to re-enable it (`DICT_CACHE_ENABLED` follows).
+const DICT_CACHE_ROWS: usize = 0;
+
+/// Whether the residency cache in (`stacks_by_id`, `frames_by_id`) is on.
+///
+/// One switch governs all four touch points — restoring from disk, saving to
+/// disk, inserting after a scan, and the completeness watermarks — because a
+/// cache that restores or advances a watermark while refusing to insert would
+/// answer "that id does not exist" for rows it simply did not keep.
+const DICT_CACHE_ENABLED: bool = DICT_CACHE_ROWS > 0;
 
 /// How many prepared statements each read connection keeps.
 ///
@@ -3062,6 +3076,18 @@ impl Store {
     /// carries its own completeness watermarks —so a stale or missing file only
     /// means more ids are fetched from Parquet.
     fn restore_dict_cache(&self) {
+        if !DICT_CACHE_ENABLED {
+            // The file is pure cache, so leaving it behind only means the next
+            // process that turns the cache back on restores stale entries. Drop
+            // it, and reclaim the disk it was holding on a tenant that is no
+            // longer allowed to keep the rows in memory (117 MiB on the tenant
+            // that motivated this).
+            let path = self.dict_cache_path();
+            if std::fs::remove_file(&path).is_ok() {
+                info!(path = %path.display(), "discarded the dictionary cache; residency caching is off");
+            }
+            return;
+        }
         let path = self.dict_cache_path();
         let bytes = match std::fs::read(&path) {
             Ok(bytes) => bytes,
@@ -3127,6 +3153,9 @@ impl Store {
     /// the rename leaves the previous file intact, which is why the write goes
     /// through a temp file at all.
     fn save_dict_cache(&self) {
+        if !DICT_CACHE_ENABLED {
+            return;
+        }
         let started = std::time::Instant::now();
         let cache = DictCache {
             version: DICT_CACHE_VERSION,

@@ -6,6 +6,25 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html): the
 `0.x` series may still change the HTTP surface between minor versions, and the
 Rust API follows the same rule.
 
+## [0.3.4] - 2026-11-30
+
+### Changed
+
+- **The dictionary residency cache is off.** `DICT_CACHE_ROWS` is now `0` and
+  `DICT_CACHE_ENABLED` follows it, so a read never keeps `stack_id -> frames`
+  or `frame_id -> row` in memory. On a large cluster a 24 h flamegraph or
+  service map rode both caches to their two-million-row ceiling, charged
+  hundreds of megabytes per tenant to a pod with a 4 GiB limit, and took the
+  node down with it.
+- Median resident set on the `disk` tenant went from 497 MB to 123 MB
+  (cgroup `anon` 453 MB to 71 MB), and `cache/dictionaries.bin` (118 MB per
+  tenant) is deleted on startup when the cache is off.
+- The cost is one dictionary scan per uncached query: flamegraph and top went
+  from 13.5 ms to about 120 ms, and the scan is fixed — a 24 h window measures
+  the same 119 ms as a one-hour window because it is bounded by the number of
+  Parquet files, not by the rows inside them. Service map is unaffected
+  (16 ms, it reads the network tables).
+
 ## [0.3.3] - 2026-11-27
 
 ### Added
