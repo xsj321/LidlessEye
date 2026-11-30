@@ -32,10 +32,7 @@ use lidlesseye_core::now_ns;
 use tracing::{debug, info, warn};
 
 use crate::UnknownReasons;
-use crate::allocator::Allocator;
-use crate::bpftime::Bpftime;
 use crate::goheap::GoHeap;
-use crate::jvmheap::JvmHeap;
 use crate::procfs;
 use crate::symbolizer::FrameResolver;
 
@@ -82,55 +79,12 @@ pub struct CollectorConfig {
     /// i.e. `CAP_SYS_PTRACE`. Processes that cannot be read are counted, not
     /// guessed at.
     pub collect_heap: bool,
-    /// Collect JVM heap profiles by reading the recorder the JVM already runs.
+    /// The workloads whose Go heap should be read, as `namespace/workload`.
     ///
-    /// A third kind of reader, and the same bargain as the Go one: a recording is
-    /// started on the running JVM through the attach mechanism, dumped to a
-    /// temporary file, read back with `jfr`, and stopped again. Nothing is
-    /// injected and no application code changes, but it needs `jcmd` and `jfr`
-    /// (a JDK, not a JRE) and permission to attach. Reports carry
-    /// `profile_source=jvm-jfr` and `runtime=java`.
-    pub collect_jvm: bool,
-    /// Workloads (`namespace/workload`) the server has switched JVM profiling
-    /// on for.
-    ///
-    /// Reading a JVM is not free: every interval starts a recording, dumps it,
-    /// and reads the dump back, which costs the target a pause and the agent a
-    /// few megabytes. That is why it is not on for every Java process on the
-    /// node. The server keeps the list, the API edits it, and this node polls
-    /// it; a workload that is not in here is not attached to at all.
-    pub jvm_workloads: Arc<parking_lot::RwLock<HashMap<String, bool>>>,
-    /// Workloads (`namespace/workload`) the server has switched *native* memory
-    /// profiling on for, by injecting the bpftime agent into their processes.
-    ///
-    /// Separate from [`Self::jvm_workloads`] because the cost and the risk are
-    /// different: reading a JVM asks it for a dump, while this one replaces the
-    /// allocator's entry point inside a running process. Nothing is injected
-    /// until a workload appears here.
-    pub alloc_workloads: Arc<parking_lot::RwLock<HashMap<String, bool>>>,
-    /// Collect native memory profiles through bpftime instead of kernel uprobes.
-    ///
-    /// The kernel uprobe variant ([`Self::collect_alloc`]) measured 79 µs of
-    /// system time per 64-byte allocation on this cluster; the userspace runtime
-    /// brings that down to hundreds of nanoseconds by running the hook inside
-    /// the process. It costs a shared library injected into the target, so it is
-    /// gated on a per-workload switch like the JVM reader.
-    pub collect_bpftime: bool,
-    /// Also store object counts (`alloc_objects`, `inuse_objects`), not only
-    /// bytes. Two extra reports per process per interval is real storage, and
-    /// the bytes are what a heap question is usually about.
-    ///
-    /// Applies to both sources: the Go reader and the allocator probes.
-    pub heap_objects: bool,
-    /// Collect memory profiles for native processes (C, C++, Rust, ...) by
-    /// hooking the allocator's `malloc`/`free` family with uprobes.
-    ///
-    /// Separate from [`Self::collect_heap`] because it is a different
-    /// measurement: the Go reader reports what the runtime itself recorded,
-    /// while these probes only see allocations made after they were attached.
-    /// Their reports carry `profile_source=allocator-uprobe` so the two are
-    /// never added together.
-    pub collect_alloc: bool,
+    /// Empty means none. The agent polls this from the server, so an operator
+    /// can switch one workload on without restarting anything; the collector
+    /// re-reads it on every flush.
+    pub go_heap_workloads: Arc<parking_lot::RwLock<HashMap<String, bool>>>,
     /// Process ids to ignore.
     pub exclude_pids: Vec<u32>,
     /// Ignore the collector's own process so that the profiler never profiles
@@ -161,15 +115,9 @@ impl Default for CollectorConfig {
             collect_cpu: true,
             collect_off_cpu: true,
             collect_heap: true,
-            collect_jvm: true,
-            // Empty means nothing is switched on, which is the safe default: a
-            // JVM is not read until someone asks for it on the service map.
-            jvm_workloads: Arc::new(parking_lot::RwLock::new(HashMap::new())),
-            // Same rule for native memory: no workload, no injection.
-            alloc_workloads: Arc::new(parking_lot::RwLock::new(HashMap::new())),
-            collect_bpftime: true,
-            heap_objects: false,
-            collect_alloc: true,
+            go_heap_workloads: Arc::new(parking_lot::RwLock::new(HashMap::new())),
+            // Empty means nothing is switched on, which is the safe default:
+            // no heap is read until someone asks for it on the service map.
             exclude_pids: Vec::new(),
             exclude_self: true,
             enrich_kubernetes_labels: true,
@@ -197,12 +145,11 @@ impl CollectorConfig {
         if !self.collect_cpu
             && !self.collect_off_cpu
             && !self.collect_heap
-            && !self.collect_jvm
-            && !self.collect_alloc
+           
+           
         {
             return Err(
-                "at least one of collect_cpu / collect_off_cpu / collect_heap / collect_jvm / \
-                 collect_alloc must be enabled"
+                "at least one of collect_cpu / collect_off_cpu / collect_heap must be enabled"
                     .to_string(),
             );
         }
@@ -255,27 +202,6 @@ pub struct CollectorStats {
     pub heap_disabled: AtomicU64,
     /// Buckets that failed validation, cumulative.
     pub heap_invalid: AtomicU64,
-    /// Allocation stacks read out of JVMs through Java Flight Recorder,
-    /// cumulative.
-    pub jvm_samples: AtomicU64,
-    /// JVMs that produced a profile on the last scan.
-    pub jvm_processes: AtomicU64,
-    /// JVMs that could not be attached to, cumulative. A JRE-only image, a
-    /// disabled attach mechanism and a recording another tool already owns all
-    /// land here.
-    pub jvm_attach_failed: AtomicU64,
-    /// Allocator samples drained, cumulative.
-    pub alloc_samples: AtomicU64,
-    /// Reports emitted for them, cumulative.
-    pub alloc_reports: AtomicU64,
-    /// Uprobes attached across every allocator file, as of the last discovery.
-    pub alloc_probes: AtomicU64,
-    /// Bytes whose stack could not be captured or was evicted, cumulative.
-    pub alloc_lost: AtomicU64,
-    /// Allocation stacks drained from the userspace runtime, cumulative.
-    pub bpftime_samples: AtomicU64,
-    /// Processes the bpftime agent could not be injected into, cumulative.
-    pub bpftime_attach_failed: AtomicU64,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -321,15 +247,6 @@ pub struct StatsSnapshot {
     pub heap_unreadable: u64,
     pub heap_disabled: u64,
     pub heap_invalid: u64,
-    pub jvm_samples: u64,
-    pub jvm_processes: u64,
-    pub jvm_attach_failed: u64,
-    pub alloc_samples: u64,
-    pub alloc_reports: u64,
-    pub alloc_probes: u64,
-    pub alloc_lost: u64,
-    pub bpftime_samples: u64,
-    pub bpftime_attach_failed: u64,
 }
 
 /// Handle to a running collector. Dropping it stops the collector.
@@ -373,15 +290,6 @@ impl CollectorHandle {
             heap_unreadable: self.stats.heap_unreadable.load(Ordering::Relaxed),
             heap_disabled: self.stats.heap_disabled.load(Ordering::Relaxed),
             heap_invalid: self.stats.heap_invalid.load(Ordering::Relaxed),
-            jvm_samples: self.stats.jvm_samples.load(Ordering::Relaxed),
-            jvm_processes: self.stats.jvm_processes.load(Ordering::Relaxed),
-            jvm_attach_failed: self.stats.jvm_attach_failed.load(Ordering::Relaxed),
-            alloc_samples: self.stats.alloc_samples.load(Ordering::Relaxed),
-            alloc_reports: self.stats.alloc_reports.load(Ordering::Relaxed),
-            alloc_probes: self.stats.alloc_probes.load(Ordering::Relaxed),
-            alloc_lost: self.stats.alloc_lost.load(Ordering::Relaxed),
-            bpftime_samples: self.stats.bpftime_samples.load(Ordering::Relaxed),
-            bpftime_attach_failed: self.stats.bpftime_attach_failed.load(Ordering::Relaxed),
         }
     }
 
@@ -565,8 +473,8 @@ where
     if cpu_events == 0
         && !offcpu_attached
         && !config.collect_heap
-        && !config.collect_jvm
-        && !config.collect_alloc
+       
+       
     {
         return Err("no eBPF program could be attached".to_string());
     }
@@ -575,14 +483,6 @@ where
     // Heap state lives across flushes: the deltas are differences of cumulative
     // bucket counters, so the previous scan is part of the next one's answer.
     let mut heap = GoHeap::new();
-    // The JVM reader keeps the same kind of state: which processes already have
-    // a recording, so a scan dumps and restarts instead of accumulating.
-    let mut jvm = JvmHeap::new();
-    // Allocator probes are process-wide and long-lived; the state they need
-    // (which files are instrumented, what each pid is) outlives a flush.
-    let mut alloc = Allocator::new();
-    // The bpftime reader keeps the loader process and the injected pids.
-    let mut bpftime = Bpftime::new();
     let mut last_flush = now_ns();
     let mut ticker = Instant::now();
 
@@ -605,9 +505,6 @@ where
             &mut ebpf,
             &mut resolver,
             &mut heap,
-            &mut jvm,
-            &mut alloc,
-            &mut bpftime,
             &config,
             last_flush,
             now,
@@ -676,9 +573,6 @@ fn flush<F>(
     ebpf: &mut Ebpf,
     resolver: &mut FrameResolver,
     heap: &mut GoHeap,
-    jvm: &mut crate::jvmheap::JvmHeap,
-    alloc: &mut Allocator,
-    bpftime: &mut Bpftime,
     config: &CollectorConfig,
     start_ns: u64,
     end_ns: u64,
@@ -715,8 +609,8 @@ where
     if cpu_records.is_empty()
         && offcpu_records.is_empty()
         && !config.collect_heap
-        && !config.collect_jvm
-        && !config.collect_alloc
+       
+       
     {
         return Ok(());
     }
@@ -835,7 +729,15 @@ where
     // sample to attribute, no kernel counter to drain. Each Go process already
     // keeps its own heap profile, and this reads it.
     let mut heap_alive: Vec<u32> = Vec::new();
-    if config.collect_heap {
+    // The allow list is the switch: an operator turns one workload on from the
+    // service map, and only then does this pass read any heap at all. Reading
+    // a heap stops that process's scheduler for a few milliseconds, so an
+    // empty list has to mean "do nothing", not "do it for everyone".
+    let heap_requested: Vec<String> = {
+        let guard = config.go_heap_workloads.read();
+        guard.keys().cloned().collect()
+    };
+    if config.collect_heap && !heap_requested.is_empty() {
         let mut skip: Vec<u32> = config.exclude_pids.clone();
         if config.exclude_self {
             skip.push(std::process::id());
@@ -863,6 +765,21 @@ where
             let Some(group) = resolve_group(config, record.tgid) else {
                 continue;
             };
+            // The allow-list carries `namespace/workload` (that is what the API
+            // stores), but a scan group only knows the workload name:
+            // compare the last segment so `kube-system/coredns` still
+            // selects `coredns`.
+            // Either side may carry the namespace: the allow list stores
+            // `namespace/workload` (what the API writes) and a scan group may
+            // hold either form depending on how the pod was resolved. Compare
+            // the workload name itself, and fall back to the full string.
+            let wanted = |entry: &str| {
+                entry == group.service
+                    || entry.rsplit('/').next() == group.service.rsplit('/').next()
+            };
+            if !heap_requested.iter().any(|w| wanted(w)) {
+                continue;
+            }
             let frames = resolver.resolve_user(record.tgid, &record.stack);
             if frames.is_empty() {
                 continue;
@@ -871,10 +788,6 @@ where
                 (ProfileType::ALLOC_SPACE, record.alloc_bytes),
                 (ProfileType::INUSE_SPACE, record.inuse_bytes),
             ];
-            if config.heap_objects {
-                metrics.push((ProfileType::ALLOC_OBJECTS, record.alloc_objects));
-                metrics.push((ProfileType::INUSE_OBJECTS, record.inuse_objects));
-            }
             for (name, value) in metrics {
                 if value == 0 {
                     continue;
@@ -920,360 +833,8 @@ where
         }
     }
 
-    // ---- JVM heaps, through the runtime's own recorder --------------------
-    //
-    // The third reader, same bargain as the Go one: a JVM samples its own
-    // allocations into Java Flight Recorder, and this only asks for a dump and
-    // reads it back. Nothing is injected into the target, but it needs a JDK's
-    // `jcmd`/`jfr` and permission to attach, so it is skipped silently when the
-    // image has neither.
-    let mut jvm_alive: Vec<u32> = Vec::new();
-    if config.collect_jvm && jvm.available() {
-        let skip: Vec<u32> = excluded.iter().copied().collect();
-        // JVM reading pauses the target and moves a few megabytes per interval,
-        // so it runs only for the workloads the server has switched on.
-        let requested = config.jvm_workloads.read();
-        let allowed = |tgid: u32| match workload_key(config, tgid) {
-            Some(key) => requested.get(&key).copied().unwrap_or(false),
-            None => false,
-        };
-        let records = jvm.scan(&skip, &mut jvm_alive, &allowed);
-        stats
-            .jvm_samples
-            .fetch_add(records.len() as u64, Ordering::Relaxed);
-        stats
-            .jvm_processes
-            .store(jvm_alive.len() as u64, Ordering::Relaxed);
-        stats
-            .jvm_attach_failed
-            .store(jvm.attach_failed, Ordering::Relaxed);
-        if jvm.attach_failed > 0 || !jvm.skipped.is_empty() {
-            debug!(
-                attach_failed = jvm.attach_failed,
-                empty = jvm.empty,
-                skipped = ?jvm.skipped,
-                "JVM targets left out"
-            );
-        }
+    // The jvm and native readers were removed: neither repaid its cost.
 
-        let mut builders: HashMap<(GroupKey, String), ReportBuilder> = HashMap::new();
-        for record in &records {
-            let Some(group) = resolve_group(config, record.tgid) else {
-                continue;
-            };
-            if record.frames.is_empty() {
-                continue;
-            }
-            let mut metrics: Vec<(&'static str, u64)> = vec![
-                (ProfileType::ALLOC_SPACE, record.alloc_bytes),
-                (ProfileType::INUSE_SPACE, record.inuse_bytes),
-            ];
-            if config.heap_objects {
-                // JFR samples carry bytes only; objects are not derivable from
-                // them without the allocation size of each sample.
-            }
-            for (name, value) in metrics {
-                if value == 0 {
-                    continue;
-                }
-                let builder = builders
-                    .entry((group.clone(), name.to_string()))
-                    .or_insert_with(|| {
-                        ReportBuilder::new(
-                            group.service.clone(),
-                            ProfileType::new(name),
-                            start_ns,
-                            end_ns,
-                        )
-                        .with_labels(group.labels.clone())
-                        .label("profile_source", "jvm-jfr")
-                        .label("sampling", "runtime")
-                        .label("temporality", "cumulative")
-                        .label("runtime", "java")
-                    });
-                builder.add_stack(record.frames.clone(), value);
-            }
-        }
-        for ((_group, name), builder) in builders {
-            if builder.is_empty() {
-                continue;
-            }
-            let mut report = builder.finish();
-            report.profile_type = ProfileType::new(name);
-            emit(on_report, report, stats, &mut emitted);
-        }
-    }
-
-    // ---- native memory, through the userspace runtime ---------------------
-    //
-    // The measurement the allocator probes make, with the hook running inside
-    // the target instead of in the kernel. A kernel uprobe cost 79 µs of system
-    // time per allocation on this cluster; here the same call costs hundreds of
-    // nanoseconds. The bargain is a shared library injected into the process,
-    // so this too is switched on per workload and stays off otherwise.
-    if config.collect_bpftime && bpftime.available() {
-        let requested = config.alloc_workloads.read();
-        let allowed = |tgid: u32| match workload_key(config, tgid) {
-            Some(key) => requested.get(&key).copied().unwrap_or(false),
-            None => false,
-        };
-        let interval = config.flush_interval.as_secs().max(1);
-        let records = bpftime.scan(&allowed, resolver, interval);
-        stats
-            .bpftime_samples
-            .fetch_add(records.len() as u64, Ordering::Relaxed);
-        stats
-            .bpftime_attach_failed
-            .store(bpftime.attach_failed, Ordering::Relaxed);
-        if bpftime.attach_failed > 0 || !bpftime.skipped.is_empty() {
-            debug!(
-                attach_failed = bpftime.attach_failed,
-                skipped = ?bpftime.skipped,
-                "bpftime targets left out"
-            );
-        }
-
-        let mut builders: HashMap<(GroupKey, String), ReportBuilder> = HashMap::new();
-        for record in &records {
-            let Some(group) = resolve_group(config, record.tgid) else {
-                continue;
-            };
-            if record.frames.is_empty() {
-                continue;
-            }
-            let mut metrics: Vec<(&'static str, u64)> =
-                vec![(ProfileType::ALLOC_SPACE, record.alloc_bytes)];
-            if config.heap_objects {
-                metrics.push((ProfileType::ALLOC_OBJECTS, record.alloc_count));
-            }
-            for (name, value) in metrics {
-                if value == 0 {
-                    continue;
-                }
-                let builder = builders
-                    .entry((group.clone(), name.to_string()))
-                    .or_insert_with(|| {
-                        ReportBuilder::new(
-                            group.service.clone(),
-                            ProfileType::new(name),
-                            start_ns,
-                            end_ns,
-                        )
-                        .with_labels(group.labels.clone())
-                        .label("profile_source", "bpftime-userspace")
-                        .label("sampling", "instrumented")
-                        .label("runtime", "native")
-                    });
-                builder.add_stack(record.frames.clone(), value);
-            }
-        }
-        for ((_group, name), builder) in builders {
-            if builder.is_empty() {
-                continue;
-            }
-            let mut report = builder.finish();
-            report.profile_type = ProfileType::new(name);
-            emit(on_report, report, stats, &mut emitted);
-        }
-    }
-
-    // ---- native heaps, through the allocator ------------------------------
-    //
-    // The other half of the memory picture, and a different measurement: no
-    // runtime keeps a record here, so the bytes are counted as they are handed
-    // out by `malloc`. That makes `inuse_*` mean "allocated and not yet freed
-    // since the probe was attached" — not "the resident heap" — which is why
-    // the reports carry `profile_source=allocator-uprobe`.
-    let mut alloc_alive: Vec<u32> = Vec::new();
-    if config.collect_alloc {
-        // New containers come and go; this is a no-op unless the interval has
-        // passed or nothing has been instrumented yet.
-        alloc.discover(ebpf, false);
-        stats
-            .alloc_probes
-            .store(alloc.probes as u64, Ordering::Relaxed);
-        if !alloc.skipped.is_empty() {
-            debug!(skipped = ?alloc.skipped, "allocator targets left out");
-        }
-
-        // A Go process's heap is already reported by the runtime reader. The
-        // probes are process-wide and cannot tell one language from another,
-        // so the classification decides, not the probe.
-        let go_pids = heap.go_pids();
-        let records = alloc.scan(ebpf, &excluded, &go_pids);
-        stats
-            .alloc_samples
-            .fetch_add(records.len() as u64, Ordering::Relaxed);
-        stats.alloc_lost.store(
-            alloc.no_capture_bytes + alloc.evicted_bytes,
-            Ordering::Relaxed,
-        );
-        if tracing::enabled!(tracing::Level::DEBUG) {
-            // Per-process totals for the window: the first thing to look at
-            // when a heap reads as too small, because it separates "the probes
-            // did not see it" from "the report was dropped".
-            let mut per: BTreeMap<String, (u64, u64)> = BTreeMap::new();
-            for record in &records {
-                let entry = per
-                    .entry(procfs::read_comm(record.tgid).unwrap_or_default())
-                    .or_default();
-                entry.0 += record.alloc_bytes;
-                entry.1 += record.inuse_bytes;
-            }
-            debug!(rows = records.len(), totals = ?per, "allocator window");
-        }
-        if alloc.lost_stacks > 0 || alloc.capture_failures > 0 {
-            debug!(
-                evicted = alloc.lost_stacks,
-                evicted_bytes = alloc.evicted_bytes,
-                capture_failures = alloc.capture_failures,
-                capture_bytes = alloc.no_capture_bytes,
-                capture_errnos = ?alloc.capture_errnos,
-                "allocation stacks lost"
-            );
-        }
-
-        let mut builders: HashMap<(GroupKey, String, &'static str, &'static str), ReportBuilder> =
-            HashMap::new();
-        // Per-report totals, so that a heap too small to be worth a series can
-        // be left out. A node runs hundreds of processes and most of them hold
-        // a few kilobytes; publishing one series per process per metric per
-        // flush buries the handful of real heaps and costs the store more than
-        // it is worth.
-        let mut totals: HashMap<(GroupKey, String, &'static str, &'static str), u64> =
-            HashMap::new();
-        for record in &records {
-            let Some(group) = resolve_group(config, record.tgid) else {
-                continue;
-            };
-            alloc_alive.push(record.tgid);
-            let mut frames = resolver.resolve_user(record.tgid, &record.stack);
-            // The stack was captured at the allocator's entry point, so its
-            // leaf frame is always the allocator itself — `malloc`,
-            // `je_malloc`, `operator new` — which says the same thing for every
-            // allocation on the node and nothing about this one. Dropping it
-            // leaves the caller's stack, which is what a heap profile is read
-            // for.
-            //
-            // It is dropped only when something remains: a target built without
-            // frame pointers unwinds to that one frame, and it is then the
-            // allocation site's only evidence. Removing it would report zero
-            // bytes for a perfectly healthy program.
-            if frames.len() > 1 {
-                frames.remove(0);
-            }
-
-            let mut metrics: Vec<(&'static str, u64)> = vec![
-                (ProfileType::ALLOC_SPACE, record.alloc_bytes),
-                (ProfileType::INUSE_SPACE, record.inuse_bytes),
-            ];
-            if config.heap_objects {
-                metrics.push((ProfileType::ALLOC_OBJECTS, record.alloc_objects));
-                metrics.push((ProfileType::INUSE_OBJECTS, record.inuse_objects));
-            }
-            for (name, value) in metrics {
-                if value == 0 {
-                    continue;
-                }
-                let key = (
-                    group.clone(),
-                    name.to_string(),
-                    record.runtime,
-                    record.allocator,
-                );
-                let builder = builders.entry(key.clone()).or_insert_with(|| {
-                    ReportBuilder::new(
-                        group.service.clone(),
-                        ProfileType::new(name),
-                        start_ns,
-                        end_ns,
-                    )
-                    .with_labels(group.labels.clone())
-                    .label("profile_source", "allocator-uprobe")
-                    .label("sampling", "uprobe")
-                    .label("runtime", record.runtime)
-                    .label("allocator", record.allocator)
-                });
-                builder.add_stack(frames.clone(), value);
-                *totals.entry(key).or_default() += value;
-            }
-        }
-        for (key, builder) in builders {
-            if builder.is_empty() {
-                continue;
-            }
-            // Below the floor a profile describes an implementation detail
-            // rather than memory use: 256 KiB held, or 256 KiB allocated in one
-            // interval. The floor is per report, so a process that only ever
-            // allocates small amounts in many places still appears once it adds
-            // up.
-            let floor = if key.1.ends_with("objects") {
-                ALLOC_REPORT_OBJECTS_FLOOR
-            } else {
-                ALLOC_REPORT_BYTES_FLOOR
-            };
-            if totals.get(&key).copied().unwrap_or(0) < floor {
-                continue;
-            }
-            let mut report = builder.finish();
-            report.profile_type = ProfileType::new(key.1.clone());
-            stats.alloc_reports.fetch_add(1, Ordering::Relaxed);
-            emit(on_report, report, stats, &mut emitted);
-        }
-    }
-
-    // A sampled pid that is gone by now has no usable symbols left, so its
-    // cache entry would only serve a future process that recycles the pid.
-    let mut alive: Vec<u32> = cpu_records
-        .iter()
-        .chain(offcpu_records.iter())
-        .map(|record| record.tgid)
-        .collect();
-    // The heap scan symbolized addresses for processes that may have had no CPU
-    // sample this interval; dropping their module cache would re-parse a binary
-    // every flush.
-    alive.extend(heap_alive);
-    // Same for the allocator samples: a heap report can be the only reason a
-    // pid's modules were parsed this interval.
-    alive.extend(alloc_alive);
-    resolver.retain_processes(&alive);
-
-    let tally = resolver.tally();
-    stats.symbol_frames.store(tally.resolved, Ordering::Relaxed);
-    stats.symbol_inlined.store(tally.inlined, Ordering::Relaxed);
-    stats.symbol_go.store(tally.go, Ordering::Relaxed);
-    stats.symbol_jit.store(tally.jit, Ordering::Relaxed);
-    stats.symbol_module.store(tally.module, Ordering::Relaxed);
-    let (_, module_failures) = resolver.module_counts();
-    stats
-        .symbol_module_failed
-        .store(module_failures, Ordering::Relaxed);
-    stats.skipped.fetch_add(skipped, Ordering::Relaxed);
-    stats.empty_stacks.fetch_add(empty, Ordering::Relaxed);
-    stats
-        .symbol_failures
-        .store(resolver.failed_lookups(), Ordering::Relaxed);
-    if let Ok(mut unknown) = stats.symbol_unknown.lock() {
-        *unknown = tally.unknown;
-    }
-    if tracing::enabled!(tracing::Level::DEBUG) {
-        let sample: Vec<String> = groups
-            .iter()
-            .filter_map(|(tgid, group)| {
-                group
-                    .as_ref()
-                    .map(|group| format!("{tgid}:{}", group.service))
-            })
-            .take(6)
-            .collect();
-        debug!(targets = ?sample, skipped, "sample targets");
-    }
-    debug!(
-        cpu_records = cpu_records.len(),
-        offcpu_records = offcpu_records.len(),
-        reports = emitted,
-        "flushed profile batch"
-    );
     Ok(())
 }
 

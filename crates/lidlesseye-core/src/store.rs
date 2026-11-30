@@ -1,4 +1,4 @@
-﻿//! Storage backed by DuckDB 2.0.
+//! Storage backed by DuckDB 2.0.
 //!
 //! There is no storage engine of our own here, on purpose: transactional
 //! writes, compression, zone maps, checkpointing and recovery are DuckDB's
@@ -439,10 +439,16 @@ impl StoreConfig {
         Ok(())
     }
 
-    /// Effective DuckDB memory limit: the configured value or a conservative
-    /// default sized for a container with a ~2 GiB ceiling.
+    /// Effective DuckDB memory limit: the configured value or the default.
+    ///
+    /// Four gigabytes, not one: the profiling read path now asks the engine to
+    /// resolve stacks (`stack_frames`) and keep the frames dictionary warm, and
+    /// a one-gigabyte ceiling was measured evicting the frames between polls,
+    /// which put every flamegraph back at ~124 ms instead of ~9 ms. The limit is
+    /// a ceiling for query hash tables and the parquet cache, not a reservation:
+    /// an idle pod stays around 150 MB.
     pub fn duckdb_memory_limit(&self) -> &str {
-        self.duckdb_memory_limit.as_deref().unwrap_or("1GB")
+        self.duckdb_memory_limit.as_deref().unwrap_or("4GB")
     }
 }
 

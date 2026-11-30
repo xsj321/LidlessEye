@@ -59,7 +59,6 @@ pub mod k8s;
 pub mod netmap;
 pub mod publisher;
 #[cfg(target_os = "linux")]
-pub mod shim;
 
 pub use publisher::{PublisherConfig, PublisherHandle};
 
@@ -138,9 +137,6 @@ pub struct Builder {
     collect_cpu: bool,
     collect_off_cpu: bool,
     collect_heap: bool,
-    collect_jvm: bool,
-    heap_objects: bool,
-    collect_alloc: bool,
     enrich_kubernetes_labels: bool,
     k8s_pod_metadata: bool,
     k8s_pod_refresh: Duration,
@@ -189,9 +185,6 @@ impl Default for Builder {
             collect_cpu: true,
             collect_off_cpu: true,
             collect_heap: true,
-            collect_jvm: true,
-            heap_objects: false,
-            collect_alloc: true,
             enrich_kubernetes_labels: true,
             k8s_pod_metadata: true,
             k8s_pod_refresh: Duration::from_secs(30),
@@ -417,30 +410,6 @@ impl Builder {
         self
     }
 
-    /// Read JVM heap profiles out of Java Flight Recorder.
-    ///
-    /// A JVM samples its own allocations, so this starts a recording on the
-    /// running process, dumps it and reads it back: nothing is injected into
-    /// the target. It needs jcmd and jfr on PATH (a JDK, not a JRE) and
-    /// permission to attach, and is skipped silently where either is missing.
-    pub fn collect_jvm(mut self, enabled: bool) -> Self {
-        self.collect_jvm = enabled;
-        self
-    }
-
-    /// Profile native heaps (C, C++, Rust, ...) by hooking the allocator's
-    /// `malloc`/`free` family with uprobes.
-    pub fn collect_alloc(mut self, enabled: bool) -> Self {
-        self.collect_alloc = enabled;
-        self
-    }
-
-    /// Also store allocation / in-use object counts, not only bytes.
-    pub fn heap_objects(mut self, enabled: bool) -> Self {
-        self.heap_objects = enabled;
-        self
-    }
-
     /// Attach the `k8s_*` labels derived from each process's cgroup.
     pub fn enrich_kubernetes_labels(mut self, enabled: bool) -> Self {
         self.enrich_kubernetes_labels = enabled;
@@ -539,9 +508,9 @@ impl Builder {
                 collect_cpu: self.collect_cpu,
                 collect_off_cpu: self.collect_off_cpu,
                 collect_heap: self.collect_heap,
-                collect_jvm: self.collect_jvm,
-                heap_objects: self.heap_objects,
-                collect_alloc: self.collect_alloc,
+                go_heap_workloads: std::sync::Arc::new(parking_lot::RwLock::new(
+                    std::collections::HashMap::new(),
+                )),
                 enrich_kubernetes_labels: self.enrich_kubernetes_labels,
                 // The pod UID comes from the cgroup labels, so asking the API
                 // without them would be a request per interval and no names.

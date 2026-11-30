@@ -299,17 +299,19 @@ amespace/workload`, the same identifier a map node carries, so a
  * switch flipped on a node names exactly one entry.
  */
 export interface DirectivesPayload {
-  /** Workloads whose JVM Flight Recorder is read. */
+  /** Workloads whose Go heap is read, as `namespace/workload`. */
   workloads: string[];
-  /** Workloads whose processes get the bpftime agent injected. */
-  alloc_workloads?: string[];
   /** Every entry with its kind. */
-  directives?: { workload: string; kind: "jvm" | "alloc" }[];
+  directives?: { workload: string; kind: "go_heap" }[];
   /**
-   * Whether the native reader behind `alloc_workloads` can actually report
-   * samples. When it cannot, the panel keeps its switch hidden.
+   * The readers the server offers. Only the Go heap reader exists: the JVM and
+   * native ones were removed after measurement, and naming that here keeps the
+   * panel from drawing a switch that cannot deliver.
    */
-  native_memory?: { supported: boolean; reason?: string };
+  readers?: {
+    go_heap?: { cost?: string; default?: string };
+    unsupported?: string[];
+  };
 }
 
 /** One workload's allocation profile and the evidence behind it. */

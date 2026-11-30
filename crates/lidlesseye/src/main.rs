@@ -1,4 +1,4 @@
-//! The `lidlesseye` command line tool.
+﻿//! The `lidlesseye` command line tool.
 
 use std::collections::BTreeMap;
 use std::collections::HashMap;
@@ -10,8 +10,6 @@ use std::time::Duration;
 use anyhow::{Context, bail};
 use clap::{Args, Parser, Subcommand};
 use lidlesseye::core::{ProfileType, QueryOptions, Selector, StoreConfig};
-use lidlesseye::ebpf::k8s::PodMeta;
-use lidlesseye::k8s::ShimOutcome;
 use lidlesseye::{Builder, PublisherConfig};
 
 #[derive(Debug, Parser)]
@@ -45,34 +43,8 @@ enum Command {
     Query(QueryArgs),
     /// Verify every tenant database and its stack/frame references.
     Fsck(FsckArgs),
-    /// Read allocator samples from bpftime and post them as folded profiles.
-    ///
-    /// Runs inside the profiled pod as an ephemeral container: bpftime needs
-    /// the target's PID namespace, `/dev/shm` and libc image, and an ephemeral
-    /// container is the only way to get all three without injecting into a
-    /// separate address space.
-    BpftimeShim(ShimArgs),
     /// Print build and platform information.
     Info,
-}
-
-#[derive(Debug, Args)]
-struct ShimArgs {
-    /// Server base URL, e.g. `http://le-disk-lidlesseye:4040`.
-    #[arg(long, default_value = "http://127.0.0.1:4040")]
-    server: String,
-    /// Tenant the reports belong to (`X-Scope-OrgID`).
-    #[arg(long)]
-    tenant: Option<String>,
-    /// `service_name` stored with every stack, usually the workload.
-    #[arg(long)]
-    service: String,
-    /// How often the loader drains its maps, in seconds.
-    #[arg(long, default_value_t = 30)]
-    interval: u64,
-    /// How often to post what has accumulated, in seconds.
-    #[arg(long, default_value_t = 15)]
-    flush: u64,
 }
 
 #[derive(Debug, Args)]
@@ -220,40 +192,6 @@ struct ServeArgs {
     no_cpu: bool,
     #[arg(long)]
     no_offcpu: bool,
-    /// Do not read Go heap profiles out of each process's runtime.
-    #[arg(long)]
-    no_heap: bool,
-    /// Do not read JVM heap profiles out of Java Flight Recorder.
-    ///
-    /// On by default where it can work: a JVM records its own allocation
-    /// samples, and this only starts a recording, dumps it and reads it back,
-    /// so nothing is injected into the target. It needs `jcmd` and `jfr` on
-    /// `PATH` (a JDK, not a JRE); images without them are skipped silently.
-    #[arg(long)]
-    no_jvm: bool,
-    /// Do not inject the userspace eBPF runtime (bpftime) into native processes.
-    ///
-    /// On by default where the image ships the runtime: the malloc hook then
-    /// runs inside the target, at hundreds of nanoseconds, instead of paying a
-    /// kernel uprobe trap (79 microseconds measured on this cluster). Nothing is
-    /// injected until a workload is switched on from the service map.
-    #[arg(long)]
-    no_bpftime: bool,
-    /// Profile native heaps (C, C++, Rust) by uprobing the allocator's
-    /// `malloc`/`free` for every process on the node.
-    ///
-    /// Off by default. The probe fires on every allocation of every glibc
-    /// process on the machine, and a hit costs tens of microseconds: measured
-    /// on this cluster, one 64-byte allocation took 79 s with the probes
-    /// attached against 2.6 s without them. A node running anything
-    /// allocation-heavy  including this server pays that on every object it
-    /// creates, so the sampler's own cost becomes the thing being measured.
-    /// Enable it for a deliberate heap investigation, not permanently.
-    #[arg(long)]
-    alloc: bool,
-    /// Also store allocation and in-use object counts, not only bytes.
-    #[arg(long)]
-    heap_objects: bool,
     /// Do not attach the `k8s_*` labels derived from each process's cgroup.
     #[arg(long)]
     no_k8s_labels: bool,
@@ -295,40 +233,6 @@ struct CollectArgs {
     no_cpu: bool,
     #[arg(long)]
     no_offcpu: bool,
-    /// Do not read Go heap profiles out of each process's runtime.
-    #[arg(long)]
-    no_heap: bool,
-    /// Do not read JVM heap profiles out of Java Flight Recorder.
-    ///
-    /// On by default where it can work: a JVM records its own allocation
-    /// samples, and this only starts a recording, dumps it and reads it back,
-    /// so nothing is injected into the target. It needs `jcmd` and `jfr` on
-    /// `PATH` (a JDK, not a JRE); images without them are skipped silently.
-    #[arg(long)]
-    no_jvm: bool,
-    /// Do not inject the userspace eBPF runtime (bpftime) into native processes.
-    ///
-    /// On by default where the image ships the runtime: the malloc hook then
-    /// runs inside the target, at hundreds of nanoseconds, instead of paying a
-    /// kernel uprobe trap (79 microseconds measured on this cluster). Nothing is
-    /// injected until a workload is switched on from the service map.
-    #[arg(long)]
-    no_bpftime: bool,
-    /// Profile native heaps (C, C++, Rust) by uprobing the allocator's
-    /// `malloc`/`free` for every process on the node.
-    ///
-    /// Off by default. The probe fires on every allocation of every glibc
-    /// process on the machine, and a hit costs tens of microseconds: measured
-    /// on this cluster, one 64-byte allocation took 79 s with the probes
-    /// attached against 2.6 s without them. A node running anything
-    /// allocation-heavy  including this server pays that on every object it
-    /// creates, so the sampler's own cost becomes the thing being measured.
-    /// Enable it for a deliberate heap investigation, not permanently.
-    #[arg(long)]
-    alloc: bool,
-    /// Also store allocation and in-use object counts, not only bytes.
-    #[arg(long)]
-    heap_objects: bool,
     /// Do not attach the `k8s_*` labels derived from each process's cgroup.
     #[arg(long)]
     no_k8s_labels: bool,
@@ -469,17 +373,6 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         Command::Query(args) => query(args),
         Command::Flush(args) => flush(args).await,
         Command::Fsck(args) => fsck(args),
-    #[cfg(target_os = "linux")]
-    Command::BpftimeShim(args) => lidlesseye::shim::run(lidlesseye::shim::ShimArgs {
-        server: args.server,
-        tenant: args.tenant,
-        service: args.service,
-        interval_secs: args.interval,
-        flush_secs: args.flush,
-    })
-    .await,
-    #[cfg(not(target_os = "linux"))]
-    Command::BpftimeShim(_) => anyhow::bail!("bpftime-shim is only available on Linux"),
         Command::Info => {
             println!("lidlesseye {}", env!("CARGO_PKG_VERSION"));
             println!(
@@ -564,10 +457,7 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
         .flush_interval(parse_duration(&args.flush)?)
         .collect_cpu(!args.no_cpu)
         .collect_off_cpu(!args.no_offcpu)
-        .collect_heap(!args.no_heap)
-        .collect_jvm(!args.no_jvm)
-        .collect_alloc(args.alloc)
-        .heap_objects(args.heap_objects)
+        .collect_heap(true)
         .enrich_kubernetes_labels(!args.no_k8s_labels)
         .k8s_pod_metadata(!args.no_k8s_pod_metadata)
         .k8s_pod_refresh(parse_duration(&args.k8s_pod_refresh)?)
@@ -673,8 +563,11 @@ async fn collect(args: CollectArgs) -> anyhow::Result<()> {
     } else {
         None
     };
-    let jvm_workloads = Arc::new(parking_lot::RwLock::new(HashMap::new()));
-    let alloc_workloads = Arc::new(parking_lot::RwLock::new(HashMap::new()));
+    // The Go heap reader is opt-in per workload. The agent keeps the allow
+    // list the server hands out and the collector consults it on every flush,
+    // so "switched on" is enforced in one place. An empty list means the agent
+    // reads no heaps at all, which is the default.
+    let go_heap_workloads = Arc::new(parking_lot::RwLock::new(HashMap::new()));
     let collector_cfg = lidlesseye::ebpf::CollectorConfig {
         service_name: args.service_name,
         labels,
@@ -682,16 +575,8 @@ async fn collect(args: CollectArgs) -> anyhow::Result<()> {
         flush_interval: parse_duration(&args.flush)?,
         collect_cpu: !args.no_cpu,
         collect_off_cpu: !args.no_offcpu,
-        collect_heap: !args.no_heap,
-        collect_jvm: !args.no_jvm,
-        jvm_workloads: jvm_workloads.clone(),
-        alloc_workloads: alloc_workloads.clone(),
-        // The injected runtime is the replacement for the kernel uprobe reader,
-        // not an addition; `--alloc` still exists for hosts where injection is
-        // not allowed and a kernel probe is the only option.
-        collect_bpftime: !args.no_bpftime,
-        collect_alloc: args.alloc,
-        heap_objects: args.heap_objects,
+        collect_heap: true,
+        go_heap_workloads: go_heap_workloads.clone(),
         enrich_kubernetes_labels: !args.no_k8s_labels,
         pods: pods.clone(),
         ..Default::default()
@@ -703,153 +588,18 @@ async fn collect(args: CollectArgs) -> anyhow::Result<()> {
     // that takes effect within one flush is quick enough to feel immediate.
     {
         let publisher = publisher.clone();
-        let jvm_workloads = jvm_workloads.clone();
-        let alloc_workloads = alloc_workloads.clone();
-        let index = pods.clone();
-        let cluster = lidlesseye::k8s::ClusterApi::in_cluster();
-        let tenant = args.tenant.clone();
-        // The shim image cannot be discovered from inside the pod: the agent
-        // knows its own version, not the tag it was pushed under. Operators set
-        // this once in the DaemonSet, next to the image they deploy.
-        let shim_image = std::env::var("LIDLESSEYE_SIDECAR_IMAGE").ok();
-        if shim_image.is_none() {
-            tracing::warn!(
-                "LIDLESSEYE_SIDECAR_IMAGE is unset: native allocator profiling cannot start"
-            );
-        }
+        let go_heap_workloads = go_heap_workloads.clone();
         tokio::spawn(async move {
             loop {
                 match publisher.directives().await {
-                    Ok((jvm, alloc)) => {
-                        // The guards are scoped tightly: a parking_lot guard is
+                    Ok(workloads) => {
+                        // The guard is scoped tightly: a parking_lot guard is
                         // not `Send`, so holding one across an await makes the
                         // whole task non-Send and `tokio::spawn` refuses it.
-                        {
-                            let mut guard = jvm_workloads.write();
-                            guard.clear();
-                            for workload in jvm {
-                                guard.insert(workload, true);
-                            }
-                        }
-                        {
-                            let mut guard = alloc_workloads.write();
-                            guard.clear();
-                            for workload in &alloc {
-                                guard.insert(workload.clone(), true);
-                            }
-                        }
-                        // One shim per enabled workload, added to a running pod
-                        // of that workload. Ephemeral containers cannot be
-                        // removed, so `ensure_alloc_shim` is idempotent and the
-                        // pod keeps its copy after the switch is turned off
-                        // it sees an empty allow list and goes quiet.
-                        if alloc.is_empty() {
-                            continue;
-                        }
-                        let Some(api) = cluster.as_ref() else {
-                            tracing::warn!("no cluster API: cannot add allocator shims");
-                            continue;
-                        };
-                        let Some(image) = shim_image.as_ref() else {
-                            tracing::warn!(
-                                upstream = 0,
-                                "LIDLESSEYE_SIDECAR_IMAGE is unset; no allocator shims"
-                            );
-                            continue;
-                        };
-                        let Some(index) = index.as_ref() else {
-                            tracing::warn!("no pod index: cannot place allocator shims");
-                            continue;
-                        };
-                        {
-                            // The pod index only knows pods that have been sampled,
-                            // so a workload that is idle (a `sleep` sidecar, a
-                            // service between requests) is missing from it and the
-                            // switch would never reach it. Fall back to the API's
-                            // own pod list before giving up.
-                            let pods = index.snapshot();
-                            let mut api_pods: Option<HashMap<String, PodMeta>> = None;
-                            for workload in &alloc {
-                                let Some((namespace, name)) = workload.split_once('/') else {
-                                    continue;
-                                };
-                                let wanted = |pod: &&PodMeta| {
-                                    pod.namespace == namespace
-                                        && pod.workload.as_deref() == Some(name)
-                                        && pod.phase == "Running"
-                                };
-                                let mut pod = pods.values().find(wanted);
-                                if pod.is_none() {
-                                    if api_pods.is_none() {
-                                        match api.list_all_pods().await {
-                                            Ok(found) => api_pods = Some(found),
-                                            Err(err) => {
-                                                tracing::warn!(
-                                                    error = %err,
-                                                    "cannot list pods from the API to place allocator shims"
-                                                );
-                                            }
-                                        }
-                                    }
-                                    pod = api_pods
-                                        .as_ref()
-                                        .and_then(|pods| pods.values().find(wanted));
-                                }
-                                let Some(pod) = pod else {
-                                    tracing::warn!(
-                                        workload = %workload,
-                                        pods = pods.len(),
-                                        "no running pod for the workload"
-                                    );
-                                    continue;
-                                };
-                                match api
-                                    .ensure_alloc_shim(
-                                        pod,
-                                        image,
-                                        publisher.endpoint(),
-                                        Some(tenant.as_str()),
-                                        workload,
-                                    )
-                                    .await
-                                {
-                                    Ok(ShimOutcome::Started) => {
-                                        tracing::info!(workload = %workload, "allocator shim added")
-                                    }
-                                    Ok(ShimOutcome::Running) => {}
-                                    Ok(ShimOutcome::Exhausted { exit_code, reason }) => {
-                                        // An ephemeral container is never restarted and
-                                        // never removed, so a dead shim cannot be fixed
-                                        // from here -- the pod has to be replaced.
-                                        tracing::warn!(
-                                            workload = %workload,
-                                            pod = %pod.name,
-                                            exit_code,
-                                            reason = %reason,
-                                            "allocator shim is dead and cannot be rebuilt; replace the pod"
-                                        );
-                                        // Saying it only in this log leaves the
-                                        // workload looking switched on and quiet,
-                                        // which is the worst of both answers.
-                                        if let Err(err) = publisher
-                                            .report_reader_degraded(
-                                                workload,
-                                                &pod.name,
-                                                "runtime_dead",
-                                                lidlesseye::core::now_ns(),
-                                            )
-                                            .await
-                                        {
-                                            tracing::warn!(
-                                                "reporting the dead reader for {workload}: {err}"
-                                            );
-                                        }
-                                    }
-                                    Err(err) => {
-                                        tracing::warn!("allocator shim for {workload}: {err}")
-                                    }
-                                }
-                            }
+                        let mut guard = go_heap_workloads.write();
+                        guard.clear();
+                        for workload in workloads {
+                            guard.insert(workload, true);
                         }
                     }
                     Err(err) => {

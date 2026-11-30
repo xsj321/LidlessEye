@@ -22,7 +22,6 @@
 
 /// Go heap profiles, read from the runtime's own bucket chain.
 #[cfg(target_os = "linux")]
-pub mod allocator;
 #[cfg(target_os = "linux")]
 mod collector;
 /// Connection-level accounting from eBPF, for the service map.
@@ -33,8 +32,6 @@ mod collector;
 pub mod conntrack;
 #[cfg(target_os = "linux")]
 pub mod goheap;
-pub mod jvmheap;
-pub mod bpftime;
 #[cfg(target_os = "linux")]
 mod gopclntab;
 /// Pod metadata, keyed by UID, that names the series of a pod.

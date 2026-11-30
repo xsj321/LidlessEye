@@ -210,7 +210,7 @@ export const api = {
     ),  setProfilingDirective: (
     workload: string,
     enabled: boolean,
-    kind: "jvm" | "alloc" = "jvm",
+    kind: "go_heap" = "go_heap",
     signal?: AbortSignal,
   ) =>
     request<DirectivesPayload>("/api/v1/profiling/directives", undefined, {

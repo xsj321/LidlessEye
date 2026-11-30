@@ -1238,14 +1238,9 @@ pub async fn profiling_directives(
 ) -> Result<Json<Value>, ApiError> {
     state.authorize(&headers)?;
     let all = state.inner.directives.list();
-    let jvm: Vec<String> = all
+    let workloads: Vec<String> = all
         .iter()
-        .filter(|(_, kind)| kind == crate::directives::KIND_JVM)
-        .map(|(name, _)| name.clone())
-        .collect();
-    let alloc: Vec<String> = all
-        .iter()
-        .filter(|(_, kind)| kind == crate::directives::KIND_ALLOC)
+        .filter(|(_, kind)| kind == crate::directives::KIND_GO_HEAP)
         .map(|(name, _)| name.clone())
         .collect();
     let entries: Vec<Value> = all
@@ -1253,23 +1248,21 @@ pub async fn profiling_directives(
         .map(|(name, kind)| json!({ "workload": name, "kind": kind }))
         .collect();
     Ok(Json(json!({
-        "workloads": jvm,
-        "alloc_workloads": alloc,
+        // `workloads` is what the agents poll: the set of workloads whose Go
+        // heap they should read. An empty set means they read nothing.
+        "workloads": workloads,
         "directives": entries,
-        // The userspace malloc reader is wired end to end: an ephemeral
-        // container is added to the workload's pod, the probe is injected into
-        // its glibc processes, and the samples land as `alloc_space` with
-        // `profile_source=bpftime-userspace`. Switching it on is still a
-        // deliberate act, because the agent writes into another container's
-        // processes, so the panel asks for confirmation first.
-        "native_memory": {
-            "supported": true,
-            "requirements": [
-                "the target image needs a dynamic glibc (musl and static binaries are skipped)",
-                "glibc 2.38 or newer, and libelf.so.1 present in the target image",
-                "the agent needs RBAC for pods/ephemeralcontainers in the target namespace",
-            ],
-            "risk": "the reader injects a library into the target processes; a fragile process can crash",
+        // Only the Go runtime is offered. The JVM and userspace allocator
+        // readers were removed after measurement: the JVM dump paused the
+        // target for far longer than the profile was worth, and the allocator
+        // probe cost 79 us per allocation inside the pod. Saying that here
+        // stops a client from rendering a switch that cannot deliver.
+        "readers": {
+            "go_heap": {
+                "cost": "the target's scheduler stops for a few milliseconds per flush",
+                "default": "off; switch it on per workload",
+            },
+            "unsupported": ["jvm", "native_alloc"],
         },
     })))
 }
@@ -1291,11 +1284,15 @@ pub async fn profiling_directive_set(
             "`workload` must be `namespace/name`",
         ));
     }
-    let kind = body.kind.unwrap_or_else(|| crate::directives::KIND_JVM.to_string());
-    if kind != crate::directives::KIND_JVM && kind != crate::directives::KIND_ALLOC {
-        return Err(ApiError::bad_request(
-            "`kind` must be `jvm` or `alloc`",
-        ));
+    // One switch, so an old client sending `jvm` or `alloc` is refused rather
+    // than silently accepted as a Go heap read.
+    let kind = crate::directives::KIND_GO_HEAP;
+    if let Some(requested) = body.kind.as_deref() {
+        if requested != kind {
+            return Err(ApiError::bad_request(
+                "`kind` must be `go_heap`; the jvm and native readers were removed",
+            ));
+        }
     }
     let list = state
         .inner
@@ -1365,7 +1362,7 @@ pub async fn memory_coverage(
         .directives
         .list()
         .into_iter()
-        .filter(|(_, kind)| kind == crate::directives::KIND_ALLOC)
+        .filter(|(_, kind)| kind == crate::directives::KIND_GO_HEAP)
         .map(|(name, _)| name)
         .collect();
 

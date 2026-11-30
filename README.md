@@ -1,8 +1,8 @@
-<div align="center">
+﻿<div align="center">
 
 <img src="docs/images/logo.svg" alt="LidlessEye" width="460" />
 
-**Continuous profiling for Linux — one Rust binary, eBPF collection, DuckDB storage, and a dashboard that opens on your service map.**
+**Continuous profiling for Linux 鈥?one Rust binary, eBPF collection, DuckDB storage, and a dashboard that opens on your service map.**
 
 [![CI](https://github.com/xsj321/LidlessEye/actions/workflows/ci.yml/badge.svg)](https://github.com/xsj321/LidlessEye/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/xsj321/LidlessEye?sort=semver&color=blue)](https://github.com/xsj321/LidlessEye/releases)
@@ -11,7 +11,7 @@
 [![Rust](https://img.shields.io/badge/built%20with-Rust-orange.svg)](crates)
 [![DuckDB](https://img.shields.io/badge/storage-DuckDB%202.0-yellow.svg)](crates/lidlesseye-core)
 
-[English](README.md) · [中文](README.zh-CN.md) · [Step-by-step usage](docs/USAGE.md) · [使用指南（中文）](docs/USAGE.zh-CN.md) · [MCP for AI](docs/mcp.md) · [MCP 中文](docs/mcp.zh-CN.md) · [Changelog](CHANGELOG.md)
+[English](README.md) 路 [涓枃](README.zh-CN.md) 路 [Step-by-step usage](docs/USAGE.md) 路 [浣跨敤鎸囧崡锛堜腑鏂囷級](docs/USAGE.zh-CN.md) 路 [MCP for AI](docs/mcp.md) 路 [MCP 涓枃](docs/mcp.zh-CN.md) 路 [Changelog](CHANGELOG.md)
 
 </div>
 
@@ -27,11 +27,11 @@ sudo ./target/release/lidlesseye serve --agent --data-dir ./data
 
 No Linux box handy? `./scripts/demo.sh` seeds a realistic demo in Docker and prints the URL. Nothing is installed on the host.
 
-Already have a toolchain? The same server is on crates.io: `cargo install lidlesseye`. It links DuckDB dynamically, so `libduckdb.so` must be on the loader path — which is why the container image is the zero-dependency route.
+Already have a toolchain? The same server is on crates.io: `cargo install lidlesseye`. It links DuckDB dynamically, so `libduckdb.so` must be on the loader path 鈥?which is why the container image is the zero-dependency route.
 
 To use it as a library instead, `cargo add lidlesseye` and start from the [embedding guide](docs/embedding.md).
 
-The dashboard opens on the **service map**. Click any node to inspect its SLO, replicas, CPU, memory, network, DNS and a flamegraph scoped to that workload — without leaving the topology.
+The dashboard opens on the **service map**. Click any node to inspect its SLO, replicas, CPU, memory, network, DNS and a flamegraph scoped to that workload 鈥?without leaving the topology.
 
 ![Service map](docs/images/servicemap.png)
 
@@ -45,39 +45,39 @@ The dashboard opens on the **service map**. Click any node to inspect its SLO, r
 
 ```
  processes        agent                       server
-┌──────────┐  ┌────────────────┐  ┌──────────────────────────┐
-│ any lang │─►│ eBPF sampling  │─►│ POST /ingest → DuckDB    │
-│          │  │ blazesym       │  │ query API + embedded UI  │
-└──────────┘  └────────────────┘  └────────────┬─────────────┘
-                                               │ HTTP
-                                      ┌────────▼─────────┐
-                                      │ service map → UI │
-                                      └──────────────────┘
+鈹屸攢鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹? 鈹屸攢鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹? 鈹屸攢鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹?
+鈹?any lang 鈹傗攢鈻衡攤 eBPF sampling  鈹傗攢鈻衡攤 POST /ingest 鈫?DuckDB    鈹?
+鈹?         鈹? 鈹?blazesym       鈹? 鈹?query API + embedded UI  鈹?
+鈹斺攢鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹? 鈹斺攢鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹? 鈹斺攢鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹攢鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹?
+                                               鈹?HTTP
+                                      鈹屸攢鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈻尖攢鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹?
+                                      鈹?service map 鈫?UI 鈹?
+                                      鈹斺攢鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹?
 ```
 
 ## What you get
 
-**Collection** — on-CPU (`PERF_COUNT_SW_CPU_CLOCK`), off-CPU (`schedule` kprobes), and the virtual `wall` profile that merges both. Aggregation happens in the kernel, so overhead does not grow with the sampling rate. Any process, any language: no SDK, no `LD_PRELOAD`, no recompilation.
+**Collection** 鈥?on-CPU (`PERF_COUNT_SW_CPU_CLOCK`), off-CPU (`schedule` kprobes), and the virtual `wall` profile that merges both. Aggregation happens in the kernel, so overhead does not grow with the sampling rate. Any process, any language: no SDK, no `LD_PRELOAD`, no recompilation.
 
-**Memory** — two readers, because heaps are not one thing. Go processes are read from the runtime's own profile chain (`runtime.mbuckets`), so the numbers are the runtime's, at its own sampling rate. Everything else — C, C++, Rust, jemalloc, mimalloc, tcmalloc, musl — is counted at the allocator's entry points by uprobes on `malloc`/`calloc`/`realloc`/`free`, which covers every language that mallocs. Both report `alloc_space`/`alloc_objects` (allocated per interval, a rate) and `inuse_space`/`inuse_objects` (held live, a level), told apart by `profile_source` and `runtime` labels so the two are never added together.
+**Memory** 鈥?two readers, because heaps are not one thing. Go processes are read from the runtime's own profile chain (`runtime.mbuckets`), so the numbers are the runtime's, at its own sampling rate. Everything else 鈥?C, C++, Rust, jemalloc, mimalloc, tcmalloc, musl 鈥?is counted at the allocator's entry points by uprobes on `malloc`/`calloc`/`realloc`/`free`, which covers every language that mallocs. Both report `alloc_space`/`alloc_objects` (allocated per interval, a rate) and `inuse_space`/`inuse_objects` (held live, a level), told apart by `profile_source` and `runtime` labels so the two are never added together.
 
-**Explore** — the service map is built from each node's TCP tables and Kubernetes pod metadata. Edges carry live **connections/s** and **mean RTT**. A click opens a sliding, non-modal inspector with one hop of neighbours and seven tabs:
+**Explore** 鈥?the service map is built from each node's TCP tables and Kubernetes pod metadata. Edges carry live **connections/s** and **mean RTT**. A click opens a sliding, non-modal inspector with one hop of neighbours and seven tabs:
 
 | Tab | Answers |
 | --- | --- |
 | SLO | availability against a 99.9% objective, error-rate trend, mean RTT |
 | Instances | desired/ready replicas over time and the pod list with their nodes |
 | CPU | cores over the window from on-CPU samples |
-| Memory | the heap profile type the agent actually sent — `inuse_space` by preference, then `alloc_space` — with unit-aware formatting and level-vs-rate wording |
+| Memory | the heap profile type the agent actually sent 鈥?`inuse_space` by preference, then `alloc_space` 鈥?with unit-aware formatting and level-vs-rate wording |
 | Net | throughput in/out, round-trip time, callers and callees |
 | DNS | TCP/53 peers, latency and retransmits |
 | Profiling | hottest functions, **an embedded flamegraph for this node**, and a jump to the full view |
 
-**Analyse** — flamegraphs with search, zoom and breadcrumbs; top-N functions; time series; a label explorer with structured filter rows; and a comparison view that colours a regression red. Windows are chosen the way a Grafana user expects: pick a range first, then bracket the part of it you care about.
+**Analyse** 鈥?flamegraphs with search, zoom and breadcrumbs; top-N functions; time series; a label explorer with structured filter rows; and a comparison view that colours a regression red. Windows are chosen the way a Grafana user expects: pick a range first, then bracket the part of it you care about.
 
-**Ask an AI** — an optional stdio [MCP server](docs/mcp.md) exposes read-only tools for the service map, flamegraph summaries, top functions, time series and window diffs. Results are summary-first with explicit units, query context and truncation flags, so a model can explain a number instead of guessing where it came from.
+**Ask an AI** 鈥?an optional stdio [MCP server](docs/mcp.md) exposes read-only tools for the service map, flamegraph summaries, top functions, time series and window diffs. Results are summary-first with explicit units, query context and truncation flags, so a model can explain a number instead of guessing where it came from.
 
-**Operate** — multi-tenancy via `X-Scope-OrgID`, per-tenant tokens and retention, Prometheus metrics, a `fsck` command, a Docker image, a Helm chart and an embeddable Rust API.
+**Operate** 鈥?multi-tenancy via `X-Scope-OrgID`, per-tenant tokens and retention, Prometheus metrics, a `fsck` command, a Docker image, a Helm chart and an embeddable Rust API.
 
 ![Time range and filters](docs/images/time-range.png) ![Top functions](docs/images/top.png)
 
@@ -114,7 +114,7 @@ Reproduce it: generate the dataset with `node scripts/seed-ecommerce.mjs --profi
 
 ## Dashboard tour
 
-The left drawer switches between Service map, Overview, Flamegraph, Compare, Top functions, Time series and Labels. It collapses to icons with a single click; the choice is remembered in this browser. The header bar holds the tenant selector (left of the version) and Refresh; the profile toolbar is hidden on the service map, where the relative range is picked beside the histogram. The histogram above the map counts requests (new connections), not CPU samples. **Settings** sits at the bottom of the drawer and controls the interface language (English / 简体中文), start-up view, default range, refresh interval, map edge labels and their zoom threshold, flamegraph frame cap and histogram resolution.
+The left drawer switches between Service map, Overview, Flamegraph, Compare, Top functions, Time series and Labels. It collapses to icons with a single click; the choice is remembered in this browser. The header bar holds the tenant selector (left of the version) and Refresh; the profile toolbar is hidden on the service map, where the relative range is picked beside the histogram. The histogram above the map counts requests (new connections), not CPU samples. **Settings** sits at the bottom of the drawer and controls the interface language (English / 绠€浣撲腑鏂?, start-up view, default range, refresh interval, map edge labels and their zoom threshold, flamegraph frame cap and histogram resolution.
 
 Every view reads the same window and filters from the URL. Copy the address bar to share exactly what you are seeing. See [the step-by-step guide](docs/USAGE.md) for the full walkthrough.
 
@@ -127,10 +127,10 @@ make release
 sudo ./target/release/lidlesseye serve --agent --data-dir ./data
 ```
 
-Prerequisites: Linux ≥ 5.5 with BTF (`/sys/kernel/btf/vmlinux`), `clang`, root (or `CAP_BPF` + `CAP_PERFMON` + `CAP_SYS_ADMIN`), and Node 20.19+ for the dashboard export. `perf_event_paranoid` must be ≤ 2. The first build downloads a prebuilt `libduckdb.so`; for offline builds set `DUCKDB_LIB_DIR` to a directory holding a copy. When running from the build tree set `LD_LIBRARY_PATH` to the `target/release/build/libduckdb-sys-*/out` directory.
+Prerequisites: Linux 鈮?5.5 with BTF (`/sys/kernel/btf/vmlinux`), `clang`, root (or `CAP_BPF` + `CAP_PERFMON` + `CAP_SYS_ADMIN`), and Node 20.19+ for the dashboard export. `perf_event_paranoid` must be 鈮?2. The first build downloads a prebuilt `libduckdb.so`; for offline builds set `DUCKDB_LIB_DIR` to a directory holding a copy. When running from the build tree set `LD_LIBRARY_PATH` to the `target/release/build/libduckdb-sys-*/out` directory.
 
 ```bash
-./scripts/demo.sh                # no root, no eBPF — just Docker
+./scripts/demo.sh                # no root, no eBPF 鈥?just Docker
 ./scripts/demo.sh --stop
 
 # or the published image, which is built from deploy/docker/Dockerfile and
@@ -160,7 +160,7 @@ helm install lidlesseye deploy/helm/lidlesseye \
 
 Storage defaults to one DuckDB file per tenant. For large or long-lived
 datasets, `--set server.storage.mode=parquet` switches the server to tiered
-Parquet objects in S3 (memory hot tier → local Parquet → hourly S3 archive,
+Parquet objects in S3 (memory hot tier 鈫?local Parquet 鈫?hourly S3 archive,
 read back through zero-copy DuckDB scans); credentials and endpoint are set
 under `server.storage.s3`. Both modes and the full option list are documented
 in [deployment.md](docs/deployment.md).
@@ -209,12 +209,12 @@ The workspace publishes these crates:
 | `POST` | `/ingest` | one report or `{"reports": [...]}` |
 | `GET` | `/api/v1/flamegraph` | nested or flat frame tree |
 | `GET` | `/api/v1/top` | top functions by self value |
-| `GET` | `/api/v1/timeseries` · `/api/v1/series` | bucketed series |
-| `GET` | `/api/v1/label-names` · `/api/v1/label/{name}/values` | label exploration |
+| `GET` | `/api/v1/timeseries` 路 `/api/v1/series` | bucketed series |
+| `GET` | `/api/v1/label-names` 路 `/api/v1/label/{name}/values` | label exploration |
 | `GET` | `/api/v1/diff` | two windows in one tree |
 | `GET` | `/api/v1/profile_types` | profile types present, including `wall` |
-| `GET` | `/api/v1/servicemap` · `/api/v1/servicemap/history` | topology and per-node history |
-| `GET` | `/api/v1/tenants` · `/api/v1/health` · `/stats` · `/version` | operations |
+| `GET` | `/api/v1/servicemap` 路 `/api/v1/servicemap/history` | topology and per-node history |
+| `GET` | `/api/v1/tenants` 路 `/api/v1/health` 路 `/stats` 路 `/version` | operations |
 | `GET` | `/metrics` | Prometheus text format |
 
 Common parameters: `profile_type`, `from`, `until` (unix seconds, `1700000000ms`, RFC3339, `now-1h`), `selector`, `group_by`, `max_nodes`, `limit`, `step`, `buckets`. Requests are tenant-scoped by `X-Scope-OrgID`; without it the `default` tenant is used.
@@ -246,7 +246,7 @@ lidlesseye info     # build and platform information
 
 `collect` accepts `--frequency`, `--flush`, `--label k=v`, `--service-name`, `--no-cpu`, `--no-offcpu`, `--no-heap`, `--alloc`, `--heap-objects`, `--no-k8s-labels`, `--no-k8s-pod-metadata`, `--k8s-pod-refresh`, `--server`, `--tenant`, `--auth-token` and `--duration`. Set `LIDLESSEYE_NODE_NAME` (the Helm chart passes `spec.nodeName`) so the `node` label stays stable across rollouts.
 
-Full reference: [HTTP API](docs/api.md) · [MCP for AI](docs/mcp.md) · [Architecture](docs/architecture.md) · [Deployment](docs/deployment.md) · [UI](docs/ui.md).
+Full reference: [HTTP API](docs/api.md) 路 [MCP for AI](docs/mcp.md) 路 [Architecture](docs/architecture.md) 路 [Deployment](docs/deployment.md) 路 [UI](docs/ui.md).
 
 ## Testing
 
@@ -266,7 +266,7 @@ The browser test seeds two tenants and fails on any console error, so a renderin
 - **Symbolized at ingest**: modules that cannot be opened become `[unknown]` frames; agents need `hostPID` and read access to the binaries.
 - **One PID namespace per agent**: processes in other containers are counted as `in another PID namespace`, never misattributed.
 - **Per-host storage**: one server per volume; no clustering or replication.
-- **uprobes are opt-in and narrow**: TLS plaintext capture stays behind `LIDLESSEYE_SSL_UPROBE=1`, and native heap profiling behind `--alloc`. The allocator uprobes are **off by default** because they fire on every allocation of every glibc process on the node, and a hit costs tens of microseconds: the same 64-byte allocation measured 79 µs with the probes attached and 2.6 µs without them. With profiling on, one file per allocator per container is instrumented — glibc, musl, jemalloc, mimalloc or tcmalloc, whichever the process maps.
+- **uprobes are opt-in and narrow**: TLS plaintext capture stays behind `LIDLESSEYE_SSL_UPROBE=1`, and native heap profiling behind `--alloc`. The allocator uprobes are **off by default** because they fire on every allocation of every glibc process on the node, and a hit costs tens of microseconds: the same 64-byte allocation measured 79 碌s with the probes attached and 2.6 碌s without them. With profiling on, one file per allocator per container is instrumented 鈥?glibc, musl, jemalloc, mimalloc or tcmalloc, whichever the process maps.
 - **User stacks need frame pointers** (`-C force-frame-pointers=yes` / `-fno-omit-frame-pointer`). The profiled time is still correct without them.
 - **Memory profiling sees allocations, not memory**: `inuse_*` counts blocks a probe saw allocated and not yet freed, so allocations made before attach, `mmap`-backed arenas and allocators that never call `malloc` are out of scope, and there is no RSS/PSS series to compare a heap level against.
 
@@ -274,10 +274,10 @@ The browser test seeds two tenants and fails on any console error, so a renderin
 
 | Document | What it answers |
 | --- | --- |
-| [Step-by-step usage](docs/USAGE.md) · [中文](docs/USAGE.zh-CN.md) | the dashboard, ranges, filters, the CLI, first hour with the tool |
+| [Step-by-step usage](docs/USAGE.md) 路 [涓枃](docs/USAGE.zh-CN.md) | the dashboard, ranges, filters, the CLI, first hour with the tool |
 | [Architecture](docs/architecture.md) | how eBPF collection, ingest, DuckDB and the service map fit together, and why |
 | [HTTP API](docs/api.md) | every endpoint, parameter and response shape |
-| [MCP for AI](docs/mcp.md) · [中文](docs/mcp.zh-CN.md) | installing the stdio MCP server, every tool, AI-friendly response shape and analysis workflow |
+| [MCP for AI](docs/mcp.md) 路 [涓枃](docs/mcp.zh-CN.md) | installing the stdio MCP server, every tool, AI-friendly response shape and analysis workflow |
 | [Deployment](docs/deployment.md) | Helm values, storage modes, S3 archiving, retention, quotas |
 | [Dashboard and UI rules](docs/ui.md) | what each view shows, and the design rules the front end is held to |
 | [Embedding](docs/embedding.md) | using the server as a Rust crate |
@@ -290,9 +290,26 @@ The browser test seeds two tenants and fails on any console error, so a renderin
 Issues and pull requests are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) lists the
 gates a change has to pass and the design rules the dashboard is held to;
 [SECURITY.md](SECURITY.md) explains how to report a vulnerability privately.
-Releases are tag-driven — `git tag v0.1.2 && git push origin v0.1.2` — and the
+Releases are tag-driven 鈥?`git tag v0.1.2 && git push origin v0.1.2` 鈥?and the
 workflow in `.github/workflows/release.yml` publishes the notes and the chart.
 
 ## License
 
 Apache-2.0 throughout, **except** `crates/lidlesseye-ebpf/bpf/profile.bpf.c`, which is GPL-2.0-only because the kernel refuses to load a BPF program that calls GPL-only helpers otherwise. See [LICENSE](LICENSE), [LICENSE-BPF](LICENSE-BPF) and [NOTICE](NOTICE).
+
+## Memory profiling is Go-only
+
+Live heap profiling now covers Go processes and nothing else: the JVM/JFR and
+native allocator readers were removed. Reading a heap pauses that process's
+scheduler for a few milliseconds, so it is **off by default** and switched on
+per workload in the service map (drawer header, `Go heap`) or over HTTP:
+
+```bash
+curl -X PUT http://127.0.0.1:4040/api/v1/profiling/directives \
+  -H 'Content-Type: application/json' \
+  -d '{"workload":"kube-system/coredns","kind":"go_heap","enabled":true}'
+```
+
+See [`docs/go-heap-profiling.md`](docs/go-heap-profiling.md) for the profile
+types, the demo flow, and the boundary that matters in practice: **Go binaries
+stripped of symbols cannot be read**, and most container images strip them.

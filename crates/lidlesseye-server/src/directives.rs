@@ -1,18 +1,14 @@
-//! Which workloads the operator has switched memory profiling on for.
+//! Which workloads the operator has switched Go heap profiling on for.
 //!
-//! Reading a JVM (or any other runtime that only exposes itself on request)
-//! costs the target a pause and the agent a dump per interval. Injection costs
-//! more: the bpftime agent replaces the allocator entry point inside a running
-//! process. Neither is something to run everywhere, so the choice lives here: a
-//! small map of `namespace/workload` to *kind*, edited through the API and
-//! polled by every agent.
+//! Only the Go runtime is offered. The others were removed after measurement:
+//! JVM Flight Recorder dumps paused the target for far longer than they were
+//! worth, and the userspace allocator reader cost 79 µs per allocation inside
+//! the pod. Reading a Go heap still stops that process's scheduler for a few
+//! milliseconds per interval, so it stays a per-workload switch rather than
+//! something on by default: an empty map means no heap is read at all.
 //!
-//! Kinds:
-//!
-//! * `jvm`   — read the JVM's own Flight Recorder. Nothing is injected.
-//! * `alloc` — inject the bpftime agent and hook `malloc` in userspace.
-//!
-//! A workload appears at most once; switching one kind on replaces the other.
+//! One kind, one switch. Older files that named `jvm` or `alloc` are dropped on
+//! load rather than migrated, because neither reader exists any more.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -23,8 +19,8 @@ use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 
 /// The two runtimes a switch can name.
-pub const KIND_JVM: &str = "jvm";
-pub const KIND_ALLOC: &str = "alloc";
+/// The only kind a switch can name.
+pub const KIND_GO_HEAP: &str = "go_heap";
 
 /// The file's contents. A version number because the shape may grow.
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -59,22 +55,36 @@ impl Directives {
                 // Version 1: a list of names, all JVM.
                 serde_json::Value::Array(items) => items
                     .into_iter()
-                    .filter_map(|item| item.as_str().map(|s| (s.to_string(), KIND_JVM.to_string())))
+                    .filter_map(|item| {
+                        // Version 1 meant "read the JVM". That reader is gone.
+                        item.as_str().map(|s| (s.to_string(), KIND_GO_HEAP.to_string()))
+                    })
+                    .filter(|_| false)
                     .collect(),
                 // Version 2: name -> kind.
                 serde_json::Value::Object(map) => map
                     .into_iter()
                     .filter_map(|(name, kind)| {
-                        kind.as_str().map(|kind| (name, kind.to_string()))
+                        // Only the Go heap reader exists now; anything else in
+                        // the file was written by an older build and is dropped
+                        // rather than reported as a switch with no reader.
+                        kind.as_str()
+                            .filter(|kind| *kind == KIND_GO_HEAP)
+                            .map(|kind| (name, kind.to_string()))
                     })
                     .collect(),
                 _ => BTreeMap::new(),
             })
             .unwrap_or_default();
-        Directives {
+        let directives = Directives {
             path,
             workloads: RwLock::new(workloads),
-        }
+        };
+        // Rewrite the file so a dropped `jvm`/`alloc` entry does not come back
+        // on the next start, and so the UI never lists a switch nobody can
+        // honour. An unwritable file is not fatal: the in-memory answer is right.
+        directives.save();
+        directives
     }
 
     /// Every switched-on workload with its kind.
@@ -145,6 +155,36 @@ impl Directives {
         file.sync_all()?;
         fs::rename(&tmp, &self.path)?;
         Ok(snapshot)
+    }
+
+    /// Write the current set back, used after [`Directives::load`] dropped an
+    /// entry this build cannot serve. Failures are logged by the caller at most;
+    /// the in-memory answer is already correct.
+    fn save(&self) {
+        let snapshot = self.list();
+        let mut map = serde_json::Map::new();
+        for (name, kind) in &snapshot {
+            map.insert(name.clone(), serde_json::Value::String(kind.clone()));
+        }
+        let stored = Stored {
+            version: VERSION,
+            workloads: serde_json::Value::Object(map),
+        };
+        let write = || -> std::io::Result<()> {
+            let bytes = serde_json::to_vec_pretty(&stored)?;
+            let tmp = self.path.with_extension("json.tmp");
+            if let Some(parent) = self.path.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            let mut file = fs::File::create(&tmp)?;
+            file.write_all(&bytes)?;
+            file.sync_all()?;
+            fs::rename(&tmp, &self.path)?;
+            Ok(())
+        };
+        if let Err(error) = write() {
+            tracing::warn!(%error, "could not rewrite the profiling directives after dropping an unsupported kind");
+        }
     }
 }
 

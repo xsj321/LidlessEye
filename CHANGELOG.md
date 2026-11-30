@@ -1,3 +1,11 @@
+﻿## [0.4.4] - 2026-12-01
+
+- Go heap profiling is the only live-memory reader left; JVM/JFR and native allocator readers were removed.
+- `duckdb_memory_limit` default raised to 4GB (a ceiling, not a reservation).
+- `profiling/directives` keeps a single `go_heap` kind; stale `jvm`/`alloc` entries are dropped and the file is rewritten on load.
+- Heap requests now match by workload name on either side, so `namespace/workload` in the allow list selects the right scan group.
+- Known boundary: Go binaries stripped of symbols cannot be read; documented in docs/go-heap-profiling.md.
+
 # Changelog
 
 All notable changes to this project are documented here. The format follows
@@ -15,7 +23,7 @@ Rust API follows the same rule.
   engine answer "which frames does this stack have" without this process
   decoding anything.
 - **Flamegraph stacks are now resolved inside DuckDB.** `load_stacks` asks the
-  live window for `SELECT stack_id, frame_id … ORDER BY stack_id, ord` and only
+  live window for `SELECT stack_id, frame_id 鈥?ORDER BY stack_id, ord` and only
   falls back to the blob for rows written before the table existed. Nothing is
   decoded in Rust on the hot path, and the relational read is under 20 ms for a
   full hour.
@@ -55,7 +63,7 @@ needs and put every flamegraph back at 124 ms.
   (cgroup `anon` 453 MB to 71 MB), and `cache/dictionaries.bin` (118 MB per
   tenant) is deleted on startup when the cache is off.
 - The cost is one dictionary scan per uncached query: flamegraph and top went
-  from 13.5 ms to about 120 ms, and the scan is fixed — a 24 h window measures
+  from 13.5 ms to about 120 ms, and the scan is fixed 鈥?a 24 h window measures
   the same 119 ms as a one-hour window because it is bounded by the number of
   Parquet files, not by the rows inside them. Service map is unaffected
   (16 ms, it reads the network tables).
@@ -93,9 +101,9 @@ needs and put every flamegraph back at 124 ms.
 
 - **The flamegraph fills now clear the WCAG AA text-contrast floor.** Measured
   rather than eyeballed: with the label ink at `rgba(12, 10, 8, 0.92)` the old
-  48–58 % lightness band bottomed out at **2.26:1** on the blue end
+  48鈥?8 % lightness band bottomed out at **2.26:1** on the blue end
   (`hsl(245 62% 48%)`), well under the 4.5:1 required for text. The band is
-  66–76 % now, which measures **5.02:1** in the same worst case and still keeps
+  66鈥?6 % now, which measures **5.02:1** in the same worst case and still keeps
   cool hues distinguishable from the warm diff colours.
 
 ## [0.3.0] - 2026-11-27
@@ -139,7 +147,7 @@ needs and put every flamegraph back at 124 ms.
   Relative and Absolute: name an instant (10:20) and the map and the memory page
   both answer for that moment instead of for a range. The window is the five
   minutes before the instant and the instant is held two minutes back when you
-  pick "now", because a batch only counts once it is complete — a window that
+  pick "now", because a batch only counts once it is complete 鈥?a window that
   ended at the current second returned nothing, which is how the first version
   of this shipped and why the map looked empty.
 
@@ -169,14 +177,14 @@ needs and put every flamegraph back at 124 ms.
   `inuse_space` series next to `requested_alloc_bytes`, so a Go or JVM workload
   shows what it currently holds, not only what it ever asked for. Native
   (allocator-sampled) workloads report in-use only when the reader can follow
-  frees, so the column stays `–` instead of a zero that looks measured.
+  frees, so the column stays `鈥揱 instead of a zero that looks measured.
 - **The memory window is echoed back.** `GET /api/v1/memory/coverage` returns
   `from_ns`/`until_ns` and the page prints the window it is describing.
 
 ### Fixed
 
-- **The Memory page ignored the time picker.** It queried `dataRange` — the
-  extent of everything stored — so "Last hour" silently meant "since the
+- **The Memory page ignored the time picker.** It queried `dataRange` 鈥?the
+  extent of everything stored 鈥?so "Last hour" silently meant "since the
   beginning" and cumulative readers (correctly) reported a lifetime total:
   `node-profiles` showed 72 GiB requested over one day under a one-hour label.
   It now asks for the toolbar window and shows it, which makes the number
@@ -254,8 +262,8 @@ A failed write no longer wedges the tenant's DuckDB connection.
 ### Fixed
 
 - A failed write in disk DuckDB mode could leave the tenant's only connection
-  inside an aborted transaction. DuckDB then rejected every later statement —
-  including reads — with `Current transaction is aborted (please ROLLBACK)`, so
+  inside an aborted transaction. DuckDB then rejected every later statement 鈥?
+  including reads 鈥?with `Current transaction is aborted (please ROLLBACK)`, so
   one bad ingest turned into a continuous stream of upload failures and
   `report queue full` drops. All write transactions now clear a stale aborted
   state before `BEGIN` and roll back on every error path, including a failing
@@ -281,7 +289,7 @@ and the multi-language symbolization routes are exercised in one cluster.
   traffic, with a fallback card for service/external peers and old data.
 - Selecting the same absolute or relative window for both sides of a
   comparison could still produce a large increase or decrease. Relative time
-  was resolved twice — once for the request and once for the header — and the
+  was resolved twice 鈥?once for the request and once for the header 鈥?and the
   few milliseconds of drift crossed a batch boundary, which the store counts as
   a whole sample. Both sides now come from one clock snapshot; identical
   windows are covered by a backend regression test and a browser assertion on
@@ -537,7 +545,7 @@ flamegraph and `top` listing in disk mode.
   retention pass read that sentinel as an hour, so its files looked like 1970
   data and the first sweep removed the whole dictionary while the samples that
   referenced it stayed. The result was a flamegraph collapsed to a root node,
-  an empty `top`, and a service map that still worked — the data was gone, not
+  an empty `top`, and a service map that still worked 鈥?the data was gone, not
   the query. `hour=0` is now treated as "no date" for tables without a time
   column, exactly like a file with no hour tag: retention keeps it and only the
   disk cap may evict it, last. Legacy `stacks` files written before dictionaries
@@ -551,7 +559,7 @@ The first write to a cold tenant no longer opens its store on a Tokio worker.
 
 - Ingest, flush and service-map writes called `writable_tenant` inline, and
   that call opens the tenant when it is not loaded yet. In `s3` mode an open
-  lists the prefix and reads every archive footer — tens of seconds. A
+  lists the prefix and reads every archive footer 鈥?tens of seconds. A
   restarted agent sends a burst, so all four workers could park inside the same
   open and the liveness probe timed out: Kubernetes killed a process that was
   only slow, then restarted it into the same cold open. The write path now
@@ -587,7 +595,7 @@ waiting instead of showing a blank panel.
   `0 - size` on free, so a block allocated before the probe attached reads as
   `u64::MAX` once it is released. That value was sent as a profile value, the
   server refused it as implausible, and the agent dropped the whole 64-report
-  batch after nine retries — twenty minutes of a tenant's data could disappear
+  batch after nine retries 鈥?twenty minutes of a tenant's data could disappear
   with no error the operator could see. The counters are clamped at zero.
 - One invalid report no longer rejects its whole upload. The server validates
   per report now and answers with `rejected: [{index, error}]`, keeping the
@@ -604,7 +612,7 @@ were why the dashboard went blank: a 60-second HTTP timeout on `/api/v1/stats`,
 The write path was restructured on top of that. Writes no longer contend for a
 lock: one thread owns the writer connection and takes jobs from a queue, so an
 agent waits in line instead of behind whatever background pass happens to hold the
-connection — and flushing is one of those jobs, sliced small enough to take its
+connection 鈥?and flushing is one of those jobs, sliced small enough to take its
 turn. On the local cluster a ten-tenant install went from "the hot tier never
 drains, queries scan four million rows and the browser shows `INTERRUPT Error:
 Interrupted!`" to a one-hour map in under a second.
@@ -613,15 +621,15 @@ Interrupted!`" to a one-hour map in under a second.
 
 - The hot tier could not drain on a tenant that kept receiving reports. Flushing
   tried the writer for 500 ms and skipped the tick "to stay out of the way of
-  queries", but under steady ingest the writer is never free for 500 ms — every
-  append is a writer transaction — so the pass never ran. The tier grew to four
-  million rows, every query had to scan them (11–14 s for one hour of data on the
+  queries", but under steady ingest the writer is never free for 500 ms 鈥?every
+  append is a writer transaction 鈥?so the pass never ran. The tier grew to four
+  million rows, every query had to scan them (11鈥?4 s for one hour of data on the
   local cluster), wide windows hit the 60 s HTTP ceiling, and the queue of agents
   waiting for the writer reached 30 s and answered 503. Flushing is now a job on
   the same queue as ingest, so it always gets a turn, and it moves at most 200 000
   rows per turn so the reports behind it still commit promptly. Dictionaries
-  (`stacks`, `frames`) stay hot while a backlog remains — they are deduplicated by
-  id, and deleting one that a published sample still names would lose a symbol —
+  (`stacks`, `frames`) stay hot while a backlog remains 鈥?they are deduplicated by
+  id, and deleting one that a published sample still names would lose a symbol 鈥?
   and are flushed whole by the pass that finishes the backlog.
 - One slow query cancelled every other query in flight. The per-request watchdog
   interrupted *all* read connections, so the dashboard's map and histogram died
@@ -639,7 +647,7 @@ Interrupted!`" to a one-hour map in under a second.
   total (1e18), and reports are summed with `checked_add`.
 - A canonical table was
   `SELECT * FROM t_hot UNION ALL BY NAME SELECT * FROM read_parquet([every file])`.
-  DuckDB must open the footer of every path it is given — over the network for S3 —
+  DuckDB must open the footer of every path it is given 鈥?over the network for S3 鈥?
   so a one-hour query over eight days of history paid for all eight days, on every
   dashboard poll. Files are now indexed by the epoch hour of the data they hold and
   each query names only the hours its window can touch; a one-hour window names one
@@ -650,7 +658,7 @@ Interrupted!`" to a one-hour map in under a second.
   151 times in a minute. Both are now on, per connection.
 - `SET http_timeout=15000` was meant to be 15 seconds; DuckDB reads the unit as
   seconds, so it was 4.16 hours. A half-open S3 socket therefore held a connection
-  for hours and the query watchdog could not break the blocking read — "restart the
+  for hours and the query watchdog could not break the blocking read 鈥?"restart the
   server and it works again". Now 15 seconds, with `http_retries=2`.
 - Reads shared one `Mutex<Connection>` with ingest and flush, so a wide scan queued
   every other request until the 60-second HTTP deadline. Reads now use a pool of
@@ -659,21 +667,21 @@ Interrupted!`" to a one-hour map in under a second.
   settings are re-applied per slot. Interrupts are aimed only at readers, never at
   the writer.
 - `/api/v1/stats`, `/api/v1/tenants` and `/metrics` each ran `COUNT(*)` plus
-  `COUNT(DISTINCT …)` over the full archive on the request path. The counts,
+  `COUNT(DISTINCT 鈥?` over the full archive on the request path. The counts,
   sums and time bounds are now a per-tenant aggregate that is read once and then
   *maintained*: an append folds its own row in before it gives the writer back, a
   prune subtracts the rows it just deleted (and recounts only when retention
   removed whole files, whose rows cannot be read any more), and flushing,
   compaction, archiving and service-map windows leave it alone (they move the
   same rows, or touch tables the aggregate does not cover). Reading it is a
-  mutex and a clone — no scan, no TTL. Counting under
+  mutex and a clone 鈥?no scan, no TTL. Counting under
   the writer is what makes it exact: there is no instant in which a batch is
   committed but not yet counted, so the recount cannot overlap an append and
   lose it. An earlier cut of this counted on a read clone and cached the result
   afterwards, which dropped exactly those batches (the dashboard was one short
   until the cache expired); `a_poll_during_ingest_never_undercounts` now pins
   it. The distinct-series count has no exact incremental form, so it stays a
-  scan on a ten-minute clock — that scan alone measured 11 s on a
+  scan on a ten-minute clock 鈥?that scan alone measured 11 s on a
   4-million-row tenant and used to stall one poll per minute. `bind()` no longer
   computes tenant totals before it starts serving, which was failing the
   liveness probe in a ten-tenant cluster; a background task warms the aggregate
@@ -682,13 +690,13 @@ Interrupted!`" to a one-hour map in under a second.
   so the pod was killed and restarted in a loop before it ever served. Two causes:
   object discovery issued twelve LISTs per tenant (two patterns per table), and
   tenants were opened one after another. Discovery is now a single
-  `glob('{base}/*/*.parquet')` — one LIST for the prefix plus one per table, which
-  is also why archived keys are flat — and tenants open four at a time. Measured
+  `glob('{base}/*/*.parquet')` 鈥?one LIST for the prefix plus one per table, which
+  is also why archived keys are flat 鈥?and tenants open four at a time. Measured
   on the local two-node cluster: 119 s for ten tenants instead of timing out.
   Opening a tenant no longer holds the registry lock either, so one slow tenant
   cannot block the others.
 - Ingest waited on the writer with no timeout. Behind a slow scan that turned into
-  75–313 second lock waits, agent upload timeouts, retries and `report queue full`.
+  75鈥?13 second lock waits, agent upload timeouts, retries and `report queue full`.
   Ingest now waits at most 30 seconds and answers `503` with `Retry-After`, which
   the agent already treats as retryable.
 - `load_stacks` and `load_frames` staged rows into one fixed-name temporary table.
@@ -705,7 +713,7 @@ Interrupted!`" to a one-hour map in under a second.
 
 - `stacks` is sharded by the hour of the samples that name it, like every other
   table. It is a dictionary with no timestamp of its own, so it used to be
-  written to `hour=0` and mounted for *every* window — a one-hour flamegraph read
+  written to `hour=0` and mounted for *every* window 鈥?a one-hour flamegraph read
   the entire dictionary history, 57 MB across 63 objects for the eight-day tenant
   on the local cluster, which is where the extra ten seconds per flamegraph and
   per `top` went. Stack ids are allocated per batch rather than deduplicated
@@ -719,17 +727,17 @@ Interrupted!`" to a one-hour map in under a second.
 - Writes go through one writer thread and a FIFO queue instead of a mutex.
   DuckDB serialises write transactions anyway, so the only real choice is who
   waits, and a mutex made every caller hold a thread and a request slot while it
-  queued — while a background pass could not get in at all. `Store::append` and
+  queued 鈥?while a background pass could not get in at all. `Store::append` and
   `append_servicemap` now enqueue and wait for the answer, so the commit is still
   synchronous and a caller that gets `Ok` has its batch on disk; what changed is
   that the wait is a queue position rather than "however long a flush holds the
   connection". The queue is bounded at 512 jobs and a producer that cannot be
   admitted in 30 s gets `503` with `Retry-After`, which is the same signal the
   agent already retries on. `Store::open` keeps the direct path for tests and
-  embedded use; `Store::open_shared` — what the tenant registry uses — starts the
+  embedded use; `Store::open_shared` 鈥?what the tenant registry uses 鈥?starts the
   thread.
 - New Parquet writes are sharded into `hour=<n>/` directories locally, and named
-  `hour=<n>-part-<stamp>.parquet` on S3 — flat, because a `glob()` resolves one
+  `hour=<n>-part-<stamp>.parquet` on S3 鈥?flat, because a `glob()` resolves one
   directory at a time and an `hour=<n>/` prefix cost one LIST per archived hour
   at start-up (twelve LISTs per tenant became one per table). Files from every
   earlier release (`h<hour>-<stamp>-<rows>.parquet`,
@@ -744,7 +752,7 @@ Interrupted!`" to a one-hour map in under a second.
 
 No schema change: the DuckDB database is in-memory and nothing durable changed
 shape, so upgrading is an image swap. Existing local directories and S3 objects
-are indexed at startup exactly as before — the index is rebuilt by scanning the
+are indexed at startup exactly as before 鈥?the index is rebuilt by scanning the
 local tree and by one `glob()` per prefix, so a fresh pod against an existing
 bucket still sees its history.
 
@@ -756,8 +764,8 @@ Remove an S3 option that could not do what it claimed.
 
 - 0.1.17 added `--s3-max-parts-per-file` for endpoints that reject multipart
   uploads. DuckDB's httpfs always writes through `CreateMultipartUpload`,
-  `UploadPart` and `CompleteMultipartUpload` — there is no single-PUT code path
-  — and the default `s3_uploader_max_filesize` made even a one-part setting
+  `UploadPart` and `CompleteMultipartUpload` 鈥?there is no single-PUT code path
+  鈥?and the default `s3_uploader_max_filesize` made even a one-part setting
   invalid. The CLI flag, env var, Helm value and the setting itself are
   removed. `docs/deployment.md` now states the real requirement: an
   S3-compatible endpoint must implement multipart uploads, and a PUT-only test
@@ -814,7 +822,7 @@ immutable Parquet files; DuckDB is now the in-process query engine over both.
   agents can retry instead of silently writing data that may be lost.
 - `server.storage.flushInterval` (CLI `--flush-interval`, default `10s`) is the
   hot tier's RPO. `POST /api/v1/flush` requests an immediate flush from the
-  running server, and `lidlesseye flush --server …` calls that endpoint. CLI
+  running server, and `lidlesseye flush --server 鈥 calls that endpoint. CLI
   `ingest --data-dir` flushes before it exits, because another process cannot
   see the first process's in-memory hot tier.
 
@@ -842,7 +850,7 @@ immutable Parquet files; DuckDB is now the in-process query engine over both.
 This volume migration is one-way: an older server cannot read the Parquet-only
 layout. Snapshot the PVC before upgrading, canary on a copy, and roll back by
 restoring that snapshot rather than by redeploying the old image. See
-`docs/deployment.md` → “Canary and rollback” for the full checklist.
+`docs/deployment.md` 鈫?鈥淐anary and rollback鈥?for the full checklist.
 
 ## [Unreleased]
 
@@ -858,7 +866,7 @@ liveness probe.
   `/api/v1/labels`, `/api/v1/label/{name}/values`) ran their DuckDB query as a
   plain blocking call inside the async handler. The runtime has four worker
   threads, so four concurrent panel refreshes owned all of them and nothing
-  else could be polled — including `/api/v1/health`, which reads no store at
+  else could be polled 鈥?including `/api/v1/health`, which reads no store at
   all. The probe timed out, kubelet restarted the container (`exitCode 137`),
   and every request that had been waiting came back as the 60 s request
   timeout. All store reads now run off the runtime like the other query
@@ -886,7 +894,7 @@ liveness probe.
   re-read and re-compressed the whole hour before failing identically, so a
   bucket that rejects multipart uploads turned the compaction tick into a
   permanent full-time scan. Failures now trip a per-tenant circuit breaker with
-  exponential backoff (10 min → 20 min → 1 h), one failed hour no longer aborts
+  exponential backoff (10 min 鈫?20 min 鈫?1 h), one failed hour no longer aborts
   the rest of the pass, and the log names the table, hour and retry delay.
 - Background maintenance (hot flush, local compaction, S3 archive, retention)
   yields to queries: it waits at most half a second for the connection and
@@ -903,7 +911,7 @@ liveness probe.
   cached snapshot instead of two uncached scans per poll.
 - The tenant control is always on screen, seeded with `default`. It used to be
   hidden whenever the tenant list came back empty or had not loaded yet, which
-  is the state a brand-new server is in — every query was being answered by
+  is the state a brand-new server is in 鈥?every query was being answered by
   `default` while the header showed no tenant at all, so an empty install
   looked like it had nowhere to write.
 
@@ -917,7 +925,7 @@ tenant is named, which is the state every dashboard starts in.
 - **A fresh install with `--allowed-tenant` had an unusable dashboard.**
   `GET /api/v1/tenants` resolved a tenant before answering, and the caller is a
   browser that does not know one yet, so a server whose allowlist excluded
-  `default` refused the one request that could have named a usable tenant —
+  `default` refused the one request that could have named a usable tenant 鈥?
   403 on the catalogue, an empty picker, and no way to recover from the UI. The
   catalogue now checks only the token, ignores the tenant header, and filters
   its *rows* by the allowlist. An allowed tenant that has not been written to
@@ -931,7 +939,7 @@ tenant is named, which is the state every dashboard starts in.
 - `docs/api.md` showed `count` and `max_tenants` in the `/api/v1/tenants`
   response; the handler has never returned either.
 - A tag published the image as `v0.1.3` and `0.1`, while the chart's
-  `image.tag` resolves to `appVersion` — `0.1.3`, with no `v` — so a fresh
+  `image.tag` resolves to `appVersion` 鈥?`0.1.3`, with no `v` 鈥?so a fresh
   `helm install` asked the registry for a tag nothing had created. The release
   workflow now publishes the bare version as well, and `docs/deployment.md`
   says to check both registries for it after a tag push, since a missing tag
@@ -952,9 +960,9 @@ become geometry.
   at the allocator: uprobes on `malloc`, `calloc`, `realloc`, `free`,
   `aligned_alloc` and `posix_memalign` (plus the `je_`, `mi_` and `tc_`
   prefixed families, so jemalloc, mimalloc and tcmalloc are read through their
-  own names), attributed to the allocating stack. Four profile types —
+  own names), attributed to the allocating stack. Four profile types 鈥?
   `alloc_space` and `alloc_objects` as rates, `inuse_space` and
-  `inuse_objects` as levels — labelled `profile_source`, `runtime` and
+  `inuse_objects` as levels 鈥?labelled `profile_source`, `runtime` and
   `allocator` so a runtime's own profile and an allocator's are never summed
   together. `--no-alloc` / `--no-heap` turn either reader off, `--heap-objects`
   adds the object counts. Validated against four programs' own ledgers: a C, a
@@ -966,12 +974,12 @@ become geometry.
 
 - A hop that climbs or falls much further than the column gap now sweeps out
   and plugs into the card's top or bottom edge instead of being forced into an
-  S-curve with horizontal tangents at both ends — at a 4:1 height-to-width
+  S-curve with horizontal tangents at both ends 鈥?at a 4:1 height-to-width
   ratio that S collapsed into a near-vertical straight with two short stubs,
   which is what made the arrow on it look wrong.
 - Map arrowheads are geometry, not SVG markers. A `marker` cannot inherit
-  `stroke-opacity` — its fill stayed opaque while the line faded to 40 %, which
-  is what made the head look pasted onto the line — its box scales with
+  `stroke-opacity` 鈥?its fill stayed opaque while the line faded to 40 %, which
+  is what made the head look pasted onto the line 鈥?its box scales with
   `stroke-width`, and on a dashed edge it can end up floating a few pixels past
   the last dash. The head is now a dart with a notched back, drawn in the same
   ink as its line at the same alpha, with a short solid neck that no dash phase
@@ -982,11 +990,11 @@ become geometry.
   rotated against its own stroke.
 - The node inspector's Memory tab picks the level to plot instead of the first
   type whose name contains "memory": `inuse_space`, then `alloc_space`, then
-  the object counts. A level and a rate are worded differently — "held now"
-  against "allocated this interval" — because they answer different questions
+  the object counts. A level and a rate are worded differently 鈥?"held now"
+  against "allocated this interval" 鈥?because they answer different questions
   and only one of them adds up over time.
 - Edge latency is printed in milliseconds, one unit for the whole map. A label
-  used to choose its unit per value — `149µs` on one hop, `1.4ms` on the next —
+  used to choose its unit per value 鈥?`149碌s` on one hop, `1.4ms` on the next 鈥?
   which is right in a panel, where the number is the subject, and wrong on a
   map, where the labels form a column the eye scans: the reader had to convert
   before seeing which hop was slower. Precision carries the magnitude instead
@@ -998,7 +1006,7 @@ become geometry.
 ### Fixed
 
 - The compatibility table called the Go profile chain `mProf`. The reader walks
-  `runtime.mbuckets` — the symbol the runtime actually exports — and the table
+  `runtime.mbuckets` 鈥?the symbol the runtime actually exports 鈥?and the table
   no longer says that Go runtime profiles are unsupported while the row above
   it describes reading one.
 
@@ -1008,7 +1016,7 @@ become geometry.
   blocks a probe saw allocated and not yet freed: allocations made before the
   probe attached are invisible, `mmap`-backed arenas and allocators that never
   call `malloc` (a custom `#[global_allocator]`) are out of scope, and there is
-  no RSS/PSS series — so a heap level cannot be read as, or compared against,
+  no RSS/PSS series 鈥?so a heap level cannot be read as, or compared against,
   the process's resident memory. The Go reader is passive and never writes
   `MemProfileRate`; a process that disabled sampling is skipped and counted in
   the agent's `heap_disabled` statistic rather than reported as zero.
@@ -1040,12 +1048,12 @@ well as connections.
   details panel. The two ratios differ because a sample weighs a fixed amount,
   so "10% of the time in 2% of the samples" is visible instead of hidden.
 - Hovering the histogram brush shows the bucket's time and sample count under
-  a guide line, and the brush has its own −/+ zoom around the window centre.
+  a guide line, and the brush has its own 鈭?+ zoom around the window centre.
 - The flamegraph toolbar zooms in, out and back to the whole graph, and
   **Export** writes the current view as SVG or the payload plus view state as
   JSON.
-- The compare view names both windows above the graph — clock times, lengths,
-  totals, delta — and **Swap** exchanges them in one click.
+- The compare view names both windows above the graph 鈥?clock times, lengths,
+  totals, delta 鈥?and **Swap** exchanges them in one click.
 - Two cards on the same side of a neighbourhood that talk to each other are
   joined by an arc drawn outside their column, so a set of callers no longer
   looks unrelated. The six heaviest pairs get a lane each and the note under
@@ -1062,13 +1070,13 @@ well as connections.
 - A **focus mode** on the map: the selected node and its one-hop neighbours are
   relaid out on their own, the drawer narrows to give the map room, and a pill
   names the node in focus. Losing the selection ends the mode.
-- The map groups its drawing into labelled **bands** by kind — workloads,
-  ClusterIPs, external — and sorts each column by kind so a band is possible at
+- The map groups its drawing into labelled **bands** by kind 鈥?workloads,
+  ClusterIPs, external 鈥?and sorts each column by kind so a band is possible at
   all. Cards now carry a third line: new connections per second and on-CPU time
   for the window.
 - Hovering a card drops every line that does not touch it to a hint, so the
   pointer answers "what does this talk to" on a map whose overview is a
-  hairball — without selecting the node first.
+  hairball 鈥?without selecting the node first.
 - External traffic is split by destination host: `external/api.example.com`
   is its own node with its own history, built from the `Host:` the agent
   already reads, instead of one grey "outside the world" blob. Destinations
@@ -1079,16 +1087,16 @@ well as connections.
   two identical curves: the top one hid the other, their labels landed on each
   other, and a dotted hop under a solid one looked like a line that stops in
   mid-air.
-- The row above the map carries an **edge key** — `call`, `selected`,
-  `retransmit`, `outside` — drawn from the same colour and dash constants the
-  canvas strokes with, plus `arrow = direction · width = traffic`. Four line
+- The row above the map carries an **edge key** 鈥?`call`, `selected`,
+  `retransmit`, `outside` 鈥?drawn from the same colour and dash constants the
+  canvas strokes with, plus `arrow = direction 路 width = traffic`. Four line
   styles used to be learnable only by hovering one.
 - Edges state direction and weight separately: arrowheads on the target end,
   stroke width from traffic, a bright emphasis colour for the selected node's
   hops, and a dotted cooler line for anything that leaves the cluster.
   Hovering a line reveals its full protocol, rate and RTT.
-- The map's time chart plots one of three counters — connections, bytes or
-  retransmits — from `/api/v1/servicemap/histogram?metric=…`, so the brush can
+- The map's time chart plots one of three counters 鈥?connections, bytes or
+  retransmits 鈥?from `/api/v1/servicemap/histogram?metric=鈥, so the brush can
   answer "was it more calls, more data, or more retries?".
 - The map has fit, zoom and reset controls. The automatic fit keeps a readable
   scale instead of shrinking a forty-column graph to a ribbon; *fit* still
@@ -1125,7 +1133,7 @@ well as connections.
 - The query bar is one form: profile, grouping and range on the left, refresh
   behaviour on the right, and a line under it saying which window, grouping and
   filter count the server actually queried. The button that said `Apply` now
-  says what it does — controls apply on change, so it only re-runs the query.
+  says what it does 鈥?controls apply on change, so it only re-runs the query.
 - The flamegraph's surroundings are now a `GraphWorkspace`
   (`components/analysis/`, contract in `lib/analysis/renderer`): search, zoom,
   breadcrumb, details and export live in one shell behind a renderer interface,
@@ -1140,7 +1148,7 @@ collection, storage or dashboard behaviour changed since 0.1.0.
 
 - The workspace crates are packaged for publication: `lidlesseye` (builder and
   CLI), `lidlesseye-server`, `lidlesseye-core` and `lidlesseye-ebpf`. The
-  dashboard ships inside `lidlesseye-server` — `build.rs` mirrors `web/dist`
+  dashboard ships inside `lidlesseye-server` 鈥?`build.rs` mirrors `web/dist`
   into the crate's `ui/`, which is what `cargo package` uploads and what
   `rust-embed` reads.
 - `scripts/publish-crates.sh` publishes them in dependency order, waits for each
@@ -1186,7 +1194,7 @@ service map.
 
 - DuckDB 2.0 as the storage engine, one file per tenant, with retention and a
   `fsck` command.
-- Optional tiered Parquet mode: memory hot tier → local Parquet → hourly S3
+- Optional tiered Parquet mode: memory hot tier 鈫?local Parquet 鈫?hourly S3
   archive, read back through zero-copy DuckDB scans. Archive merges are
   schema-tolerant (`union_by_name`), so an older file without a newer column
   does not fail the rotation.
@@ -1225,9 +1233,9 @@ service map.
 
 ### Known limits
 
-- Collection is Linux-only (≥ 5.5 with BTF); storage and the query API are
+- Collection is Linux-only (鈮?5.5 with BTF); storage and the query API are
   portable Rust.
-- One server per volume — no clustering or replication.
+- One server per volume 鈥?no clustering or replication.
 - User stacks need frame pointers; heap profiling covers Go's own buckets and
   native allocator uprobes, not JVM/Python runtime-level heap layouts.
 

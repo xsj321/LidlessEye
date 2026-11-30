@@ -367,11 +367,10 @@ impl PublisherHandle {
     /// answer, not a stream of changes.
     /// One probe of the server's switchboard.
     ///
-    /// Two lists, because the two kinds cost the target differently: `jvm` asks
-    /// a runtime for a dump, `alloc` injects a library into the process. A
-    /// server that predates the split answers with `workloads` only, which is
-    /// read as "JVM" so an old server and a new agent still agree.
-    pub async fn directives(&self) -> Result<(Vec<String>, Vec<String>)> {
+    /// The answer is the set of workloads whose Go heap should be read. It is
+    /// empty unless an operator switched one on, because reading a Go heap
+    /// stops that workload's scheduler for a few milliseconds on every flush.
+    pub async fn directives(&self) -> Result<Vec<String>> {
         let url = format!("{}/api/v1/profiling/directives", self.base);
         let reply = self
             .client
@@ -386,19 +385,17 @@ impl PublisherHandle {
             .json::<serde_json::Value>()
             .await
             .map_err(|err| Error::Http(err.to_string()))?;
-        let list = |key: &str| -> Vec<String> {
-            reply
-                .get(key)
-                .and_then(|value| value.as_array())
-                .map(|items| {
-                    items
-                        .iter()
-                        .filter_map(|item| item.as_str().map(str::to_string))
-                        .collect()
-                })
-                .unwrap_or_default()
-        };
-        Ok((list("workloads"), list("alloc_workloads")))
+        let workloads = reply
+            .get("workloads")
+            .and_then(|value| value.as_array())
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|item| item.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
+        Ok(workloads)
     }
 }
 
