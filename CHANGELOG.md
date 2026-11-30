@@ -6,6 +6,41 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html): the
 `0.x` series may still change the HTTP surface between minor versions, and the
 Rust API follows the same rule.
 
+## [0.3.9] - 2026-12-01
+
+### Added
+
+- **`stack_frames(stack_id, ord, frame_id)`, written alongside `stacks`.** The
+  packed blob stays the authority, but the relational copy is what lets the
+  engine answer "which frames does this stack have" without this process
+  decoding anything.
+- **Flamegraph stacks are now resolved inside DuckDB.** `load_stacks` asks the
+  live window for `SELECT stack_id, frame_id … ORDER BY stack_id, ord` and only
+  falls back to the blob for rows written before the table existed. Nothing is
+  decoded in Rust on the hot path, and the relational read is under 20 ms for a
+  full hour.
+- **Frames have their own residency ceiling** (`FRAME_CACHE_ROWS = 200_000`),
+  independent of the stack cache. With the stack cache off, a one-hour
+  flamegraph spent 172 ms of its 180 ms re-reading the whole frames dictionary;
+  the ceiling is never written to disk and bounds the process to tens of
+  megabytes.
+- The slow-scan log now fires at 100 ms instead of 1 s, which is how the split
+  above became visible at all.
+
+### Measured (`disk` tenant, `?fresh=1`, 8 runs each)
+
+| query | p50 | max |
+|---|---|---|
+| flamegraph 1 h | **9.2 ms** | 24.1 ms |
+| flamegraph 24 h | **9.4 ms** | 9.9 ms |
+| top 1 h | **9.2 ms** | 9.9 ms |
+| servicemap 1 h | 16.2 ms | 21.7 ms |
+
+Resident set after the warm-up run: 161 MB (cgroup `anon` 107 MB), against
+497 MB before the dictionary cache was turned off. A 256 MB DuckDB
+`memory_limit` was tried and reverted: it evicts the frames the next query
+needs and put every flamegraph back at 124 ms.
+
 ## [0.3.4] - 2026-11-30
 
 ### Changed

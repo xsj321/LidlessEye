@@ -1,4 +1,4 @@
-//! Storage backed by DuckDB 2.0.
+﻿//! Storage backed by DuckDB 2.0.
 //!
 //! There is no storage engine of our own here, on purpose: transactional
 //! writes, compression, zone maps, checkpointing and recovery are DuckDB's
@@ -6,7 +6,7 @@
 //! it changed.
 //!
 //! What is left on our side is the part that is actually specific to
-//! profiling —a small schema:
+//! profiling 鈥攁 small schema:
 //!
 //! ```sql
 //! batches(batch_id, profile_type, service_name, labels, start_ns, end_ns,
@@ -86,11 +86,23 @@ const DICT_CACHE_ROWS: usize = 0;
 
 /// Whether the residency cache in (`stacks_by_id`, `frames_by_id`) is on.
 ///
-/// One switch governs all four touch points — restoring from disk, saving to
-/// disk, inserting after a scan, and the completeness watermarks — because a
+/// One switch governs all four touch points 鈥?restoring from disk, saving to
+/// disk, inserting after a scan, and the completeness watermarks 鈥?because a
 /// cache that restores or advances a watermark while refusing to insert would
 /// answer "that id does not exist" for rows it simply did not keep.
 const DICT_CACHE_ENABLED: bool = DICT_CACHE_ROWS > 0;
+
+/// Frames kept in memory even while the stack cache above is off.
+///
+/// A frame is a few short strings, and every flamegraph needs the names of the
+/// frames its stacks touch, so re-reading the whole frames dictionary on each
+/// poll is pure waste: with the stack cache off it measured ~110 ms of a
+/// 140 ms one-hour flamegraph, while `servicemap` 閳?which resolves nothing in
+/// this process 閳?stayed at 24 ms. The two costs are not the same kind: a
+/// stack row is a packed blob costing hundreds of bytes, a frame row is a name
+/// costing tens, so this ceiling bounds the process to tens of megabytes, and
+/// unlike the stack cache it is never written to disk.
+const FRAME_CACHE_ROWS: usize = 200_000;
 
 /// How many prepared statements each read connection keeps.
 ///
@@ -138,7 +150,7 @@ struct DictCache {
 /// storage code needs the SQL expression that backs each variant.
 pub use lidlesseye_servicemap::NetMetric;
 
-/// SQL expression to sum for a map metric. Constants only —never user input.
+/// SQL expression to sum for a map metric. Constants only 鈥攏ever user input.
 fn net_metric_column(metric: NetMetric) -> &'static str {
     match metric {
         NetMetric::Connections => "connections",
@@ -250,7 +262,7 @@ pub struct S3Config {
 ///
 /// `Async` is the production path: the upload is appended to the segment log
 /// and answered immediately, and a background converter turns it into Parquet.
-/// `Sync` keeps the old behaviour —the caller waits for the DuckDB commit —/// which tests, `curl` scripts and the pprof push path rely on for immediate
+/// `Sync` keeps the old behaviour 鈥攖he caller waits for the DuckDB commit 鈥?// which tests, `curl` scripts and the pprof push path rely on for immediate
 /// query visibility.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -278,7 +290,7 @@ pub struct StoreConfig {
     /// everything.
     pub retention_ns: Option<u64>,
     /// Soft cap for the estimated size of the retained batches
-    /// (`SUM(batches.bytes)`), not the file size —DuckDB does not shrink the
+    /// (`SUM(batches.bytes)`), not the file size 鈥擠uckDB does not shrink the
     /// file on `DELETE`. Oldest batches are evicted first.
     pub max_disk_bytes: Option<u64>,
     /// Worker threads DuckDB may use. `None` lets it pick.
@@ -778,7 +790,7 @@ impl Drop for ConnLock<'_> {
 /// One unit of work for the store's writer thread.
 ///
 /// DuckDB serialises write transactions on a database anyway, so the choice was
-/// never "concurrent writes or not" —only who waits. Doing it with a mutex
+/// never "concurrent writes or not" 鈥攐nly who waits. Doing it with a mutex
 /// meant every caller held a thread and a request slot while it queued, and a
 /// background pass could not get in at all: flushing gave up after 500 ms, so on
 /// a tenant under steady ingest the hot tier never drained and grew until every
@@ -841,7 +853,7 @@ const WRITE_QUEUE_WAIT: std::time::Duration = std::time::Duration::from_secs(30)
 /// a flush or a prune that gives up is work that never happens, and the tier it
 /// was supposed to drain keeps growing until every query pays for it.
 ///
-/// Two independent producers —the compaction loop and the prune loop —share
+/// Two independent producers 鈥攖he compaction loop and the prune loop 鈥攕hare
 /// this queue, so a pass regularly finds the other one already running. With
 /// the request timeout they timed each other out forever: flush never ran,
 /// the hot tier reached millions of rows, and each dashboard query scanned all
@@ -899,7 +911,7 @@ impl WriterHandle {
 /// Body of the writer thread.
 ///
 /// Holds a `Weak`, not an `Arc`: the store owns the sender, so an `Arc` here
-/// would keep the store —and this thread —alive forever.
+/// would keep the store 鈥攁nd this thread 鈥攁live forever.
 fn writer_loop(store: Weak<Store>, jobs: Receiver<WriteJob>) {
     while let Ok(job) = jobs.recv() {
         let Some(store) = store.upgrade() else {
@@ -907,7 +919,7 @@ fn writer_loop(store: Weak<Store>, jobs: Receiver<WriteJob>) {
         };
         // Every write is serialised through this thread, so one slow job is
         // every caller's latency. Timing each one is the only way to tell a
-        // big archive pass from a report that should have been microseconds —        // and, when the queue starts timing out, which job was holding it.
+        // big archive pass from a report that should have been microseconds 鈥?       // and, when the queue starts timing out, which job was holding it.
         let kind = job.kind();
         let started = Instant::now();
         match job {
@@ -992,7 +1004,7 @@ pub struct Store {
     conn: Mutex<Connection>,
     /// Set by [`Store::start_writer`]. While it is set, all writes go through
     /// that thread's queue and this mutex is only ever taken by the thread
-    /// itself —callers never touch it, so a slow background pass cannot make
+    /// itself 鈥攃allers never touch it, so a slow background pass cannot make
     /// an agent wait behind a lock it is holding.
     writer: OnceLock<WriterHandle>,
     /// Owner/wait telemetry for the writer lock, so a slow ingest or flush is
@@ -1055,7 +1067,7 @@ pub struct Store {
     /// rows. Running it next to an append loses data: a row committed between
     /// the copy and the delete is removed without ever being written to
     /// Parquet. DuckDB lets appends run in parallel (they never conflict), so
-    /// the gate is a read lock for appends and a write lock for flushes —    /// appends stay concurrent, flushes stay exclusive.
+    /// the gate is a read lock for appends and a write lock for flushes 鈥?   /// appends stay concurrent, flushes stay exclusive.
     flush_gate: parking_lot::RwLock<()>,
     /// Second in-memory connection used by compaction and S3 upload. It only
     /// opens Parquet files, so a long merge/upload no longer blocks queries
@@ -1129,7 +1141,7 @@ impl RowAgg {
 struct ReaderSlot {
     conn: Mutex<Connection>,
     /// Locked for exactly as long as a query owns this slot. [`ReaderPool::interrupt_all`]
-    /// consults it so an interrupt cannot land on an idle connection —and
+    /// consults it so an interrupt cannot land on an idle connection 鈥攁nd
     /// never on the writer, whose transaction must not be aborted.
     active: Mutex<()>,
     /// When the query currently holding this slot started, or 0 when idle.
@@ -1248,7 +1260,7 @@ impl ReaderPool {
     ///
     /// A watchdog belongs to one query, but an `InterruptHandle` addresses a
     /// connection, and interrupting the pool indiscriminately cancelled healthy
-    /// queries that merely happened to run at the same time —the dashboard
+    /// queries that merely happened to run at the same time 鈥攖he dashboard
     /// loads the map, the histogram and the flamegraph together, so one slow
     /// panel used to break the other two. Since a query older than the timeout
     /// is one the request layer is about to abandon anyway, this is the oldest
@@ -1279,7 +1291,7 @@ struct ReadConn<'a> {
     pool: &'a ReaderPool,
     idx: usize,
     /// When the slot was handed out. A store call holds this for exactly the
-    /// life of its queries, so the hold time is the query time —the number a
+    /// life of its queries, so the hold time is the query time 鈥攖he number a
     /// slow dashboard is actually made of.
     started: Instant,
 }
@@ -1325,7 +1337,7 @@ impl Drop for ReadConn<'_> {
 /// A store read slower than this is worth a log line.
 ///
 /// Every dashboard panel is one or two of these, so a `read_conn_held` line
-/// names the exact store call behind a slow page —without it the only visible
+/// names the exact store call behind a slow page 鈥攚ithout it the only visible
 /// number is the whole request, which cannot tell a slow query from five fast
 /// ones and a slow S3 round trip.
 const READ_SLOW: std::time::Duration = std::time::Duration::from_millis(250);
@@ -1333,7 +1345,7 @@ const READ_SLOW: std::time::Duration = std::time::Duration::from_millis(250);
 /// How long a read waits for the connection before reporting the store busy.
 ///
 /// The connection is single and a wide scan or an archive merge holds it, so
-/// "wait forever" is not patience —it is an unbounded queue that eventually
+/// "wait forever" is not patience 鈥攊t is an unbounded queue that eventually
 /// turns into a 60 s request timeout. Forty-five seconds leaves a slow but
 /// healthy scan time to finish and answer, while still failing clearly before
 /// the HTTP layer's 60 s deadline.
@@ -1417,7 +1429,7 @@ impl Store {
     /// Ingest used to wait for the connection indefinitely. When a flush or a
     /// maintenance pass owned it, agent reports piled up inside the server,
     /// each holding a request slot, until the HTTP layer timed them out and the
-    /// agents retried —the "report queue full" storm. A bounded wait turns
+    /// agents retried 鈥攖he "report queue full" storm. A bounded wait turns
     /// that into a fast, retryable error while the work that holds the writer
     /// finishes.
     fn write_conn(&self) -> Result<ConnLock<'_>> {
@@ -1513,7 +1525,7 @@ impl Store {
                 .map_err(|err| Error::Db(format!("setting DuckDB threads: {err}")))?;
         }
 
-        // `open_in_memory_with_flags` —not `open_in_memory` —because the
+        // `open_in_memory_with_flags` 鈥攏ot `open_in_memory` 鈥攂ecause the
         // configured thread count has to reach the config object. There is no
         // DuckDB file in either canonical mode; the durable dataset is Parquet.
         let conn = Connection::open_in_memory_with_flags(duckdb_config)
@@ -1649,7 +1661,7 @@ impl Store {
     ///
     /// This is the form every long-lived process uses. [`Store::open`] alone
     /// leaves writes on the direct, mutex-guarded path, which is what the unit
-    /// tests want —they assert on a single-threaded timeline and do not need a
+    /// tests want 鈥攖hey assert on a single-threaded timeline and do not need a
     /// second thread's worth of scheduling noise.
     pub fn open_shared(cfg: StoreConfig) -> Result<Arc<Self>> {
         let store = Arc::new(Self::open(cfg)?);
@@ -1657,7 +1669,7 @@ impl Store {
         // Anything the previous process left in the log is recovered *before*
         // the store is handed out. Without this, the first request after a
         // crash opens the tenant, races the converter and answers with the
-        // empty dataset it saw a moment earlier —which reads as data loss and
+        // empty dataset it saw a moment earlier 鈥攚hich reads as data loss and
         // is the one thing the log exists to prevent.
         let (bytes, segments) = store.wal_stats();
         if segments > 0 {
@@ -1900,7 +1912,7 @@ impl Store {
     /// Persist a report as one batch.
     ///
     /// When the store has a writer thread this queues the report and waits for
-    /// that thread to commit it —no lock on the caller's path, and the wait is
+    /// that thread to commit it 鈥攏o lock on the caller's path, and the wait is
     /// a queue position rather than "however long a background pass holds the
     /// connection". Validation happens here so an invalid report is rejected
     /// before it occupies a queue slot.
@@ -2034,7 +2046,7 @@ impl Store {
     /// costs only itself), then the hot tier is flushed before the segment is
     /// retired: a segment may only disappear once its rows are a Parquet file.
     /// If the flush fails the segment is parked in the `.flush` state and the
-    /// next pass retries only the flush —re-appending would double-count.
+    /// next pass retries only the flush 鈥攔e-appending would double-count.
     fn convert_ready_on(
         &self,
         conn: &Connection,
@@ -2183,7 +2195,7 @@ impl Store {
     pub fn start_converter(self: &Arc<Self>) {
         // Durability runs on its own thread, like a database's WAL writer.
         // Doing the `fsync` inside `append` meant the unluckiest upload of each
-        // interval paid for flushing every other upload's bytes —measured at
+        // interval paid for flushing every other upload's bytes 鈥攎easured at
         // 873 ms p50 under a 32-client burst.
         let sync_interval = self.cfg.wal_options().sync_interval;
         if !sync_interval.is_zero() {
@@ -2288,7 +2300,7 @@ impl Store {
     /// agent uploads a few hundred reports per flush, so the writer spent its
     /// time on commits and the queue never drained; ingest then timed out
     /// against a writer that was busy doing bookkeeping. Preparing every report
-    /// first —which touches only in-process state —also means one bad report
+    /// first 鈥攚hich touches only in-process state 鈥攁lso means one bad report
     /// costs only itself instead of the whole commit.
     fn append_many_now(&self, reports: &[Report]) -> Vec<Result<Arc<BatchMeta>>> {
         match self.write_conn() {
@@ -2364,6 +2376,7 @@ impl Store {
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let frames_t = self.wtable("frames");
             let stacks_t = self.wtable("stacks");
+            let stack_frames_t = self.wtable("stack_frames");
             let samples_t = self.wtable("samples");
             let batches_t = self.wtable("batches");
             let written = (|| -> Result<Vec<Arc<BatchMeta>>> {
@@ -2397,6 +2410,27 @@ impl Store {
                                 appender
                                     .append_row(params![*id as i64, pack_frames(frames)])
                                     .map_err(db_err)?;
+                            }
+                        }
+                        appender.flush().map_err(db_err)?;
+                    }
+                    // The relational view of the same dictionary rows, derived
+                    // here rather than staged in `PendingBatch`: it costs one
+                    // pass over rows that are already in memory, while a second
+                    // staged vector would double the per-flush allocation.
+                    {
+                        let mut appender = conn.appender(&stack_frames_t).map_err(db_err)?;
+                        for batch in &prepared {
+                            for (id, frames) in &batch.rows.stacks {
+                                for (ord, frame) in frames.iter().enumerate() {
+                                    appender
+                                        .append_row(params![
+                                            *id as i64,
+                                            ord as i32,
+                                            *frame as i32
+                                        ])
+                                        .map_err(db_err)?;
+                                }
                             }
                         }
                         appender.flush().map_err(db_err)?;
@@ -2598,7 +2632,7 @@ impl Store {
     pub fn scan(&self, query: &ScanQuery<'_>) -> Result<ScanResult> {
         // A query builds its SQL from the in-memory file index and only then
         // opens the paths it named. A merge or an upload can retire one of them
-        // in between —the file is gone, the index that named it was correct a
+        // in between 鈥攖he file is gone, the index that named it was correct a
         // millisecond earlier, and the panel fails with "Cannot open file".
         // Rebuilding the statement reads a fresh index and names the file that
         // superseded it, so one retry turns a visible 500 into a slower answer.
@@ -2693,8 +2727,8 @@ impl Store {
         let query_ms = query_started.elapsed().as_millis() as u64;
         let mut rows: Vec<SampleRow> = Vec::new();
         let mut truncated = false;
-        // A wide scan returns one row per (stack, series) —over a million
-        // rows in practice —but those rows share only a handful of distinct
+        // A wide scan returns one row per (stack, series) 鈥攐ver a million
+        // rows in practice 鈥攂ut those rows share only a handful of distinct
         // label sets. Decoding each one was measured at ~8s of a ~9s scan;
         // memoising by the encoded string turns that into a few hundred
         // decodes. Matchers and grouping below are pure reads of this value.
@@ -2779,7 +2813,7 @@ impl Store {
         // slow in `stacks_ms` needs a better dictionary layout. Silent below
         // the threshold, because a healthy scan is a few milliseconds and this
         // runs on every dashboard poll.
-        if elapsed >= std::time::Duration::from_secs(1) {
+        if elapsed >= std::time::Duration::from_millis(100) {
             info!(
                 stage = "scan",
                 prepare_ms,
@@ -2808,7 +2842,7 @@ impl Store {
     /// that name it ([`parquet::flush_by_sample_hours`]), so the sample span
     /// the scan just read is also the only set of files that can hold these
     /// ids. Mounting the entire dictionary made a one-hour query open every
-    /// stacks file on disk —325 files and ~2.5 s of a ~2.8 s scan —and the
+    /// stacks file on disk 鈥?25 files and ~2.5 s of a ~2.8 s scan 鈥攁nd the
     /// cost grew with retention instead of with the window.
     fn load_stacks(
         &self,
@@ -2821,7 +2855,33 @@ impl Store {
         if wanted.is_empty() {
             return Ok(HashMap::new());
         }
-        let mut out = self.load_stacks_from(conn, &self.span("stacks", from_ns, until_ns), ids)?;
+        // Relational first: `stack_frames` lets the engine group frames by
+        // stack, so no packed blob enters this process and nothing is decoded
+        // here. Only the ids it does not answer 鈥?rows written before that
+        // table existed, or hours whose files were never rewritten 鈥?fall
+        // through to the blob below.
+        let started_stacks = std::time::Instant::now();
+        let rel = self
+            .load_stacks_rel(conn, &wanted, from_ns, until_ns)
+            .unwrap_or_default();
+        let rel_ids = rel.len();
+        let rel_ms = started_stacks.elapsed().as_millis() as u64;
+        let mut out = rel;
+        if out.len() == wanted.len() {
+            if rel_ms >= 20 {
+                info!(stage = "stacks", rel = rel_ids, blob = 0, wanted = wanted.len(), rel_ms, "resolved stacks");
+            }
+            return Ok(out);
+        }
+        let unresolved: Vec<u64> = wanted
+            .iter()
+            .copied()
+            .filter(|id| !out.contains_key(id))
+            .collect();
+        let mut blob = self.load_stacks_from(conn, &self.span("stacks", from_ns, until_ns), &unresolved)?;
+        for (id, frames) in blob.drain() {
+            out.entry(id).or_insert(frames);
+        }
         if out.len() < wanted.len() {
             // A row can legitimately sit outside the window: files written
             // before dictionaries were sharded live in `hour=0`, and a stack
@@ -2829,7 +2889,7 @@ impl Store {
             // Only ids above the warm watermark can still be found this way;
             // anything at or below it was already in the snapshot the cache
             // holds, so retrying is a full dictionary read that cannot succeed
-            // —which is what kept every later query at the old cost.
+            // 鈥攚hich is what kept every later query at the old cost.
             let watermark = self.stacks_max_id.load(Ordering::Acquire);
             let missing: Vec<u64> = wanted
                 .iter()
@@ -2840,6 +2900,55 @@ impl Store {
                 out.extend(self.load_stacks_from(conn, &self.span_all("stacks"), &missing)?);
             }
         }
+        if rel_ms >= 20 || out.len() < wanted.len() {
+            info!(
+                stage = "stacks",
+                rel = rel_ids,
+                blob = out.len().saturating_sub(rel_ids),
+                wanted = wanted.len(),
+                rel_ms,
+                total_ms = started_stacks.elapsed().as_millis() as u64,
+                "resolved stacks"
+            );
+        }
+        Ok(out)
+    }
+
+    /// Frames per stack, grouped by the engine from `stack_frames`.
+    ///
+    /// The `stacks` table keeps a stack's frames in one packed blob, which only
+    /// this process can decode: reading it costs a blob per stack, a decode per
+    /// frame, and the whole dictionary travelling through the C API. The
+    /// relational copy of the same rows is three integers, so `/queries`
+    /// groups them inside DuckDB and only `(stack_id, frames)` crosses the
+    /// boundary. Windows without that table (anything written before it
+    /// existed) return empty, and the caller falls back to the blob.
+    fn load_stacks_rel(
+        &self,
+        conn: &Connection,
+        wanted: &HashSet<u64>,
+        from_ns: u64,
+        until_ns: u64,
+    ) -> Result<HashMap<u64, Vec<u32>>> {
+        let span = self.span("stack_frames", from_ns, until_ns);
+        // One row a frame, ordered by `ord`, rather than an aggregated list:
+        // DuckDB hands a list back as an untyped `Value` that has to be walked
+        // element by element anyway, and the ordered scan is the same bytes.
+        let mut stmt = conn
+            .prepare_cached(&format!(
+                "SELECT stack_id, frame_id FROM {span} ORDER BY stack_id, ord"
+            ))
+            .map_err(db_err)?;
+        let mut rows = stmt.query([]).map_err(db_err)?;
+        let mut out: HashMap<u64, Vec<u32>> = HashMap::new();
+        while let Some(row) = rows.next().map_err(db_err)? {
+            let id = row.get::<_, i64>(0).map_err(db_err)? as u64;
+            if !wanted.contains(&id) {
+                continue;
+            }
+            let frame = row.get::<_, i32>(1).map_err(db_err)? as u32;
+            out.entry(id).or_default().push(frame);
+        }
         Ok(out)
     }
 
@@ -2849,7 +2958,7 @@ impl Store {
     /// cheap and measured expensive: a six-hour flamegraph spent five seconds
     /// in this one statement for sixty thousand ids while the same window's
     /// samples scan (an order of magnitude more rows) took half a second. The
-    /// dictionary is small —a few megabytes for a week —so reading it whole
+    /// dictionary is small 鈥攁 few megabytes for a week 鈥攕o reading it whole
     /// and filtering in Rust beats paying DuckDB's staging-table machinery on
     /// every query.
     fn load_stacks_from(
@@ -2863,8 +2972,8 @@ impl Store {
         }
         // The dictionary is read on demand and cached by id. Warming it up
         // front held a reader connection for the length of a full dictionary
-        // read —a minute on a real tenant, which timed out the first query
-        // after a restart —so the cache fills from the scans that need it.
+        // read 鈥攁 minute on a real tenant, which timed out the first query
+        // after a restart 鈥攕o the cache fills from the scans that need it.
         let started = std::time::Instant::now();
         let mut out = HashMap::with_capacity(ids.len());
         let mut seen = 0u64;
@@ -2971,8 +3080,8 @@ impl Store {
         }
         // The dictionary is read on demand and cached by id. Warming it up
         // front held a reader connection for the length of a full dictionary
-        // read —a minute on a real tenant, which timed out the first query
-        // after a restart —so the cache fills from the scans that need it.
+        // read 鈥攁 minute on a real tenant, which timed out the first query
+        // after a restart 鈥攕o the cache fills from the scans that need it.
         let started = std::time::Instant::now();
         let span = self.span_all("frames");
         let mut out = HashMap::with_capacity(ids.len());
@@ -3011,7 +3120,7 @@ impl Store {
             ))
             .map_err(db_err)?;
         let mut rows = stmt.query([]).map_err(db_err)?;
-        let budget = DICT_CACHE_ROWS.saturating_sub(self.frames_by_id.read().len());
+        let budget = FRAME_CACHE_ROWS.saturating_sub(self.frames_by_id.read().len());
         let mut all: Vec<(u32, Frame)> = Vec::new();
         let mut max_seen = 0u32;
         while let Some(row) = rows.next().map_err(db_err)? {
@@ -3072,8 +3181,8 @@ impl Store {
     /// cold query does: one full scan plus a per-row copy through the C API,
     /// which measured 9.5 s for 71 657 stacks and 15.4 s for 140 627 frames
     /// inside a container. Deserializing the same rows takes tens of
-    /// milliseconds. The file is only a cache —an id map that never shrinks and
-    /// carries its own completeness watermarks —so a stale or missing file only
+    /// milliseconds. The file is only a cache 鈥攁n id map that never shrinks and
+    /// carries its own completeness watermarks 鈥攕o a stale or missing file only
     /// means more ids are fetched from Parquet.
     fn restore_dict_cache(&self) {
         if !DICT_CACHE_ENABLED {
@@ -3232,7 +3341,7 @@ impl Store {
     /// The catalogue numbers, without scanning.
     ///
     /// The tenant list describes every tenant at once. Answering it used to
-    /// mean a full scan per tenant on the request path —ten tenants of 1.5 s
+    /// mean a full scan per tenant on the request path 鈥攖en tenants of 1.5 s
     /// each is what made the dashboard's first call time out. The row half is
     /// now arithmetic (see [`Store::append`]); only the distinct-series count
     /// still costs a scan, and it is allowed to be ten minutes old.
@@ -3242,7 +3351,7 @@ impl Store {
 
     /// [`Store::stats_snapshot`] without the fallback: a busy store is an
     /// error, not zero rows. Internal callers are happy with the zeros (a log
-    /// line, an eviction estimate); the HTTP surface is not —a dashboard told
+    /// line, an eviction estimate); the HTTP surface is not 鈥攁 dashboard told
     /// "0 batches" shows an empty install instead of a busy server.
     pub fn stats_checked(&self) -> Result<(StoreStats, usize)> {
         let (stats, series) = self.stats_snapshot()?;
@@ -3318,7 +3427,7 @@ impl Store {
         // archive, so queueing a dashboard poll behind a flush for 30 s is
         // worse than answering this one poll approximately.
         let Some(conn) = self.try_lock_conn(ConnUser::Write, AGG_LOCK_WAIT) else {
-            // Somebody else holds the writer. Answer from a read snapshot —            // a consistent one —but do not install it: a batch committing
+            // Somebody else holds the writer. Answer from a read snapshot 鈥?           // a consistent one 鈥攂ut do not install it: a batch committing
             // during that scan may be missing, and the deltas added later would
             // be added to a number that already lost rows. The background warm
             // (and the next poll) will count it properly.
@@ -3327,7 +3436,7 @@ impl Store {
             return self.recount(&conn);
         };
         // Nothing can append while this thread owns the writer, so a re-check
-        // under the guard is enough —no other thread can be counting.
+        // under the guard is enough 鈥攏o other thread can be counting.
         if let Some(agg) = *self.agg.lock() {
             return Ok(agg);
         }
@@ -3346,8 +3455,8 @@ impl Store {
 
     /// Recount [`RowAgg`] from the database.
     ///
-    /// The caller must own `conn` —the writer, or a maintenance connection
-    /// that already holds it —so the recount cannot interleave with an append.
+    /// The caller must own `conn` 鈥攖he writer, or a maintenance connection
+    /// that already holds it 鈥攕o the recount cannot interleave with an append.
     fn recount(&self, conn: &Connection) -> Result<RowAgg> {
         #[cfg(test)]
         self.recounts
@@ -3399,7 +3508,7 @@ impl Store {
         // A converter may already have claimed one of the segments this flush
         // wants to publish. Waiting for the log to empty is what makes the
         // endpoint's promise true: after `/flush`, everything accepted before
-        // the call is queryable —not "everything except what another thread
+        // the call is queryable 鈥攏ot "everything except what another thread
         // happens to be holding".
         let deadline = Instant::now() + std::time::Duration::from_secs(10);
         let mut total = 0usize;
@@ -3437,7 +3546,7 @@ impl Store {
     /// The slice is what makes the queue work: a job that moves 200k rows hands
     /// the writer back in a fraction of a second, so the reports queued behind
     /// it still commit promptly. An all-or-nothing flush had the opposite
-    /// problem —on a tenant with a backlog it would own the writer for minutes,
+    /// problem 鈥攐n a tenant with a backlog it would own the writer for minutes,
     /// which is why the pass that ran on a timer could never afford to start.
     ///
     /// Rows move between tiers; the catalogue's counts, sums and time bounds do
@@ -3464,7 +3573,7 @@ impl Store {
     ///
     /// This used to try the writer lock for 500 ms and skip the tick, to stay
     /// out of the way of queries. Under steady ingest the writer is never free
-    /// for 500 ms —every append is a writer transaction —so the pass never
+    /// for 500 ms 鈥攅very append is a writer transaction 鈥攕o the pass never
     /// ran at all, the hot tier grew to millions of rows, and each query paid to
     /// scan them. As a queued job it always gets a turn, and because it is now
     /// sliced it does not monopolise that turn.
@@ -3627,7 +3736,7 @@ impl Store {
                 // process started, so summing twelve hundred of those batches
                 // turned 6 GB into 72 TB. Only the injected reader sends
                 // per-interval deltas, and it says so by carrying
-                // `alloc.reader=` in its labels — that is the one case that
+                // `alloc.reader=` in its labels 鈥?that is the one case that
                 // stays a sum.
                 "SELECT service_name, profile_type, labels, \
                         CASE WHEN instr(labels, 'temporality=cumulative') > 0 \
@@ -3807,8 +3916,8 @@ impl Store {
                 //
                 // The delete used to be the whole expired range in one
                 // statement. On a database whose hot tier had grown to millions
-                // of rows —which is exactly what happens after a while of
-                // failed flushes —that single delete dirtied enough of the
+                // of rows 鈥攚hich is exactly what happens after a while of
+                // failed flushes 鈥攖hat single delete dirtied enough of the
                 // file that the CHECKPOINT below rewrote all of it: minutes
                 // inside one queued job. Every other producer timed out behind
                 // it, including the flush that would have shrunk the tier, so
@@ -3922,7 +4031,7 @@ impl Store {
             // Only rewrite the database file when this pass actually removed
             // rows from it. Retention fires on its own interval whether or not
             // there is anything to do, and an unconditional `CHECKPOINT` made
-            // every quiet pass rewrite the whole file —seconds of writer time
+            // every quiet pass rewrite the whole file 鈥攕econds of writer time
             // to reclaim nothing, which is time the flush behind it waits for.
             if deleted.0 > 0 {
                 conn.execute_batch("CHECKPOINT").map_err(db_err)?;
@@ -3939,7 +4048,7 @@ impl Store {
             //   it runs while holding the writer, so it is confined to the case
             //   that needs it.
             //
-            // Recounting unconditionally —the obvious version —made every
+            // Recounting unconditionally 鈥攖he obvious version 鈥攎ade every
             // retention pass read 4 million batches under the writer, eight
             // seconds at a time, and ingest answered 503 throughout.
             if stats.removed_files > 0 {
@@ -3952,7 +4061,7 @@ impl Store {
                     agg.logical_bytes = agg.logical_bytes.saturating_sub(deleted.2);
                     // The time bounds are left alone. They only move when the
                     // oldest rows leave, and when they do it is retention that
-                    // took them —which also deletes their file, so the branch
+                    // took them 鈥攚hich also deletes their file, so the branch
                     // above fixes the bounds in the same pass.
                 }
             }
@@ -3989,7 +4098,7 @@ impl Store {
             *self.agg.lock() = Some(RowAgg::default());
         }
         // In canonical modes the durable rows are Parquet files under
-        // `hour=<n>/`, so a clear must remove the whole table tree —a
+        // `hour=<n>/`, so a clear must remove the whole table tree 鈥攁
         // one-level `read_dir` would leave every shard behind. Archived S3
         // objects are left for bucket lifecycle policies; for a full purge the
         // operator clears the S3 prefix.
@@ -4179,7 +4288,7 @@ impl Store {
         // Reports arrive every few seconds, but a map query sums across a
         // window of an hour or more: at one row per report per node, a single
         // hour is thousands of rows for a couple of dozen nodes, and the scan
-        // —not the bytes —is what the map waits on. Flooring the bucket to a
+        // 鈥攏ot the bytes 鈥攊s what the map waits on. Flooring the bucket to a
         // minute and folding the new counters into the row that is already
         // there keeps every existing query exact (they all sum buckets) while
         // cutting the rows such a query walks by the reporting rate.
@@ -4274,8 +4383,8 @@ impl Store {
         })?;
         // `total_bytes` is a directory walk, refreshed on every read of the
         // cache; the row counts belong to `batches`, which this does not touch.
-        // Clearing the cache here made every service-map window —one per node
-        // every ten seconds —force the next dashboard poll to rescan the
+        // Clearing the cache here made every service-map window 鈥攐ne per node
+        // every ten seconds 鈥攆orce the next dashboard poll to rescan the
         // tenant's whole archive.
         Ok(())
     }
@@ -4549,7 +4658,7 @@ impl Store {
     /// division is exact.
     ///
     /// Replicas are a gauge shared by every agent, so a bucket reports the
-    /// largest count seen rather than the sum —the same rule [`ServiceNode`]
+    /// largest count seen rather than the sum 鈥攖he same rule [`ServiceNode`]
     /// merging uses.
     pub fn net_node_history(
         &self,
@@ -4733,12 +4842,12 @@ impl Store {
     /// Unlike the per-node history this is a dense array: the time brush draws
     /// bucket index `i` at `from_ns + i * step_ns`, so an absent bucket must be
     /// a zero rather than a missing row. Buckets are relative to `from_ns` for
-    /// the same reason as [`Store::net_node_history`] —the absolute ns value
+    /// the same reason as [`Store::net_node_history`] 鈥攖he absolute ns value
     /// is far past the exact integer range of a double.
     /// A batch describes a window, not an instant: its counters belong to the
     /// whole `[batch start, next batch start)`. Putting the total on the single
     /// bucket that happens to contain `batch start` makes a five-minute sample
-    /// rate look like a spike train once the brush zooms below five minutes —    /// the 1h view has 30-second buckets and would show ten empty slots between
+    /// rate look like a spike train once the brush zooms below five minutes 鈥?   /// the 1h view has 30-second buckets and would show ten empty slots between
     /// every bar. Spread the batch over every bucket it overlaps instead, and
     /// let the newest batch run to `until_ns` so the right edge of the brush is
     /// not permanently blank.
@@ -4992,7 +5101,7 @@ impl lidlesseye_servicemap::ServiceMapStore for Store {
 /// the database. The settings that matter most here:
 ///
 /// * `preserve_insertion_order=false` lets DuckDB reorder grouped aggregates
-///   and drop the final sort —a large win for the scan/GROUP BY queries that
+///   and drop the final sort 鈥攁 large win for the scan/GROUP BY queries that
 ///   back flamegraphs and the service map.
 /// * `memory_limit` caps the hash tables behind long GROUP BYs so a wide range
 ///   spills to disk instead of growing until the process is OOM-killed.
@@ -5034,7 +5143,7 @@ fn tune_connection(conn: &Connection, path: &Path, cfg: &StoreConfig) -> Result<
 /// gone. One deployment carried 11 GB of it after a single wide scan, on a
 /// volume that also holds the tenant's data.
 ///
-/// Only safe because a data directory has exactly one writer —the chart pins
+/// Only safe because a data directory has exactly one writer 鈥攖he chart pins
 /// `replicaCount: 1` with `strategy: Recreate` for the same reason.
 fn clear_stale_spill(dir: &Path) {
     let Ok(entries) = std::fs::read_dir(dir) else {
@@ -5263,7 +5372,7 @@ fn update_schema_version(conn: &Connection) -> Result<()> {
 
 /// Indexes the columns every read path filters or groups on. DuckDB keeps
 /// min/max zone maps per row group, but analyst queries that repeatedly pin a
-/// bucket or a node still benefit from an ART index —especially on the wide
+/// bucket or a node still benefit from an ART index 鈥攅specially on the wide
 /// time ranges that were slow before. Created defensively so an older database
 /// or a build without ART support still opens.
 /// Indexes every read path relies on, paired with the name needed to rebuild
@@ -5362,7 +5471,7 @@ fn create_indexes(conn: &Connection) -> Result<()> {
 fn add_missing_columns(conn: &Connection) -> Result<()> {
     let edges = missing_columns(conn, "net_edges", NET_EDGE_COLUMNS)?;
     let nodes = missing_columns(conn, "net_nodes", NET_NODE_COLUMNS)?;
-    // The common case —an already-current database —must stay read-only at
+    // The common case 鈥攁n already-current database 鈥攎ust stay read-only at
     // the DDL level. Dropping and recreating indexes every time a second
     // connection opens the same file makes DuckDB fight over its WAL.
     if edges.is_empty() && nodes.is_empty() {
@@ -5509,8 +5618,8 @@ fn expired_cutoff(
 
 /// Run `f` as one explicit transaction on the shared connection.
 ///
-/// DuckDB aborts a transaction on *any* statement failure —including a
-/// failing `COMMIT` —and afterwards accepts only `ROLLBACK`. Leaving that
+/// DuckDB aborts a transaction on *any* statement failure 鈥攊ncluding a
+/// failing `COMMIT` 鈥攁nd afterwards accepts only `ROLLBACK`. Leaving that
 /// state behind is why one bad ingest made every later upload fail with
 /// `Current transaction is aborted`. This helper clears a stale transaction
 /// before `BEGIN` and rolls back on every error path, including commit.
@@ -5760,7 +5869,7 @@ mod tests {
     /// Retention pruning runs on a timer against a window that is usually still
     /// inside retention, so most passes find nothing to delete. Recounting
     /// unconditionally made every pass read the whole archive *while holding the
-    /// writer* —on a 4-million-batch tenant that is half a minute of the writer
+    /// writer* 鈥攐n a 4-million-batch tenant that is half a minute of the writer
     /// per pass, and ingest answered 503 the whole time.
     #[test]
     fn a_prune_that_removes_nothing_does_not_recount() {
@@ -5792,7 +5901,7 @@ mod tests {
     /// When retention is shortened (or a pod was down long enough to fall
     /// behind), every prune pass deletes rows. Recounting the archive on each
     /// pass meant the writer was reading 4 million batches more often than not,
-    /// and ingest timed out against it —503s for the whole catch-up.
+    /// and ingest timed out against it 鈥?03s for the whole catch-up.
     #[test]
     fn a_prune_catch_up_subtracts_instead_of_rescanning() {
         let dir =
@@ -5812,7 +5921,7 @@ mod tests {
 
         let pruned = store.prune(now_ns()).unwrap();
         assert_eq!(pruned.removed_batches, 2, "both batches are past retention");
-        // Exact, from what the pass deleted —not from a second scan.
+        // Exact, from what the pass deleted 鈥攏ot from a second scan.
         assert_eq!(store.stats().batch_count, 0);
         assert_eq!(store.stats().total_value, 0);
         assert_eq!(
@@ -5901,7 +6010,7 @@ mod tests {
         }
         assert!(!victims.is_empty(), "the flush wrote no sample file");
         // Retire them exactly as compaction/archive does, leaving the in-memory
-        // index untouched —that stale index is what used to break the query.
+        // index untouched 鈥攖hat stale index is what used to break the query.
         for path in &victims {
             crate::parquet::retire_file(&store.parquet, path);
         }
@@ -5942,7 +6051,7 @@ mod tests {
     /// flush's rows.
     ///
     /// `flush_hot` is `COPY` then `DELETE`, two statements. An append that
-    /// commits between them is deleted without ever reaching Parquet —silent
+    /// commits between them is deleted without ever reaching Parquet 鈥攕ilent
     /// data loss that only shows up as a missing window. The append/flush gate
     /// is what makes this test pass; without it the row count comes up short.
     #[test]
@@ -6028,7 +6137,7 @@ mod tests {
         let conn_b = store.conn.lock().try_clone().unwrap();
         let one = store.clone();
         let two = store.clone();
-        // `Connection` is `Send` but not `Sync`, so each thread owns its clone —        // which is exactly how the converters are wired.
+        // `Connection` is `Send` but not `Sync`, so each thread owns its clone 鈥?       // which is exactly how the converters are wired.
         std::thread::scope(|scope| {
             let a = scope.spawn(move || one.convert_ready_on(&conn_a, 100));
             let b = scope.spawn(move || two.convert_ready_on(&conn_b, 100));
@@ -6128,7 +6237,7 @@ mod tests {
     /// `frames` has no time column, so its files are filed under the `hour=0`
     /// sentinel. Read as an hour that is 1970, and the first retention pass
     /// deleted the whole dictionary while the samples that referenced it
-    /// stayed —the flamegraph collapsed to a root node with no children and
+    /// stayed 鈥攖he flamegraph collapsed to a root node with no children and
     /// `top` returned nothing, which looks like a broken query rather than
     /// missing data.
     #[test]
@@ -6190,8 +6299,8 @@ mod tests {
     /// Deleting everything past retention in one statement is what turned a
     /// catch-up into a minute-long job inside the writer queue: the delete
     /// dirtied enough of the database file that the checkpoint after it rewrote
-    /// all of it, and every other producer —including the flush that would
-    /// have made room —timed out behind it. The boundary has to advance the
+    /// all of it, and every other producer 鈥攊ncluding the flush that would
+    /// have made room 鈥攖imed out behind it. The boundary has to advance the
     /// retained edge by at most `limit` rows per pass, and leave the rest for
     /// the next tick.
     #[test]
@@ -6209,7 +6318,7 @@ mod tests {
         assert_eq!(none, None, "no row is older than the cutoff");
 
         // Everything is expired: the boundary is the second-oldest `end_ns`,
-        // and rows *at* the boundary are included —that is what lets the last
+        // and rows *at* the boundary are included 鈥攖hat is what lets the last
         // pass finish instead of stalling on the newest expired row.
         let boundary = expired_cutoff(&conn, "batches_hot", u64::MAX, 2)
             .unwrap()
@@ -6247,7 +6356,7 @@ mod tests {
     /// The writer thread is the only thing that touches the writer connection,
     /// and every caller that queues gets an answer. If that hand-off lost a job,
     /// or answered before the commit, an agent would be told "stored" about a
-    /// batch that is not there —the exact failure a queue has to avoid.
+    /// batch that is not there 鈥攖he exact failure a queue has to avoid.
     #[test]
     fn the_writer_thread_commits_every_queued_report() {
         let dir =
@@ -6395,7 +6504,7 @@ mod tests {
 
     /// Sharding exists so that a query names the hours it asks for. Without
     /// it a one-hour request over a week of history made DuckDB open every
-    /// footer in the archive —the 60-second timeouts that started this work.
+    /// footer in the archive 鈥攖he 60-second timeouts that started this work.
     #[test]
     fn a_query_window_names_only_the_hours_it_needs() {
         let (store, dir) = temp_store("window-shard");
@@ -6943,7 +7052,7 @@ mod tests {
     /// A panel that draws a shape needs buckets, and the two series it draws
     /// come from different tables: counters from `net_nodes`, latency from
     /// `net_edges`. This pins down both the bucketing and the two aggregation
-    /// rules that are easy to get wrong —counters add, a gauge does not, and
+    /// rules that are easy to get wrong 鈥攃ounters add, a gauge does not, and
     /// latency is weighted by sample count rather than averaged per edge.
     #[test]
     fn node_history_buckets_counters_and_weights_latency_by_samples() {
@@ -7184,7 +7293,7 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
-    /// The performance settings must actually take effect —a silently
+    /// The performance settings must actually take effect 鈥攁 silently
     /// skipped PRAGMA would leave long scans slow without any signal.
     #[test]
     fn performance_settings_are_applied_and_no_db_file_is_created() {
@@ -7228,7 +7337,7 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
-    /// The interrupt must stop a running read from another thread —this is
+    /// The interrupt must stop a running read from another thread 鈥攖his is
     /// what frees a connection when a client disconnects or a query outlives
     /// its deadline. It must never touch the writer.
     #[test]
@@ -7254,7 +7363,7 @@ mod tests {
     }
 
     /// Parquet mode opens an *in-memory* database, and that path used to call
-    /// `Connection::open_in_memory()`, which ignores the config object —so
+    /// `Connection::open_in_memory()`, which ignores the config object 鈥攕o
     /// `--duckdb-threads=4` was silently dropped in exactly the mode that does
     /// the widest scans, and every scan ran on one thread per core instead.
     #[test]
@@ -7361,7 +7470,7 @@ mod tests {
     }
 
     /// The watchdog handle must interrupt a live read, but be inert once that
-    /// read has finished —otherwise a late tick lands on the next ingest.
+    /// read has finished 鈥攐therwise a late tick lands on the next ingest.
     #[test]
     fn interrupt_is_scoped_to_a_live_read() {
         let (store, dir) = temp_store("interrupt-scope");

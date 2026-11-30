@@ -84,6 +84,19 @@ pub(crate) const TABLES: &[TableDef] = &[
         hour_column: None,
         hour_from_samples: true,
     },
+    // `stack_frames` is the relational form of `stacks.frames`. The packed blob
+    // stays the authority (one row per stack, cheapest to write); this table
+    // exists so DuckDB can join samples to frames without a read ever decoding
+    // a stack in Rust, which is what let the dictionary cache grow to the point
+    // of an OOM. Rows are derived at insert time from the same `stacks` rows,
+    // sharded by the hour of the samples that name them like `stacks` itself.
+    TableDef {
+        name: "stack_frames",
+        columns: "stack_id, ord, frame_id",
+        ddl: "CREATE TABLE {t} (stack_id BIGINT NOT NULL, ord INTEGER NOT NULL, frame_id INTEGER NOT NULL)",
+        hour_column: None,
+        hour_from_samples: true,
+    },
     TableDef {
         name: "frames",
         columns: "frame_id, module, symbol, file, line",
@@ -1053,11 +1066,14 @@ pub(crate) fn flush_hot_bounded(
     let hours = oldest_hours(conn, plan, budget)?;
     // `stacks` rides along: its rows are filed under the hour of the samples
     // that name them, so a slice has to publish the dictionary rows for the
-    // same hours it publishes samples for.
+    // same hours it publishes samples for. `stack_frames` is derived from those
+    // same rows and is sharded the same way, so it must move in the same slice:
+    // a stack whose blob is on disk while its frame rows are still hot makes the
+    // SQL join under-report silently.
     let mut moved = flush_tables(
         conn,
         state,
-        Some(&["stacks", "batches", "samples"]),
+        Some(&["stacks", "stack_frames", "batches", "samples"]),
         Some(&hours),
     )?;
     // The map tables carry no batches and have their own clock, so they get a
