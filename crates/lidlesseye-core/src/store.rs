@@ -1445,18 +1445,23 @@ impl Store {
         // the record is what stops it — and stopping it here is the whole point
         // of the supersede path, since the buffers it would allocate are the
         // ones that exhaust the memory limit.
-        if crate::queryid::take_cancelled(query) {
-            slot.started_ns.store(0, Ordering::Release);
-            slot.query_id.store(0, Ordering::Release);
-            return Err(Error::Interrupted);
-        }
-        Ok(ReadConn {
+        //
+        // The check happens on the built `ReadConn` rather than before it, so
+        // the slot goes back to the pool through the same `Drop` path every
+        // other early return uses. Returning early by hand once leaked a slot
+        // per superseded query until the pool was empty and every scan waited
+        // the full 45 s.
+        let conn = ReadConn {
             _active: active,
             conn,
             pool: &self.readers,
             idx,
             started: Instant::now(),
-        })
+        };
+        if crate::queryid::take_cancelled(query) {
+            return Err(Error::Interrupted);
+        }
+        Ok(conn)
     }
 
     /// Take the connection for a write/maintenance operation and label the

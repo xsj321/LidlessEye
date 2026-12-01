@@ -6,6 +6,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html): the
 `0.x` series may still change the HTTP surface between minor versions, and the
 Rust API follows the same rule.
 
+## [0.4.39] - 2026-12-01
+
+### Fixed
+
+- A superseded query that was still queued for a read slot returned its error
+  without handing the slot back to the pool. Every query the time-axis drag
+  displaced therefore shrank the pool by one, until it was empty and every scan
+  waited the full 45 s and answered 503. The early return now goes through the
+  same `ReadConn` drop path as every other exit.
+
 ## [0.4.38] - 2026-12-01
 
 ### Fixed
