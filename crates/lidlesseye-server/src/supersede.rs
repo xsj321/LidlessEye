@@ -20,11 +20,11 @@ use std::sync::Arc;
 
 use parking_lot::Mutex;
 
-/// The (client, panel) a request belongs to, for the length of that request.
-///
-/// A task-local is the right scope: the handler and everything it awaits see
-/// the same value, and a request that spawns work of its own (none do today)
-/// would have to opt in explicitly rather than inherit a key by accident.
+// The (client, panel) a request belongs to, for the length of that request.
+//
+// A task-local is the right scope: the handler and everything it awaits see
+// the same value, and a request that spawns work of its own (none do today)
+// would have to opt in explicitly rather than inherit a key by accident.
 tokio::task_local! {
     pub static SLOT: String;
 }
@@ -76,6 +76,7 @@ impl Registry {
         self.live.lock().len()
     }
 
+    #[allow(dead_code)]
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }

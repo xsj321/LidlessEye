@@ -54,12 +54,14 @@ impl Dedupe {
     pub fn remember(&self, id: &str) {
         let now = lidlesseye_core::now_ns();
         let mut seen = self.seen.lock();
-        Self::evict(&mut seen, now);
         if seen.at.contains_key(id) {
             return;
         }
         seen.at.insert(id.to_string(), now);
         seen.order.push_back(id.to_string());
+        // Evict after inserting: evicting before it lets the map sit one entry
+        // over capacity for as long as it is only fed by `remember`.
+        Self::evict(&mut seen, now);
     }
 
     fn evict(seen: &mut Seen, now: u64) {
@@ -77,6 +79,7 @@ impl Dedupe {
     }
 
     /// Number of remembered ids, for tests and diagnostics.
+    #[allow(dead_code)]
     pub fn len(&self) -> usize {
         self.seen.lock().at.len()
     }

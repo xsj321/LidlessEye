@@ -777,6 +777,8 @@ mod tests {
             map_tx,
             client: reqwest::Client::new(),
             url: "http://127.0.0.1:1/ingest".to_string(),
+            headers: reqwest::header::HeaderMap::new(),
+            base: "http://127.0.0.1:1".to_string(),
             dropped_reports: Arc::new(AtomicU64::new(0)),
             dropped_maps: Arc::new(AtomicU64::new(0)),
             report_warned: Arc::new(AtomicU64::new(0)),

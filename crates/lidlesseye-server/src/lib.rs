@@ -347,13 +347,13 @@ impl QueryGuard {
         // helper) keeps the old behaviour of running without supersede.
         let slot = supersede::SLOT.try_with(|slot| slot.clone()).ok();
         let id = lidlesseye_core::queryid::next();
-        if let Some(slot) = &slot {
-            if let Some(displaced) = self.supersede.register(slot, id) {
-                // Stop the answer nobody is waiting for. Its buffers are the
-                // reason a drag can outrun the memory limit.
-                debug!(slot, displaced, "superseding an in-flight query");
-                self.store.interrupt_query(displaced);
-            }
+        if let Some(slot) = &slot
+            && let Some(displaced) = self.supersede.register(slot, id)
+        {
+            // Stop the answer nobody is waiting for. Its buffers are the
+            // reason a drag can outrun the memory limit.
+            debug!(slot, displaced, "superseding an in-flight query");
+            self.store.interrupt_query(displaced);
         }
 
         let watchdog_store = self.store.clone();
@@ -839,6 +839,12 @@ impl LidlessEye {
     /// The HTTP router, without a listener. Useful for tests and for mounting
     /// LidlessEye inside an existing axum application.
     pub fn router(&self) -> Router {
+        // Claim (or yield) the writer lease before the first request can reach
+        // a handler. `serve` also ticks it on a timer, but a caller that mounts
+        // the router directly never runs that task, and would otherwise answer
+        // every write with "this replica is a standby" while holding no lease
+        // at all.
+        self.state.inner.lease.tick();
         build_router(self.state.clone())
     }
 

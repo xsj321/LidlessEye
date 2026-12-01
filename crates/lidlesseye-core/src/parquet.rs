@@ -2367,10 +2367,13 @@ mod tests {
         assert_eq!(store.stats().batch_count, 4);
 
         let moved = store.flush_slice(2).unwrap();
-        // `moved` counts rows across tables: two batches, their two samples and
-        // the two stack rows that now travel with them. The hour directories
-        // below are what prove the slice boundary.
-        assert_eq!(moved, 6, "the two rows of the oldest hour, and only those");
+        // `moved` counts rows across tables: two batches, their two samples,
+        // the two stack rows that now travel with them, and the two
+        // `stack_frames` rows derived from those stacks (8d6d3c0: a stack whose
+        // blob is on disk while its frame rows are still hot under-reports the
+        // join, so both move in the same slice). The hour directories below are
+        // what prove the slice boundary.
+        assert_eq!(moved, 8, "the two rows of the oldest hour, and only those");
 
         let stacks = dir.join("parquet").join("stacks");
         assert!(

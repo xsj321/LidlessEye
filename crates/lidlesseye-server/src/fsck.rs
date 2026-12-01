@@ -52,6 +52,7 @@ impl FsckReport {
         })
     }
 
+    #[allow(dead_code)]
     pub fn files(&self) -> usize {
         self.tenants.iter().map(|tenant| tenant.files).sum()
     }
@@ -215,6 +216,7 @@ fn relative(path: &Path, data_dir: &Path) -> String {
 }
 
 /// Group a report by tenant for the endpoint.
+#[allow(dead_code)]
 pub fn by_tenant(report: &FsckReport) -> BTreeMap<String, TenantCheck> {
     report
         .tenants
@@ -224,6 +226,7 @@ pub fn by_tenant(report: &FsckReport) -> BTreeMap<String, TenantCheck> {
 }
 
 /// The parquet tree under a data root, for tests.
+#[allow(dead_code)]
 pub fn tenant_paths(data_root: &Path, tenant: &str) -> PathBuf {
     data_root
         .join("tenants")
@@ -247,13 +250,13 @@ fn shared_root(tenant_root: &Path) -> PathBuf {
             .map(|p| p.to_path_buf())
             .unwrap_or_else(|| tenant_root.to_path_buf());
     }
-    if let Some(parent) = tenant_root.parent() {
-        if named(parent, "tenants") {
-            return parent
-                .parent()
-                .map(|p| p.to_path_buf())
-                .unwrap_or_else(|| tenant_root.to_path_buf());
-        }
+    if let Some(parent) = tenant_root.parent()
+        && named(parent, "tenants")
+    {
+        return parent
+            .parent()
+            .map(|p| p.to_path_buf())
+            .unwrap_or_else(|| tenant_root.to_path_buf());
     }
     tenant_root.to_path_buf()
 }
@@ -273,7 +276,10 @@ mod tests {
         let hour = tenant_paths(&root, "default")
             .join("samples")
             .join("hour=7");
-        write_parquet(&hour, "part-0.parquet", b"PAR1xxPAR1");
+        // A readable Parquet file needs a header, at least four footer-length
+        // bytes, and the trailing magic: `is_parquet` rejects anything under 12
+        // bytes, so the fixture has to be a full one, not just PAR1…PAR1.
+        write_parquet(&hour, "part-0.parquet", b"PAR1xxxxxxPAR1");
         write_parquet(&hour, "part-1.parquet", b"PAR1xx");
         let fsck = Fsck::default();
         let report = fsck.run(

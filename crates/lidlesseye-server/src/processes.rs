@@ -54,6 +54,7 @@ pub struct ProcessReport {
 }
 
 impl ProcessReport {
+    #[allow(dead_code)]
     pub fn total_rss(&self) -> u64 {
         self.processes.iter().map(|process| process.rss_bytes).sum()
     }
@@ -70,6 +71,7 @@ pub struct Processes {
 }
 
 impl Processes {
+    #[allow(dead_code)]
     pub fn new() -> Self {
         Self::default()
     }
@@ -169,12 +171,13 @@ impl Processes {
             omitted += report.omitted;
             merged.extend(report.processes.iter().cloned());
         }
-        merged.sort_by(|a, b| b.rss_bytes.cmp(&a.rss_bytes));
+        merged.sort_by_key(|process| std::cmp::Reverse(process.rss_bytes));
         merged.truncate(limit.max(1));
         (merged, omitted, pods)
     }
 
     /// Which workloads have reported at least once, with their pod counts.
+    #[allow(dead_code)]
     pub fn workloads(&self) -> Vec<(String, u64, u64)> {
         let latest = self.latest.lock();
         let mut counts: BTreeMap<String, (u64, u64)> = BTreeMap::new();

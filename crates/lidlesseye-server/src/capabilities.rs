@@ -11,14 +11,18 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 /// The reader a report is about. One workload can have several.
+#[allow(dead_code)]
 pub const READER_CPU: &str = "cpu";
 /// How long a pod's last capability report keeps counting.
 ///
 /// Readers report every 15–30 s, so ten minutes is several missed rounds: the
 /// pod is gone, and its old row must not keep inflating "2 of 2 pods".
 pub const STALE_AFTER_NS: u64 = 10 * 60 * 1_000_000_000;
+#[allow(dead_code)]
 pub const READER_GO_HEAP: &str = "go_heap";
+#[allow(dead_code)]
 pub const READER_JVM_HEAP: &str = "jvm_heap";
+#[allow(dead_code)]
 pub const READER_NATIVE_ALLOC: &str = "native_alloc";
 
 /// Where a reader is in its lifecycle.
@@ -41,18 +45,28 @@ pub enum State {
 
 /// Why a reader is not active. Kept as a stable string so the UI can map it
 /// to a sentence without the server knowing every reason.
+#[allow(dead_code)]
 pub const REASON_UNSUPPORTED_LIBC: &str = "unsupported_libc";
+#[allow(dead_code)]
 pub const REASON_STATIC_BINARY: &str = "static_binary";
+#[allow(dead_code)]
 pub const REASON_MISSING_RUNTIME_TOOL: &str = "missing_runtime_tool";
+#[allow(dead_code)]
 pub const REASON_MISSING_LIBELF: &str = "missing_libelf";
+#[allow(dead_code)]
 pub const REASON_PERMISSION_DENIED: &str = "permission_denied";
+#[allow(dead_code)]
 pub const REASON_NO_TARGET_PROCESS: &str = "no_target_process";
+#[allow(dead_code)]
 pub const REASON_ATTACH_FAILED: &str = "attach_failed";
+#[allow(dead_code)]
 pub const REASON_NO_SAMPLES: &str = "no_samples";
+#[allow(dead_code)]
 pub const REASON_RUNTIME_DEAD: &str = "runtime_dead";
 /// The image has no symbol table, so a reader that locates its data through
 /// that table can never work for it. Distinct from `no_samples`: nothing will
 /// arrive no matter how long the switch stays on.
+#[allow(dead_code)]
 pub const REASON_BINARY_STRIPPED: &str = "binary_stripped";
 
 /// One workload's view of one reader.
@@ -103,6 +117,7 @@ pub struct Capabilities {
 }
 
 impl Capabilities {
+    #[allow(dead_code)]
     pub fn new() -> Self {
         Self::default()
     }
@@ -222,10 +237,10 @@ impl Capabilities {
             if capability.at_ns != 0 && now.saturating_sub(capability.at_ns) > horizon {
                 continue;
             }
-            if let Some(want) = workload {
-                if capability.workload != want {
-                    continue;
-                }
+            if let Some(want) = workload
+                && capability.workload != want
+            {
+                continue;
             }
             let key = (capability.workload.clone(), capability.reader.clone());
             let entry = folded.entry(key).or_insert_with(|| Capability {
@@ -267,6 +282,7 @@ impl Capabilities {
 /// `attached` is the number of processes actually instrumented, `detected`
 /// the number it found to instrument. A reader with zero of both has a
 /// reason, and the reason is what the user needs to read.
+#[allow(dead_code)]
 pub fn from_attach(
     workload: &str,
     pod: &str,
@@ -311,16 +327,19 @@ mod tests {
     #[test]
     fn a_newer_report_replaces_an_older_one() {
         let capabilities = Capabilities::new();
+        // `list` drops reports older than `STALE_AFTER_NS`, so the fixtures
+        // have to be anchored to the real clock rather than to tiny numbers.
+        let now = lidlesseye_core::now_ns();
         let mut first = Capability {
             workload: "disk/app".into(),
             reader: READER_NATIVE_ALLOC.into(),
             state: Some(State::Attaching),
-            at_ns: 10,
+            at_ns: now - 1_000,
             ..Default::default()
         };
         capabilities.record(vec![first.clone()]);
         first.state = Some(State::Active);
-        first.at_ns = 20;
+        first.at_ns = now;
         capabilities.record(vec![first.clone()]);
         let listed = capabilities.list(None);
         assert_eq!(listed.len(), 1);
@@ -330,18 +349,19 @@ mod tests {
     #[test]
     fn a_stale_report_is_ignored() {
         let capabilities = Capabilities::new();
+        let now = lidlesseye_core::now_ns();
         capabilities.record(vec![Capability {
             workload: "disk/app".into(),
             reader: READER_NATIVE_ALLOC.into(),
             state: Some(State::Active),
-            at_ns: 30,
+            at_ns: now,
             ..Default::default()
         }]);
         capabilities.record(vec![Capability {
             workload: "disk/app".into(),
             reader: READER_NATIVE_ALLOC.into(),
             state: Some(State::Degraded),
-            at_ns: 20,
+            at_ns: now - 1_000,
             ..Default::default()
         }]);
         assert_eq!(capabilities.list(None)[0].state, Some(State::Active));

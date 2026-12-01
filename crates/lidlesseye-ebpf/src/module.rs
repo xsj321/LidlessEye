@@ -752,6 +752,7 @@ impl ModuleCache {
     /// Forget processes that are no longer sampled. Their maps are useless once
     /// the pid is gone, and a recycled pid would otherwise inherit the address
     /// ranges of its predecessor.
+    #[allow(dead_code)]
     pub(crate) fn retain_processes(&mut self, alive: &HashSet<u32>) {
         self.maps.retain(|tgid, _| alive.contains(tgid));
     }

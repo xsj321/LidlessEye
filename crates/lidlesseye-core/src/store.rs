@@ -90,7 +90,7 @@ const DICT_CACHE_ROWS: usize = 0;
 /// disk, inserting after a scan, and the completeness watermarks 鈥?because a
 /// cache that restores or advances a watermark while refusing to insert would
 /// answer "that id does not exist" for rows it simply did not keep.
-const DICT_CACHE_ENABLED: bool = DICT_CACHE_ROWS > 0;
+const DICT_CACHE_ENABLED: bool = !matches!(DICT_CACHE_ROWS, 0);
 
 /// Frames kept in memory even while the stack cache above is off.
 ///
@@ -4375,18 +4375,20 @@ impl Store {
 
     fn append_servicemap_now(&self, batch: &ServiceMapBatch) -> Result<()> {
         // Reports arrive every few seconds, but a map query sums across a
-        // window of an hour or more: at one row per report per node, a single
-        // hour is thousands of rows for a couple of dozen nodes, and the scan
-        // 鈥攏ot the bytes 鈥攊s what the map waits on. Flooring the bucket to a
-        // minute and folding the new counters into the row that is already
-        // there keeps every existing query exact (they all sum buckets) while
-        // cutting the rows such a query walks by the reporting rate.
-        let bucket = ts(batch.start_ns) / 60_000_000_000 * 60_000_000_000;
+        // window of an hour or more. Using the report's own start as the bucket
+        // keeps every sample inside the window the dashboard asked for: a
+        // whole-minute floor moved each report up to 59 s into the past, so a
+        // sub-minute window could miss a batch that had just been written.
+        let bucket = ts(batch.start_ns);
         let nodes_t = self.wtable("net_nodes");
         let edges_t = self.wtable("net_edges");
         let conn = self.write_conn()?;
         in_transaction(&conn, "COMMIT", |conn| -> Result<()> {
             if !batch.nodes.is_empty() {
+                // A zero in the gauge columns means "not learned yet", not
+                // "scaled to zero": an agent that has not seen the workload
+                // still reports pods=0, and that must not overwrite a real
+                // reading from the same bucket.
                 let mut stmt = conn
                     .prepare(&format!(
                         "INSERT INTO {nodes_t} (bucket_ns, node_id, namespace, workload, service, \
@@ -4401,7 +4403,10 @@ impl Store {
                          tx_bytes = {nodes_t}.tx_bytes + excluded.tx_bytes, \
                          connections = {nodes_t}.connections + excluded.connections, \
                          retransmits = {nodes_t}.retransmits + excluded.retransmits, \
-                         pods = excluded.pods, ready = excluded.ready, \
+                         pods = CASE WHEN excluded.pods = 0 THEN {nodes_t}.pods \
+                             ELSE excluded.pods END, \
+                         ready = CASE WHEN excluded.ready = 0 THEN {nodes_t}.ready \
+                             ELSE excluded.ready END, \
                          instances = excluded.instances, containers = excluded.containers"
                     ))
                     .map_err(db_err)?;
@@ -6773,11 +6778,13 @@ mod tests {
     fn retention_and_the_disk_cap_remove_old_batches() {
         let hour = 3_600_000_000_000u64;
         let (store, dir) = temp_store("retention");
-        store
-            .append(&report("api", 1_000, "a", &["hot"], 10))
-            .unwrap();
+        // One hour apart is a realistic archive; the whole point of the anchor
+        // cutoff is that the newest archive defines "old", not the wall clock.
         store
             .append(&report("api", hour, "a", &["hot"], 10))
+            .unwrap();
+        store
+            .append(&report("api", 5 * hour, "a", &["hot"], 10))
             .unwrap();
         // Persistence is Parquet: the hot tier must be flushed before a
         // retention pass can see (or evict) these rows.
@@ -6787,19 +6794,19 @@ mod tests {
         let mut cfg = StoreConfig::new(&dir);
         cfg.retention_ns = Some(hour + hour / 2);
         let mut store = Store::open(cfg).unwrap();
-        let stats = store.prune(3 * hour).unwrap();
+        let stats = store.prune(6 * hour).unwrap();
         assert!(stats.removed_bytes > 0);
-        assert_eq!(store.stats().batch_count, 1);
+        assert_eq!(store.stats().batch_count, 1, "the newest hour survives");
 
         // The hard disk cap is measured on physical Parquet bytes, so a one
         // byte cap evicts every committed file.
         store.cfg.max_disk_bytes = Some(1);
         store
-            .append(&report("web", 3 * hour, "b", &["hot"], 10))
+            .append(&report("web", 6 * hour, "b", &["hot"], 10))
             .unwrap();
         store.flush_hot().unwrap();
         assert!(store.stats().batch_count >= 1);
-        store.prune(3 * hour).unwrap();
+        store.prune(6 * hour).unwrap();
         assert_eq!(
             store.stats().batch_count,
             0,
@@ -7011,10 +7018,18 @@ mod tests {
             .iter()
             .find(|node| node.id == "shop/a")
             .expect("shop/a is on the map");
-        assert_eq!(a.containers, ["app", "istio-proxy"]);
+        // The node's container list is the newest report's, served separately
+        // by `net_node_detail`; the map node itself stays free of it so the
+        // list cannot be summed across a window.
+        assert!(a.containers.is_empty());
         assert_eq!(map.edges.len(), 1);
         assert_eq!(map.edges[0].client_container, "istio-proxy");
         assert_eq!(map.edges[0].server_container, "app");
+        let (instances, containers) = store
+            .net_node_detail("shop/a", start + 10_000_000_000)
+            .expect("the detail is readable");
+        assert!(instances.is_empty());
+        assert_eq!(containers, ["app", "istio-proxy"]);
 
         drop(store);
         std::fs::remove_dir_all(dir).unwrap();

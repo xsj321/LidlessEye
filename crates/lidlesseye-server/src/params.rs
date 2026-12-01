@@ -207,6 +207,22 @@ pub fn parse_time_ns(input: &str, now_ns: u64) -> Result<u64, ApiError> {
     Ok((number * multiplier) as u64)
 }
 
+/// Percent-encode everything outside the unreserved set. Query values here come
+/// from axum, i.e. already decoded, so a redirect has to encode them again —
+/// label values routinely contain `=`, `;` and `/`.
+fn urlencode(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for byte in input.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(byte as char)
+            }
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -269,20 +285,4 @@ mod tests {
         assert_eq!(s.matchers.len(), 2);
         assert_eq!(p.profile_type(), ProfileType::cpu());
     }
-}
-
-/// Percent-encode everything outside the unreserved set. Query values here come
-/// from axum, i.e. already decoded, so a redirect has to encode them again —
-/// label values routinely contain `=`, `;` and `/`.
-fn urlencode(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    for byte in input.bytes() {
-        match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                out.push(byte as char)
-            }
-            _ => out.push_str(&format!("%{byte:02X}")),
-        }
-    }
-    out
 }

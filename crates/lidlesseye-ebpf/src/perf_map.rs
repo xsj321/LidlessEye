@@ -57,6 +57,7 @@ impl PerfMapFallback {
 
     /// Forget processes that are no longer sampled; see the resolver's
     /// `retain_processes` for why stale per-pid caches must not survive.
+    #[allow(dead_code)]
     pub(crate) fn retain_processes(&mut self, alive: &HashSet<u32>) {
         self.maps.retain(|tgid, _| alive.contains(tgid));
     }

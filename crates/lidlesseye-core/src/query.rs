@@ -671,10 +671,10 @@ pub fn flamegraph(store: &Store, opts: &QueryOptions) -> Result<Flamegraph> {
         let Some(stack) = scan.stacks.get(&row.stack_id) else {
             continue;
         };
-        if let Some(keep) = allocator_keep.as_ref() {
-            if !stack_touches(stack, keep, opts.allocator_self) {
-                continue;
-            }
+        if let Some(keep) = allocator_keep.as_ref()
+            && !stack_touches(stack, keep, opts.allocator_self)
+        {
+            continue;
         }
         map_stack(stack, &remap, &mut stack_buf);
         builder.add_stack(row.group.as_deref(), &stack_buf, row.value, row.samples);
@@ -753,10 +753,10 @@ pub fn top(store: &Store, opts: &QueryOptions, limit: usize) -> Result<TopResult
         let Some(stack) = scan.stacks.get(&row.stack_id) else {
             continue;
         };
-        if let Some(keep) = allocator_keep.as_ref() {
-            if !stack_touches(stack, keep, opts.allocator_self) {
-                continue;
-            }
+        if let Some(keep) = allocator_keep.as_ref()
+            && !stack_touches(stack, keep, opts.allocator_self)
+        {
+            continue;
         }
         map_stack(stack, &remap, &mut stack_buf);
         for (pos, &frame) in stack_buf.iter().enumerate() {

@@ -80,10 +80,10 @@ pub fn take_cancelled(id: u64) -> bool {
 }
 
 fn clear(id: u64) {
-    if let Ok(mut cancelled) = CANCELLED.lock() {
-        if let Some(set) = cancelled.as_mut() {
-            set.remove(&id);
-        }
+    if let Ok(mut cancelled) = CANCELLED.lock()
+        && let Some(set) = cancelled.as_mut()
+    {
+        set.remove(&id);
     }
 }
 

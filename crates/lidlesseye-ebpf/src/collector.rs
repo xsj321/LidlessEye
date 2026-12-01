@@ -51,7 +51,9 @@ const INVALID_STACK_ID: u32 = u32::MAX;
 /// Below that a profile describes an implementation detail rather than memory
 /// use, and a node running three hundred processes would otherwise publish a
 /// series per process per metric per flush for heaps nobody will look at.
+#[allow(dead_code)]
 const ALLOC_REPORT_BYTES_FLOOR: u64 = 256 * 1024;
+#[allow(dead_code)]
 const ALLOC_REPORT_OBJECTS_FLOOR: u64 = 256;
 
 /// Collector configuration.
@@ -804,6 +806,12 @@ where
         report.profile_type = ProfileType::off_cpu();
         emit(on_report, report, stats, &mut emitted);
     }
+    // Both loops skip records for the same two reasons, so the totals go in
+    // once: a record whose process is gone, and one that resolved to no frame
+    // at all. The counters are what tell an operator that a reader is running
+    // but delivering little.
+    stats.skipped.fetch_add(skipped, Ordering::Relaxed);
+    stats.empty_stacks.fetch_add(empty, Ordering::Relaxed);
 
     // ---- Go heaps ---------------------------------------------------------
     //
@@ -930,7 +938,7 @@ where
                 );
                 continue;
             }
-            let mut metrics: Vec<(&'static str, u64)> = vec![
+            let metrics: Vec<(&'static str, u64)> = vec![
                 (ProfileType::ALLOC_SPACE, record.alloc_bytes),
                 (ProfileType::INUSE_SPACE, record.inuse_bytes),
             ];
@@ -1069,6 +1077,7 @@ fn resolve_group(config: &CollectorConfig, tgid: u32) -> Option<GroupKey> {
 /// user flips on a map node names exactly one entry here. A bare pod has no
 /// workload, and it is named by its own pod name instead — that number is still
 /// stable for the life of the pod, which is all a switch can promise.
+#[allow(dead_code)]
 fn workload_key(config: &CollectorConfig, tgid: u32) -> Option<String> {
     if !config.enrich_kubernetes_labels {
         return None;

@@ -755,15 +755,20 @@ async fn tenant_ids_are_validated() {
     }
     // No rejected id may have created a directory, and nothing may have
     // escaped the data directory.
-    let entries: Vec<String> = std::fs::read_dir(dir.path())
+    let mut entries: Vec<String> = std::fs::read_dir(dir.path())
         .unwrap()
         .flatten()
         .map(|entry| entry.file_name().to_string_lossy().into_owned())
         .collect();
+    entries.sort();
     assert_eq!(
         entries,
-        vec!["tenants".to_string()],
-        "only the registry exists"
+        vec![
+            "active.lease".to_string(),
+            "profiling-directives.json".to_string(),
+            "tenants".to_string(),
+        ],
+        "only the registry, its directives and the lease live here"
     );
     let inner: Vec<String> = std::fs::read_dir(dir.path().join("tenants"))
         .unwrap()
@@ -1452,13 +1457,16 @@ async fn ingest_is_queued_then_becomes_visible() {
     assert_eq!(body["queued"], true, "{body}");
     assert!(body["segment"].as_str().is_some(), "{body}");
 
-    // The write is not queryable until the converter has run.
+    // The write is not queryable until the converter has run. The polls ask
+    // `fresh=1`: the read cache holds an aggregate for ten seconds, and without
+    // the bypass the empty answer from before the conversion would be replayed
+    // for the whole deadline.
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         let (status, graph) = call(
             &app,
             "GET",
-            "/api/v1/flamegraph?from=now-1h&type=cpu",
+            "/api/v1/flamegraph?from=now-1h&type=cpu&fresh=1",
             None,
             &[],
         )

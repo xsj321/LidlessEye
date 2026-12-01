@@ -111,6 +111,7 @@ impl Default for Coverage {
 }
 
 impl Coverage {
+    #[allow(dead_code)]
     pub fn new() -> Self {
         Self::default()
     }
@@ -183,17 +184,16 @@ impl Coverage {
             }
         }
         entry.report = report;
-        if let Some(path) = &self.path {
-            if self.persist.load(std::sync::atomic::Ordering::Relaxed) {
-                if let Err(error) = save(path, &reports) {
-                    // A failed write must not stop the reader from reporting: the
-                    // next report tries again, and the in-memory trend stays right.
-                    warn!(
-                        "cannot save the coverage trend to {}: {error}",
-                        path.display()
-                    );
-                }
-            }
+        if let Some(path) = &self.path
+            && self.persist.load(std::sync::atomic::Ordering::Relaxed)
+            && let Err(error) = save(path, &reports)
+        {
+            // A failed write must not stop the reader from reporting: the
+            // next report tries again, and the in-memory trend stays right.
+            warn!(
+                "cannot save the coverage trend to {}: {error}",
+                path.display()
+            );
         }
     }
 
@@ -372,6 +372,7 @@ mod tests {
                 attached: 3,
                 skipped: [("musl".to_string(), 1)].into_iter().collect(),
                 at_ns: 20,
+                ..Default::default()
             },
         );
         coverage.record(
@@ -381,6 +382,7 @@ mod tests {
                 attached: 0,
                 skipped: Default::default(),
                 at_ns: 10,
+                ..Default::default()
             },
         );
         let report = coverage.get("disk/app").expect("a report");

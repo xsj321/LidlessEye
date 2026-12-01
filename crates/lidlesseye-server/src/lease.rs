@@ -87,6 +87,7 @@ impl Lease {
         self.passive.load(Ordering::Acquire)
     }
 
+    #[allow(dead_code)]
     pub fn open(data_dir: &Path, holder: impl Into<String>) -> std::sync::Arc<Self> {
         Self::open_with_addr(data_dir, holder, String::new())
     }

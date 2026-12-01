@@ -1298,17 +1298,17 @@ pub async fn profiling_directive_set(
     // One switch, so an old client sending `jvm` or `alloc` is refused rather
     // than silently accepted as a Go heap read.
     let kind = crate::directives::KIND_GO_HEAP;
-    if let Some(requested) = body.kind.as_deref() {
-        if requested != kind {
-            return Err(ApiError::bad_request(
-                "`kind` must be `go_heap`; the jvm and native readers were removed",
-            ));
-        }
+    if let Some(requested) = body.kind.as_deref()
+        && requested != kind
+    {
+        return Err(ApiError::bad_request(
+            "`kind` must be `go_heap`; the jvm and native readers were removed",
+        ));
     }
     let list = state
         .inner
         .directives
-        .set(&workload, &kind, body.enabled)
+        .set(&workload, kind, body.enabled)
         .map_err(|err| ApiError::internal(format!("saving the directive: {err}")))?;
     let entries: Vec<Value> = list
         .iter()
@@ -1527,7 +1527,7 @@ pub async fn memory_coverage(
         }
         workloads.push(json!({
             "workload": workload,
-            "enabled": enabled.iter().any(|name| *name == workload),
+            "enabled": enabled.contains(&workload),
             "requested_alloc_bytes": 0u64,
             "inuse_bytes": 0u64,
             "batches": 0u64,

@@ -119,6 +119,7 @@ impl Directives {
     }
 
     /// The workloads switched on for one kind.
+    #[allow(dead_code)]
     pub fn list_kind(&self, kind: &str) -> Vec<String> {
         self.refresh();
         self.workloads
@@ -130,6 +131,7 @@ impl Directives {
     }
 
     /// Whether this workload is switched on for `kind`.
+    #[allow(dead_code)]
     pub fn enabled(&self, workload: &str, kind: &str) -> bool {
         self.refresh();
         self.workloads
@@ -248,6 +250,7 @@ fn read_workloads(stored: Stored) -> Option<BTreeMap<String, String>> {
 
 /// What the API returns and the agent parses.
 #[derive(Debug, Serialize)]
+#[allow(dead_code)]
 pub struct Payload<'a> {
     /// JVM workloads, kept as a flat list for the first version of the agent.
     pub workloads: Vec<String>,
@@ -258,6 +261,7 @@ pub struct Payload<'a> {
 }
 
 #[derive(Debug, Serialize)]
+#[allow(dead_code)]
 pub struct Entry<'a> {
     pub workload: &'a str,
     pub kind: &'a str,

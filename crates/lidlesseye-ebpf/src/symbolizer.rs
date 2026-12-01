@@ -326,11 +326,13 @@ impl FrameResolver {
     }
 
     /// Total number of addresses that could not be resolved.
+    #[allow(dead_code)]
     pub(crate) fn failed_lookups(&self) -> u64 {
         self.tally.failed + self.tally.unknown.total()
     }
 
     /// Cumulative tally, for publication through the collector stats.
+    #[allow(dead_code)]
     pub(crate) fn tally(&self) -> Tally {
         self.tally
     }
@@ -340,6 +342,7 @@ impl FrameResolver {
     /// The second number is the diagnostic that matters on a node where every
     /// frame is `[unknown]`: it separates "the agent cannot see your files"
     /// from "your binaries really have no symbols".
+    #[allow(dead_code)]
     pub(crate) fn module_counts(&self) -> (u64, u64) {
         self.modules.counts()
     }
@@ -351,6 +354,7 @@ impl FrameResolver {
     /// the frames of its predecessor, so a brand new process is reported with
     /// the previous process' symbols. Since a pid only leaves the batch once it
     /// is gone, anything still alive keeps its cache and stays cheap.
+    #[allow(dead_code)]
     pub(crate) fn retain_processes(&mut self, alive: &[u32]) {
         let alive: std::collections::HashSet<u32> = alive.iter().copied().collect();
         let mut freed = 0usize;

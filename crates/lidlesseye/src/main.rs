@@ -1135,10 +1135,10 @@ fn format_value(value: i64, unit: &str) -> String {
             } else if nanos >= 1e6 {
                 format!("{:.1}ms", nanos / 1e6)
             } else if nanos >= 1e3 {
-                format!("{:.1}s", nanos / 1e3)
+                format!("{:.1}µs", nanos / 1e3)
             } else {
                 // Sub-microsecond values are normal for a 99 Hz sampler, and
-                // rounding them to `0s` would read as "no time at all".
+                // rounding them to `0µs` would read as "no time at all".
                 format!("{:.0}ns", nanos)
             }
         }
