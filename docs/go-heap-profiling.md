@@ -56,26 +56,52 @@ curl -s "http://127.0.0.1:4040/api/v1/flamegraph?type=inuse_space&range=1h" | jq
 The Memory page shows the same numbers under `Language = Go` with an
 `In use` column; expand a row for the window trend and the process table.
 
+## Why a switch can be on and still show nothing
+
+The reader reports every reason it left a target out, so check the agent log
+before assuming the switch did not work:
+
+| log line | meaning | fix |
+|---|---|---|
+| `Go heap binary rejected reason="stripped"` | no `.symtab` at all | ship symbols, or build without `-s -w` |
+| `Go heap binary rejected reason="no buckets"` | symbols exist, `runtime.mbuckets` does not | not a Go program, or its linker dropped the profiler |
+| `Go heap sample is not switched on` | the group did not match the allow list | switch on the name the service map shows |
+| `read the Go heap ... buckets=0` | read fine, heap empty | the process has not allocated yet |
+| `Go heap targets left out skipped={"stripped": N}` | the count of such targets this scan | see above |
+
+Verified on a real cluster in 0.4.10: one node-exporter binary that had been
+reported as `stripped` was in fact readable — the first version required
+`runtime.MemProfileRate`, which that build does not publish. With that made
+optional the reader walks 1174 buckets and reports `inuse_space` /
+`alloc_space` again.
+
 ## Known boundary: stripped binaries
 
 The reader locates the Go heap through the binary's own symbols
-(`runtime.mbuckets` and friends). **A Go binary built with `-ldflags="-s -w"`
-or stripped in the image cannot be read**, and the agent says so:
+(`runtime.mbuckets`), which live in `.symtab`. A Go image whose symbol table was
+stripped (`-ldflags="-s -w"`, or `strip` after the build) keeps `.gopclntab`, and
+that names functions only — it cannot give a variable's address. Such a binary is
+skipped, with the count in `skipped={"stripped": N}`.
 
-```
-DEBUG Go binary has no heap symbols (stripped?)
-DEBUG Go heap targets left out skipped={"no symbols": 160}
-```
+The reader does **not** try to guess the address from `runtime.moduledata` or
+`g`: those describe the module layout and the current goroutine, not the
+location of one global, and any offset that works for one Go version breaks on
+the next. Two things are planned instead:
 
-On a stock Kubernetes node that is most Go binaries, so expect the switch to
-produce nothing for them. Workarounds today:
+- debug-symbol artifacts matched by ELF build id: read
+  `/proc/<pid>/exe`'s build id, find the separately published symbol file, take
+  `runtime.mbuckets` from it, and apply the target's load bias. The production
+  image stays stripped, and nothing is injected into the target.
 
-- ship the image with symbols (`go build` without `-s -w`, or
-  `strip --strip-debug` instead of full strip);
-- keep the debug sidecar of that image;
-- prefer per-process runtime endpoints (pprof) for those workloads.
-
-A symbol-free reader (struct offsets from the module data) is not implemented.
+What has been built: the agent now reports `reason=binary_stripped` through
+`POST /api/v1/capabilities` for a workload whose switch is on and whose scan
+produced **no** heap data, and clears that row once data flows again. A workload
+where some processes are readable and others are not keeps its `active` state:
+marking it degraded would paint a working reader red, which is the failure mode
+this project has been avoiding since the first dashboard. Measured on 0.4.14:
+`{"reader":"go_heap","state":"degraded","reason":"binary_stripped","pods_reported":2}`
+for the node-exporter switch, while its `alloc_space` series kept arriving every
+30 s.
 
 ## Demonstration, end to end
 

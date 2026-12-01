@@ -36,9 +36,18 @@ struct Stored {
 const VERSION: u32 = 2;
 
 /// The switchboard, kept in memory and mirrored to one file.
+///
+/// The file is the authority, not the memory copy: several replicas share one
+/// data directory and each serves some of the agents' polls, so a switch thrown
+/// on one replica has to become visible to the others without a restart. A
+/// cached copy that only its writer updates makes two replicas answer the same
+/// question differently, which is exactly how a heap reader gets switched on and
+/// then silently stops a few seconds later.
 pub struct Directives {
     path: PathBuf,
     workloads: RwLock<BTreeMap<String, String>>,
+    /// Size and modification time of the file the cache was built from.
+    stamp: RwLock<Option<(u64, Option<std::time::SystemTime>)>>,
 }
 
 impl Directives {
@@ -50,35 +59,15 @@ impl Directives {
         let workloads = fs::read(&path)
             .ok()
             .and_then(|bytes| serde_json::from_slice::<Stored>(&bytes).ok())
-            .filter(|stored| stored.version == 1 || stored.version == VERSION)
-            .map(|stored| match stored.workloads {
-                // Version 1: a list of names, all JVM.
-                serde_json::Value::Array(items) => items
-                    .into_iter()
-                    .filter_map(|item| {
-                        // Version 1 meant "read the JVM". That reader is gone.
-                        item.as_str().map(|s| (s.to_string(), KIND_GO_HEAP.to_string()))
-                    })
-                    .filter(|_| false)
-                    .collect(),
-                // Version 2: name -> kind.
-                serde_json::Value::Object(map) => map
-                    .into_iter()
-                    .filter_map(|(name, kind)| {
-                        // Only the Go heap reader exists now; anything else in
-                        // the file was written by an older build and is dropped
-                        // rather than reported as a switch with no reader.
-                        kind.as_str()
-                            .filter(|kind| *kind == KIND_GO_HEAP)
-                            .map(|kind| (name, kind.to_string()))
-                    })
-                    .collect(),
-                _ => BTreeMap::new(),
-            })
+            .and_then(read_workloads)
             .unwrap_or_default();
+        let stamp = fs::metadata(&path)
+            .ok()
+            .map(|meta| (meta.len(), meta.modified().ok()));
         let directives = Directives {
             path,
             workloads: RwLock::new(workloads),
+            stamp: RwLock::new(stamp),
         };
         // Rewrite the file so a dropped `jvm`/`alloc` entry does not come back
         // on the next start, and so the UI never lists a switch nobody can
@@ -87,8 +76,41 @@ impl Directives {
         directives
     }
 
+    /// Re-read the file if another replica has written it since the last look.
+    ///
+    /// One `stat` per call: the set is tiny, the file changes rarely, and the
+    /// alternative (a poll interval, or an instance-to-instance call) is either
+    /// slower to converge or more machinery than this needs.
+    fn refresh(&self) {
+        let Ok(meta) = fs::metadata(&self.path) else {
+            return;
+        };
+        let stamp = (meta.len(), meta.modified().ok());
+        {
+            let seen = self.stamp.read();
+            if *seen == Some(stamp) {
+                return;
+            }
+        }
+        let Ok(bytes) = fs::read(&self.path) else {
+            return;
+        };
+        let Ok(stored) = serde_json::from_slice::<Stored>(&bytes) else {
+            return;
+        };
+        let Some(parsed) = read_workloads(stored) else {
+            return;
+        };
+        {
+            let mut guard = self.workloads.write();
+            *guard = parsed;
+        }
+        *self.stamp.write() = Some(stamp);
+    }
+
     /// Every switched-on workload with its kind.
     pub fn list(&self) -> Vec<(String, String)> {
+        self.refresh();
         self.workloads
             .read()
             .iter()
@@ -98,6 +120,7 @@ impl Directives {
 
     /// The workloads switched on for one kind.
     pub fn list_kind(&self, kind: &str) -> Vec<String> {
+        self.refresh();
         self.workloads
             .read()
             .iter()
@@ -108,6 +131,7 @@ impl Directives {
 
     /// Whether this workload is switched on for `kind`.
     pub fn enabled(&self, workload: &str, kind: &str) -> bool {
+        self.refresh();
         self.workloads
             .read()
             .get(workload)
@@ -154,6 +178,11 @@ impl Directives {
         file.write_all(&bytes)?;
         file.sync_all()?;
         fs::rename(&tmp, &self.path)?;
+        // Record the stamp this write produced, so `refresh` does not need to
+        // reload a file this process just wrote.
+        *self.stamp.write() = fs::metadata(&self.path)
+            .ok()
+            .map(|meta| (meta.len(), meta.modified().ok()));
         Ok(snapshot)
     }
 
@@ -186,6 +215,35 @@ impl Directives {
             tracing::warn!(%error, "could not rewrite the profiling directives after dropping an unsupported kind");
         }
     }
+}
+
+/// Turn a decoded file into the map, dropping anything this build cannot serve.
+///
+/// `None` means the document is from a version this build does not understand;
+/// the caller then keeps whatever it already had rather than clearing the
+/// switches because of a file it cannot read.
+fn read_workloads(stored: Stored) -> Option<BTreeMap<String, String>> {
+    if stored.version != 1 && stored.version != VERSION {
+        return None;
+    }
+    Some(match stored.workloads {
+        // Version 1 was a list of JVM workloads. That reader is gone, so the
+        // list is dropped rather than migrated to a kind it never named.
+        serde_json::Value::Array(_) => BTreeMap::new(),
+        // Version 2: name -> kind.
+        serde_json::Value::Object(map) => map
+            .into_iter()
+            .filter_map(|(name, kind)| {
+                // Only the Go heap reader exists now; anything else in the
+                // file was written by an older build and is dropped rather
+                // than reported as a switch with no reader.
+                kind.as_str()
+                    .filter(|kind| *kind == KIND_GO_HEAP)
+                    .map(|kind| (name, kind.to_string()))
+            })
+            .collect(),
+        _ => BTreeMap::new(),
+    })
 }
 
 /// What the API returns and the agent parses.

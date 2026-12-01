@@ -50,6 +50,10 @@ pub const REASON_NO_TARGET_PROCESS: &str = "no_target_process";
 pub const REASON_ATTACH_FAILED: &str = "attach_failed";
 pub const REASON_NO_SAMPLES: &str = "no_samples";
 pub const REASON_RUNTIME_DEAD: &str = "runtime_dead";
+/// The image has no symbol table, so a reader that locates its data through
+/// that table can never work for it. Distinct from `no_samples`: nothing will
+/// arrive no matter how long the switch stays on.
+pub const REASON_BINARY_STRIPPED: &str = "binary_stripped";
 
 /// One workload's view of one reader.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]

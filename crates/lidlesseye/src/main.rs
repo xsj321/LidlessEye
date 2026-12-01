@@ -625,6 +625,136 @@ async fn collect(args: CollectArgs) -> anyhow::Result<()> {
         })
     };
 
+    // Report a switch that is on but cannot deliver. A Go image without a
+    // symbol table is skipped by the reader, and the operator would otherwise
+    // see a switch that silently produces nothing, which is the one outcome we
+    // have repeatedly refused to leave unexplained.
+    {
+        let watcher = handle.watcher();
+        let publisher = publisher.clone();
+        // Only report for a workload someone actually switched on: the scan
+        // rejects every unreadable Go binary on the node, and a `degraded` row
+        // for a workload nobody asked about would invent a problem where the
+        // operator made a decision.
+        let switched = go_heap_workloads.clone();
+        let reported = std::sync::Arc::new(parking_lot::Mutex::new(
+            std::collections::BTreeSet::<String>::new(),
+        ));
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+                let rejected = watcher.heap_rejected();
+                // The lock is released before the first await: a parking_lot
+                // guard is not `Send`, and holding one across an await makes
+                // the whole task non-Send. Only the decision is made under it,
+                // and it is made at most once per workload.
+                let requested: Vec<String> = switched.read().keys().cloned().collect();
+                // A workload that is delivering data is not broken, even if
+                // some of its processes cannot be read: the switch is doing its
+                // job. Only a workload that produced nothing at all is reported.
+                let read = watcher.heap_read();
+                let fresh: Vec<(String, u64)> = {
+                    let mut seen = reported.lock();
+                    rejected
+                        .into_iter()
+                        .filter(|(_, reason, _)| reason == "stripped")
+                        .filter(|(workload, _, _)| {
+                            !read.iter().any(|entry| {
+                                entry == workload
+                                    || entry.rsplit('/').next() == workload.rsplit('/').next()
+                            })
+                        })
+                        // The scan names a workload as `namespace/workload`;
+                        // the switch uses the same form, so compare as-is and
+                        // accept a bare name for callers that switch on one.
+                        .filter(|(workload, _, _)| {
+                            requested.iter().any(|entry| {
+                                entry == workload
+                                    || entry.rsplit('/').next() == workload.rsplit('/').next()
+                            })
+                        })
+                        .filter_map(|(workload, _, processes)| {
+                            // Once per workload per process lifetime: the
+                            // reader keeps rejecting at every scan, and
+                            // repeating the same report every thirty seconds
+                            // would bury everything else.
+                            seen.insert(workload.clone())
+                                .then_some((workload, processes))
+                        })
+                        .collect()
+                };
+                // The report is per pod: the same workload can run on a node
+                // whose images carry symbols and one whose do not, and coverage
+                // is a pod ratio before it is a process ratio.
+                let pod = std::env::var("LIDLESSEYE_POD_NAME")
+                    .unwrap_or_else(|_| lidlesseye_ebpf::procfs::hostname());
+                // A workload that was reported broken and now produces data has
+                // to say so, otherwise the red row stays for ten minutes after
+                // the operator fixed the image.
+                let healed: Vec<String> = {
+                    let mut seen = reported.lock();
+                    let healed: Vec<String> = seen
+                        .iter()
+                        .filter(|workload| {
+                            read.iter().any(|entry| {
+                                entry == *workload
+                                    || entry.rsplit('/').next()
+                                        == workload.rsplit('/').next()
+                            })
+                        })
+                        .cloned()
+                        .collect();
+                    for workload in &healed {
+                        seen.remove(workload);
+                    }
+                    healed
+                };
+                for workload in healed {
+                    tracing::info!(workload = %workload, "the Go heap switch is delivering again");
+                    if let Err(err) = publisher
+                        .report_reader_state(
+                            &workload,
+                            &pod,
+                            "go_heap",
+                            "active",
+                            None,
+                            lidlesseye::core::now_ns(),
+                        )
+                        .await
+                    {
+                        tracing::debug!("could not clear the stripped-binary report: {err}");
+                    }
+                }
+                if fresh.is_empty() {
+                    continue;
+                }
+                for (workload, processes) in fresh {
+                    tracing::warn!(
+                        workload = %workload,
+                        processes,
+                        "the Go heap switch cannot read this image: it has no symbol table"
+                    );
+                    if let Err(err) = publisher
+                        .report_reader_state(
+                            &workload,
+                            &pod,
+                            "go_heap",
+                            "degraded",
+                            Some("binary_stripped"),
+                            lidlesseye::core::now_ns(),
+                        )
+                        .await
+                    {
+                        tracing::debug!("could not report the stripped binary: {err}");
+                        // Let the next scan try again: a report that never
+                        // arrived is not a report.
+                        reported.lock().remove(&workload);
+                    }
+                }
+            }
+        });
+    }
+
     match args.duration {
         Some(duration) => tokio::time::sleep(parse_duration(&duration)?).await,
         None => {

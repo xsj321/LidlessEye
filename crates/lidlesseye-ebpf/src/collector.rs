@@ -200,11 +200,22 @@ pub struct CollectorStats {
     pub heap_unreadable: AtomicU64,
     /// Processes that turned allocation sampling off (`MemProfileRate = 0`).
     pub heap_disabled: AtomicU64,
+    /// `(workload, reason)` -> count of processes this scan could not read.
+    /// A workload switched on for the Go heap whose binary has no symbol table
+    /// produces no data at all, and the operator has to be told why.
+    pub heap_rejected: std::sync::Mutex<std::collections::BTreeMap<(String, String), u64>>,
+    /// Workloads that produced heap data on the last scan. A rejection for a
+    /// workload that is also producing data is a partial success: the switch
+    /// works for the processes it can read, and calling that degraded would
+    /// paint a working reader red.
+    pub heap_read: std::sync::Mutex<std::collections::BTreeSet<String>>,
     /// Buckets that failed validation, cumulative.
     pub heap_invalid: AtomicU64,
 }
 
-#[derive(Debug, Clone, Copy, Default)]
+// Not `Copy`: it carries a per-workload breakdown, and cloning it once per
+// scrape is cheaper than keeping the breakdown out of the type.
+#[derive(Debug, Clone, Default)]
 pub struct StatsSnapshot {
     pub cpu_records: u64,
     pub offcpu_records: u64,
@@ -246,7 +257,68 @@ pub struct StatsSnapshot {
     pub heap_processes: u64,
     pub heap_unreadable: u64,
     pub heap_disabled: u64,
+    /// Per-workload rejections: `(workload, reason, count)`.
+    pub heap_rejected: Vec<(String, String, u64)>,
     pub heap_invalid: u64,
+}
+
+/// The name a heap report is filed under, in the form the switch uses.
+///
+/// `namespace/workload` when the pod metadata is there, the service name
+/// otherwise: a rejection has to be matchable to the switch that caused it, and
+/// the switch stores the service-map name.
+fn heap_name(group: &GroupKey) -> String {
+    match (
+        group.labels.get("k8s_namespace"),
+        group.labels.get("k8s_workload"),
+    ) {
+        (Some(namespace), Some(workload)) => format!("{namespace}/{workload}"),
+        _ => group.service.clone(),
+    }
+}
+
+/// A cheap, owned view of the live counters.
+///
+/// [`CollectorHandle::stats`] needs the handle, which owns the collector
+/// thread; a task that reports progress while collection continues needs its
+/// own `'static` view instead.
+#[derive(Clone)]
+pub struct StatsWatcher {
+    stats: Arc<CollectorStats>,
+}
+
+impl StatsWatcher {
+    /// `(workload, reason, processes)` for the latest heap scan.
+    ///
+    /// A reason of `stripped` means the image has no symbol table, so the
+    /// operator's switch cannot ever deliver for it; anything else is a
+    /// per-scan condition that may clear on its own.
+    /// Workloads that produced heap data on the latest scan.
+    ///
+    /// A workload can be here and in [`StatsWatcher::heap_rejected`] at the
+    /// same time: some of its processes are readable and some are not.
+    pub fn heap_read(&self) -> Vec<String> {
+        self.stats
+            .heap_read
+            .lock()
+            .map(|guard| guard.iter().cloned().collect())
+            .unwrap_or_default()
+    }
+
+    pub fn heap_rejected(&self) -> Vec<(String, String, u64)> {
+        self.stats
+            .heap_rejected
+            .lock()
+            .map(|guard| {
+                guard
+                    .iter()
+                    .map(|((workload, reason), count)| {
+                        (workload.clone(), reason.clone(), *count)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
 }
 
 /// Handle to a running collector. Dropping it stops the collector.
@@ -260,6 +332,14 @@ impl CollectorHandle {
     /// Ask the collector to stop and wait for it to detach its eBPF programs.
     pub fn stop(mut self) {
         self.shutdown();
+    }
+
+    /// A `'static` view of the counters, for a task that reports while the
+    /// collector keeps running.
+    pub fn watcher(&self) -> StatsWatcher {
+        StatsWatcher {
+            stats: self.stats.clone(),
+        }
     }
 
     pub fn stats(&self) -> StatsSnapshot {
@@ -289,6 +369,19 @@ impl CollectorHandle {
             heap_processes: self.stats.heap_processes.load(Ordering::Relaxed),
             heap_unreadable: self.stats.heap_unreadable.load(Ordering::Relaxed),
             heap_disabled: self.stats.heap_disabled.load(Ordering::Relaxed),
+            heap_rejected: self
+                .stats
+                .heap_rejected
+                .lock()
+                .map(|guard| {
+                    guard
+                        .iter()
+                        .map(|((workload, reason), count)| {
+                            (workload.clone(), reason.clone(), *count)
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
             heap_invalid: self.stats.heap_invalid.load(Ordering::Relaxed),
         }
     }
@@ -759,29 +852,88 @@ where
         if !heap.skipped.is_empty() {
             debug!(skipped = ?heap.skipped, "Go heap targets left out");
         }
+        // Workloads that produced data this scan. Read before the rejections
+        // are attributed so that one workload can appear in both, and the
+        // reporter can then say "partly" rather than "broken".
+        {
+            let mut read = stats.heap_read.lock();
+            if let Ok(read) = read.as_mut() {
+                read.clear();
+                for tgid in &heap_alive {
+                    if let Some(group) = resolve_group(config, *tgid) {
+                        read.insert(heap_name(&group));
+                    }
+                }
+            }
+        }
+        // Attribute the rejections to a workload, so a switch that is on but
+        // delivers nothing can say which image is at fault instead of only
+        // counting pids in a debug line.
+        {
+            let mut guard = stats.heap_rejected.lock();
+            if let Ok(rejected) = guard.as_mut() {
+                // The map describes the current scan, not history: a workload
+                // that starts working again must stop being reported, so it is
+                // cleared even when this scan rejected nothing.
+                rejected.clear();
+                for (tgid, reason) in &heap.rejected {
+                    let Some(group) = resolve_group(config, *tgid) else {
+                        continue;
+                    };
+                    let workload = heap_name(&group);
+                    *rejected.entry((workload, reason.to_string())).or_default() += 1;
+                }
+            }
+        }
 
         let mut builders: HashMap<(GroupKey, String), ReportBuilder> = HashMap::new();
         for record in &records {
             let Some(group) = resolve_group(config, record.tgid) else {
+                debug!(tgid = record.tgid, "Go heap sample has no group");
                 continue;
             };
-            // The allow-list carries `namespace/workload` (that is what the API
-            // stores), but a scan group only knows the workload name:
-            // compare the last segment so `kube-system/coredns` still
-            // selects `coredns`.
-            // Either side may carry the namespace: the allow list stores
-            // `namespace/workload` (what the API writes) and a scan group may
-            // hold either form depending on how the pod was resolved. Compare
-            // the workload name itself, and fall back to the full string.
+            // The allow list carries `namespace/workload` as the *service map*
+            // names the node, which is not always the service name a profile
+            // is reported under: a DaemonSet such as node-exporter appears on
+            // the map as `kube-prometheus-stack-prometheus-node-exporter` while
+            // its profiles are grouped under `node-profiles`. Matching only the
+            // group's service therefore switched the reader on and then threw
+            // every sample away. Accept the group's service, its pod workload
+            // label, and `namespace/workload`, comparing the last path segment
+            // so either form of the entry works.
             let wanted = |entry: &str| {
-                entry == group.service
-                    || entry.rsplit('/').next() == group.service.rsplit('/').next()
+                let name = entry.rsplit('/').next().unwrap_or(entry);
+                let namespace = entry.rsplit_once('/').map(|(ns, _)| ns);
+                name == group.service
+                    || group
+                        .labels
+                        .get("k8s_workload")
+                        .is_some_and(|workload| workload == name)
+                    || (namespace.is_some_and(|ns| {
+                        group.labels.get("k8s_namespace").is_some_and(|v| v == ns)
+                    }) && group
+                        .labels
+                        .get("k8s_workload")
+                        .is_some_and(|workload| workload == name))
             };
             if !heap_requested.iter().any(|w| wanted(w)) {
+                debug!(
+                    tgid = record.tgid,
+                    service = %group.service,
+                    workload = group.labels.get("k8s_workload").map(String::as_str).unwrap_or(""),
+                    requested = ?heap_requested,
+                    "Go heap sample is not switched on"
+                );
                 continue;
             }
             let frames = resolver.resolve_user(record.tgid, &record.stack);
             if frames.is_empty() {
+                debug!(
+                    tgid = record.tgid,
+                    service = %group.service,
+                    ips = record.stack.len(),
+                    "Go heap sample has no resolvable frames"
+                );
                 continue;
             }
             let mut metrics: Vec<(&'static str, u64)> = vec![

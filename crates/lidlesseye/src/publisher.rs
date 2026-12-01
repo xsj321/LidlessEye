@@ -291,24 +291,27 @@ impl PublisherHandle {
     /// get dropped, so the caller waits here first. Returns `false` when the
     /// budget expired; the caller starts collecting anyway and the uploader
     /// keeps retrying per batch.
-    /// Report that a reader inside a pod is dead.
+    /// Report what a reader is doing for one workload in one pod.
     ///
-    /// A shim that stopped existing cannot report its own capability, and the
-    /// workload would otherwise look switched on and merely quiet. The agent
-    /// knows which pod it was and why it went away, so it says so instead.
-    pub async fn report_reader_degraded(
+    /// Used for the states the reader cannot report itself: a switch that is on
+    /// but cannot deliver, and the recovery when it starts delivering again. A
+    /// row that is never corrected stays wrong until it goes stale, which reads
+    /// as a problem that is still happening.
+    pub async fn report_reader_state(
         &self,
         workload: &str,
         pod: &str,
-        reason: &str,
+        reader: &str,
+        state: &str,
+        reason: Option<&str>,
         at_ns: u64,
     ) -> Result<(), String> {
         let base = self.url.trim_end_matches("/ingest").trim_end_matches('/');
         let body = serde_json::json!([{
             "workload": workload,
             "pod": pod,
-            "reader": "native_alloc",
-            "state": "degraded",
+            "reader": reader,
+            "state": state,
             "reason": reason,
             "detected": 0,
             "attached": 0,

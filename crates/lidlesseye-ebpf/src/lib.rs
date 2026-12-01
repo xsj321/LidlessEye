@@ -59,7 +59,7 @@ pub mod procfs;
 mod symbolizer;
 
 #[cfg(target_os = "linux")]
-pub use collector::{CollectorConfig, CollectorHandle, StatsSnapshot, start};
+pub use collector::{CollectorConfig, CollectorHandle, StatsSnapshot, StatsWatcher, start};
 
 /// Resolve a user-space stack of instruction pointers (leaf first) for `tgid`.
 ///

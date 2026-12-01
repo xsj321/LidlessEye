@@ -331,15 +331,19 @@ pub struct GoHeap {
     previous: HashMap<u32, HashMap<u64, Counters>>,
     /// Executables already parsed, keyed by inode and size. A node runs a
     /// handful of distinct Go binaries even when it runs a hundred pods.
-    binaries: HashMap<(u64, u64), Option<Symbols>>,
+    binaries: HashMap<(u64, u64), Result<Symbols, &'static str>>,
     /// Processes whose memory could not be read at all, cumulative.
     pub unreadable: u64,
     /// Scans that found a process with `MemProfileRate = 0`, cumulative.
     pub disabled: u64,
     /// Buckets whose header or chain did not validate, cumulative.
     pub invalid_buckets: u64,
+    /// The processes this scan rejected, with the reason. Cleared each scan, so
+    /// the caller sees the current state rather than a growing history.
+    pub rejected: Vec<(u32, &'static str)>,
     /// Why processes were left out, so that "no data" can be explained instead
-    /// of guessed at: `no symbols` (stripped), `not go`, `no memory` (missing
+    /// of guessed at: `stripped` (no `.symtab` at all), `no buckets` (symbols
+    /// exist but `runtime.mbuckets` does not), `no memory` (missing
     /// CAP_SYS_PTRACE), `no mapping` (a binary still being mapped).
     pub skipped: std::collections::BTreeMap<&'static str, u64>,
 }
@@ -367,6 +371,7 @@ impl GoHeap {
             unreadable: 0,
             disabled: 0,
             invalid_buckets: 0,
+            rejected: Vec::new(),
             skipped: std::collections::BTreeMap::new(),
         }
     }
@@ -378,6 +383,7 @@ impl GoHeap {
     /// for exited processes can be dropped by the caller.
     pub fn scan(&mut self, exclude: &[u32], alive: &mut Vec<u32>) -> Vec<HeapSample> {
         alive.clear();
+        self.rejected.clear();
         let mut samples = Vec::new();
         for tgid in pids() {
             if exclude.contains(&tgid) {
@@ -388,6 +394,7 @@ impl GoHeap {
                 Ok(None) => continue,
                 Err(reason) => {
                     *self.skipped.entry(reason).or_default() += 1;
+                    self.rejected.push((tgid, reason));
                     continue;
                 }
             };
@@ -400,12 +407,18 @@ impl GoHeap {
                     continue;
                 }
             };
-            let rate = match read_word(&mut mem, target.rate, target.layout.ptr) {
+            let rate = if target.rate == 0 {
+                // No `runtime.MemProfileRate` symbol: fall back to the value Go
+                // uses when the program does not set one (512 KiB per sample).
+                DEFAULT_PROFILE_RATE
+            } else {
+                match read_word(&mut mem, target.rate, target.layout.ptr) {
                 Ok(rate) => rate,
                 Err(_) => {
                     self.unreadable += 1;
                     self.forget(tgid);
                     continue;
+                }
                 }
             };
             if rate == 0 {
@@ -416,8 +429,15 @@ impl GoHeap {
             }
             let head = match read_word(&mut mem, target.buckets, target.layout.ptr) {
                 Ok(head) => head,
-                Err(_) => {
+                Err(err) => {
                     self.unreadable += 1;
+                    debug!(
+                        tgid,
+                        exe = %target.exe,
+                        buckets_at = format_args!("0x{:x}", target.buckets),
+                        %err,
+                        "cannot read runtime.mbuckets"
+                    );
                     self.forget(tgid);
                     continue;
                 }
@@ -425,6 +445,19 @@ impl GoHeap {
             let mut stats = WalkStats::default();
             let buckets = walk(&mut mem, head, target.layout, &mut stats);
             self.invalid_buckets += stats.invalid + stats.truncated;
+            // A successful read that found nothing is the one outcome with no
+            // other trace: the process is a Go program, its memory is readable,
+            // and the bucket list is still empty. Log it so "no data" can be
+            // told apart from "not tried".
+            debug!(
+                tgid,
+                exe = %target.exe,
+                rate,
+                head = format_args!("0x{head:x}"),
+                buckets = buckets.len(),
+                invalid = stats.invalid,
+                "read the Go heap"
+            );
             if !buckets.is_empty() {
                 alive.push(tgid);
                 self.accumulate(tgid, rate, &buckets, &mut samples);
@@ -545,10 +578,12 @@ impl GoHeap {
             Some(symbols) => *symbols,
             None => {
                 let parsed = match read_executable(&file) {
-                    Some(data) => parse(&data),
+                    Some(data) => parse(&data).inspect_err(|reason| {
+                        debug!(tgid, reason, bytes = data.len(), "Go heap binary rejected");
+                    }),
                     None => {
                         debug!(tgid, "cannot read executable");
-                        None
+                        Err("unreadable exe")
                     }
                 };
                 if self.binaries.len() > 512 {
@@ -558,9 +593,7 @@ impl GoHeap {
                 parsed
             }
         };
-        let Some(symbols) = symbols else {
-            return Err("no symbols");
-        };
+        let symbols = symbols?;
 
         // The chain and the rate are link-time addresses. A PIE binary is loaded
         // at a bias, and the executable's own mapping says what it is; reading
@@ -621,6 +654,10 @@ fn start_time(tgid: u32) -> Option<u64> {
 /// Upper bound on an executable we are willing to read into memory.
 const MAX_BINARY: u64 = 1024 * 1024 * 1024;
 
+/// Go's default `runtime.MemProfileRate` (512 KiB per sample), used when the
+/// binary keeps `runtime.mbuckets` but not the rate variable itself.
+const DEFAULT_PROFILE_RATE: u64 = 512 * 1024;
+
 /// Read the whole executable through the open `/proc/<pid>/exe` handle.
 ///
 /// `object` wants the bytes, and the alternative — a partial reader that touches
@@ -638,28 +675,45 @@ fn read_executable(file: &File) -> Option<Vec<u8>> {
 }
 
 /// The two symbols the reader needs, from an ELF image.
-fn parse(data: &[u8]) -> Option<Symbols> {
-    let file = object::File::parse(data).ok()?;
-    // `.go.buildinfo` is what makes a binary a Go program; a C binary with a
-    // symbol called `runtime.mbuckets` is not one whose chain we can read.
-    file.section_by_name(".go.buildinfo")?;
+///
+/// The reason a binary is rejected matters to the operator: `no symtab` means
+/// the image was stripped and can never work, while `no buckets` means the
+/// symbol table is there but the variable is not (a non-Go program, or a Go
+/// build whose linker dropped the profiler). They are different answers in the
+/// capability report, so they are different errors here.
+fn parse(data: &[u8]) -> Result<Symbols, &'static str> {
+    let file = object::File::parse(data).map_err(|_| "not elf")?;
     let mut buckets = None;
     let mut rate = None;
+    let mut symbols_seen = 0u64;
     for symbol in file.symbols().chain(file.dynamic_symbols()) {
+        symbols_seen += 1;
         match symbol.name() {
             Ok("runtime.mbuckets") => buckets = Some(symbol.address()),
             Ok("runtime.MemProfileRate") => rate = Some(symbol.address()),
             _ => {}
         }
     }
-    let (Some(buckets), Some(rate)) = (buckets, rate) else {
-        // The linker drops these symbols when memory profiling is unreachable,
-        // which is what a `-ldflags "-s -w"` build looks like from here.
-        debug!("Go binary has no heap symbols (stripped?)");
-        return None;
+    if symbols_seen == 0 {
+        // No `.symtab` and no `.dynsym`: the linker was run with `-s`, or the
+        // image was stripped afterwards. `.gopclntab` survives such a strip but
+        // only names functions, so it cannot give us a variable's address.
+        debug!("Go binary has no symbol table at all (stripped)");
+        return Err("stripped");
+    }
+    // `runtime.mbuckets` is the one symbol that cannot be missing: without it
+    // there is no bucket array, so there is no heap profile to read.
+    let Some(buckets) = buckets else {
+        debug!(symbols = symbols_seen, "ELF has symbols but not runtime.mbuckets");
+        return Err("no buckets");
     };
+    // `runtime.MemProfileRate` is not required. The linker is free to drop a
+    // variable nothing references, and several distro builds do exactly that
+    // while keeping the profiler working; the sampling rate then stays at Go's
+    // own default. Reading a missing address would fault, so 0 means "unset".
+    let rate = rate.unwrap_or(0);
     let ptr = if file.is_64() { 8 } else { 4 };
-    Some(Symbols { buckets, rate, ptr })
+    Ok(Symbols { buckets, rate, ptr })
 }
 
 /// Load bias of the executable's first mapping.
