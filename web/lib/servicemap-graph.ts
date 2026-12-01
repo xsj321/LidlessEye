@@ -502,12 +502,30 @@ export function edgePath(a: Box, b: Box, bow?: EdgeBow): EdgePath {
   // where the hops to the selected workload are drawn.
   const depth = bow?.depth ?? Math.max(46, Math.min(140, Math.abs(y2 - y1) * 0.45 + 46));
   const cx = bow?.side === "left" ? Math.min(x1, x2) - depth : Math.max(x1, x2) + depth;
-  // The curve used to arrive flat, on a tangent parallel to the card's edge, so
-  // the arrowhead pointed sideways along the border while the line visibly
-  // dropped into it — a triangle that belonged to nothing. The second control
-  // point therefore sits above (or below) the endpoint, which turns the last
-  // stretch into a hook and makes the arrival direction vertical, into the
-  // card.
+
+  // An arc between two cards in one column is a different animal from a hop
+  // that plugs into a card edge. Its ends are point-sized ports on the *same*
+  // vertical line, and the whole point is to bow outside the column. The old
+  // code gave it the same hook as an edge-to-card curve: the last control point
+  // sat tens of pixels above (or below) the port, so the final stretch ran
+  // vertically along the inside of the target card — and for a mesh arc drawn
+  // behind the cards that stretch vanished under the card, leaving the bend
+  // looking cut off. Keep both tangents horizontal and land flat on the port.
+  if (bow) {
+    const c1 = { x: cx, y: y1 };
+    const c2 = { x: cx, y: y2 };
+    return {
+      d: `M${x1},${y1} C${c1.x},${c1.y} ${c2.x},${c2.y} ${x2},${y2}`,
+      mid: { x: (x1 + 3 * cx + 3 * cx + x2) / 8, y: (y1 + y2) / 2 },
+      p0: { x: x1, y: y1 },
+      c1,
+      c2,
+      p3: { x: x2, y: y2 },
+    };
+  }
+
+  // Hop into a card edge: the curve arrives from above (or below), so the
+  // arrowhead points into the card instead of sideways along its border.
   const hook = Math.max(26, Math.min(90, Math.abs(y2 - y1) * 0.6));
   const c2 = { x: x2, y: down ? y2 - hook : y2 + hook };
   return {

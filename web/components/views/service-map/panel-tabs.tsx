@@ -196,7 +196,12 @@ function Missing({ icon, title, hint }: { icon: ReactNode; title: string; hint: 
   );
 }
 
-/** One row of a peer list: name, protocol, rate, latency. Clicking walks there. */
+/** One row of a peer list: name, protocol, latency. Clicking walks there.
+ *
+ * The rate used to sit here too, as a second number beside the latency. A row
+ * with `0.35/s 0.35ms` asks the reader to hold two scales at once when one is
+ * enough: the latency is the number that says whether the hop is slow, and the
+ * connection rate is already on the card and in the hovered edge label. */
 function PeerRow({
   peer,
   edge,
@@ -221,13 +226,15 @@ function PeerRow({
   ]
     .filter(Boolean)
     .join(" · ");
+  // The connection rate stays in the tooltip, not as a second visible number.
+  const rate = formatRate(edgeRate(edge, windowSec));
   return (
     <button
       type="button"
       onClick={() => onSelect(peerId)}
       className="flex w-full items-center gap-2 rounded px-1 py-0.5 text-left text-[11px] hover:bg-secondary/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       data-testid="map-peer-row"
-      title={`${detail || "no protocol"} · ${formatCount(edge.connections)} connections · ${formatBytes(edge.tx_bytes ?? 0)}`}
+      title={`${detail || "no protocol"} · ${rate} · ${formatCount(edge.connections)} connections · ${formatBytes(edge.tx_bytes ?? 0)}`}
     >
       <span className="min-w-0 flex-1">
         <span className="block truncate">{label}</span>
@@ -236,8 +243,7 @@ function PeerRow({
         ) : null}
       </span>
       <span className="w-10 shrink-0 text-[9px] uppercase text-muted-foreground">{edge.protocol}</span>
-      <span className="w-12 shrink-0 text-right font-mono">{formatRate(edgeRate(edge, windowSec))}</span>
-      <span className="w-12 shrink-0 text-right font-mono text-[10px] text-muted-foreground">
+      <span className="w-16 shrink-0 text-right font-mono text-[10px] text-muted-foreground">
         {formatRtt(edge.rtt_us)}
       </span>
     </button>

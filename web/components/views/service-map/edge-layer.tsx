@@ -298,23 +298,27 @@ export function EdgeLayer({
     const rateText = formatRate(rate);
     const protocol = edgeProtocol(edge);
     const rttText = formatEdgeRtt(edge.rtt_us);
+    // A resting label carries a single number: latency. The rate used to sit
+    // beside it too, and `0.03/s · 0.35ms` in a 15px pill is two things to read
+    // where one is enough — the drawer already lists the rate per row. Keeping
+    // the protocol is still useful: it says what the hop carries, not which
+    // port it happened to use. The hovered label keeps every number (fullText).
+    const restingText = [protocol, rttText].filter(Boolean).join(" · ");
     const fullText = [protocol, rateText, rttText].filter(Boolean).join(" · ");
-    const withoutRtt = [protocol, rateText].filter(Boolean).join(" · ");
     const widthOf = (text: string) => Math.round(text.length * LABEL.advance + LABEL.pad);
 
-    // A label gives up detail in order, never all of it at once: latency first
-    // (the panel lists it anyway), then the rate. The protocol is kept as long
-    // as a spot exists because it is the only thing on the wire that says what
-    // the hop actually carries rather than which port it happens to use.
+    // A label gives up detail in order, never all of it at once: latency is the
+    // one number it holds, then the protocol. The panel lists both rates and
+    // round-trips for anyone who needs more than the glance a label serves.
     const onScreen =
       !labelArea ||
       (path.mid.x >= labelArea.x &&
         path.mid.x <= labelArea.x + labelArea.w &&
         path.mid.y >= labelArea.y &&
         path.mid.y <= labelArea.y + labelArea.h);
-    let text = fullText;
+    let text = restingText;
     let spot = showLabels && onScreen ? placeLabel(path, widthOf(text), cards, taken) : null;
-    for (const candidate of [withoutRtt, protocol, rateText]) {
+    for (const candidate of [rttText, protocol]) {
       if (spot || !showLabels || !onScreen || candidate === text || !candidate) continue;
       text = candidate;
       spot = placeLabel(path, widthOf(candidate), cards, taken);

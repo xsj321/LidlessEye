@@ -6,6 +6,32 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html): the
 `0.x` series may still change the HTTP surface between minor versions, and the
 Rust API follows the same rule.
 
+## [0.4.33] - 2026-12-01
+
+### Changed
+
+- The node panel's caller/callee rows showed two numbers per peer — a
+  connection rate and a round-trip time (`0.35/s 0.35ms`) — which is two scales
+  to read where one is enough. The rate now lives only in the row tooltip; the
+  visible column is the latency. The rate is still on the node card and on the
+  hovered edge label for anyone who needs it.
+
+## [0.4.32] - 2026-12-01
+
+### Fixed
+
+- Three Service Map drawing problems reported from the field. (1) Container
+  names such as `query-frontend` and `dvroscope-store-gateway` were clipped top
+  and bottom: the `text-box: trim-both cap alphabetic` rule on `.neighbor-trim`
+  removed the descenders of q/y/g. It is replaced with a normal line box
+  (`line-height: 1.25`) so every glyph stays whole. (2) Same-column arcs bowed
+  into the target card on their final stretch, so behind the cards the bend
+  looked cut off: bowed arcs now keep horizontal tangents at both ports instead
+  of using the edge-to-card arrival hook. (3) A resting edge label showed both
+  a rate and a latency (`0.03/s · 0.35ms`) in a 15px pill; it now shows one
+  number — latency — with the protocol, while the hovered label still carries
+  the full set.
+
 ## [0.4.31] - 2026-12-01
 
 ### Fixed
@@ -17,10 +43,8 @@ Rust API follows the same rule.
   no request line, and `l7::parse` returned `None` for it — so `record()`
   dropped it before it could be stitched. The agent now reassembles the pieces
   per flow: a sample starting with a request line opens a pending header block,
-  later pieces append to it, and the block is parsed only once `
-
-` closes
-  it. A half-read value is never reported as a host. `L7_KEEP_WINDOWS` drains of
+  later pieces append to it, and the block is parsed only once the CRLF-CRLF
+  header terminator closes it. A half-read value is never reported as a host. `L7_KEEP_WINDOWS` drains of
   grace bound the pending blocks, so a request that never finishes is dropped.
   Two unit tests cover the split-host case and the pending-block expiry.
 
