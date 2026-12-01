@@ -681,10 +681,10 @@ pub fn servicemap<S: ServiceMapStore>(
             }
         }
         for edge in edges.iter_mut() {
-            if edge.server_container.is_empty() {
-                if let Some(container) = declared.get(&(edge.server.clone(), edge.client.clone())) {
-                    edge.server_container = container.clone();
-                }
+            if edge.server_container.is_empty()
+                && let Some(container) = declared.get(&(edge.server.clone(), edge.client.clone()))
+            {
+                edge.server_container = container.clone();
             }
         }
     }
