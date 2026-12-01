@@ -24,6 +24,7 @@ mod directives;
 mod error;
 mod metrics;
 mod params;
+mod supersede;
 mod ui;
 
 use std::collections::BTreeMap;
@@ -95,6 +96,12 @@ struct Inner {
     /// `None` disables the cap. See [`ServerConfig::query_concurrency`] for
     /// why a cap exists at all.
     reads: Option<Arc<tokio::sync::Semaphore>>,
+    /// Which query owns each (client, panel) slot right now.
+    ///
+    /// A dashboard that keeps asking for a new window abandons the previous
+    /// answer without freeing it; this is what lets the newcomer stop its
+    /// predecessor. See [`supersede`] for why the key is not the client alone.
+    supersede: supersede::Shared,
 }
 
 /// Ingestion and query counters for a single tenant.
@@ -311,32 +318,43 @@ impl AppState {
     }
 }
 
-/// Watchdog for one read query.
+/// Watchdog and supersede guard for one read query.
 ///
 /// The handler holds this for the lifetime of the request; if the query is
 /// still running after [`QueryGuard::run`]'s timeout, DuckDB is interrupted so
 /// a single stuck scan cannot pin a read slot until the HTTP deadline.
 ///
-/// It deliberately does *not* interrupt when the handler is dropped. That used
-/// to be the "the client went away, stop scanning" path, but an interrupt is
-/// per store, not per request: it aborts every reader on that tenant. Several
-/// controls legitimately query the same tenant at once (map, histogram,
-/// stats), and aborting one request — a browser cancel, a re-render, a
-/// superseded fetch — killed the sibling that had just started. The dashboard
-/// showed `INTERRUPT Error: Interrupted!` instead of a flamegraph. A query
-/// nobody is waiting for now runs to completion, or to the timeout below.
+/// It also enforces one live query per (client, panel): see [`supersede`]. A
+/// superseded query is interrupted by its successor, which is the only way to
+/// give its memory back — an abandoned fetch is still a blocking DuckDB call.
 pub struct QueryGuard {
     store: Arc<Store>,
+    supersede: supersede::Shared,
 }
 
 impl QueryGuard {
-    /// Run a blocking query, interrupting it if it exceeds the safety timeout.
+    /// Run a blocking query, interrupting it if it exceeds the safety timeout
+    /// or a newer request for the same panel arrives.
     pub async fn run<T, F>(&self, query: F) -> T
     where
         T: Send + 'static,
         F: FnOnce() -> T + Send + 'static,
     {
         const QUERY_TIMEOUT: Duration = Duration::from_secs(30);
+
+        // The slot names what this query is competing for: one panel of one
+        // client. `None` (a request outside the middleware, e.g. an internal
+        // helper) keeps the old behaviour of running without supersede.
+        let slot = supersede::SLOT.try_with(|slot| slot.clone()).ok();
+        let id = lidlesseye_core::queryid::next();
+        if let Some(slot) = &slot {
+            if let Some(displaced) = self.supersede.register(slot, id) {
+                // Stop the answer nobody is waiting for. Its buffers are the
+                // reason a drag can outrun the memory limit.
+                debug!(slot, displaced, "superseding an in-flight query");
+                self.store.interrupt_query(displaced);
+            }
+        }
 
         let watchdog_store = self.store.clone();
         let watchdog = tokio::spawn(async move {
@@ -349,10 +367,19 @@ impl QueryGuard {
             debug!("query exceeded timeout; interrupting reads older than the timeout");
             watchdog_store.interrupt_older_than(QUERY_TIMEOUT);
         });
+
+        // Tag the thread so a read it takes is attributable to this request.
+        // The tag has to go in *inside* the blocking closure: `spawn_blocking`
+        // picks an arbitrary worker, and setting it here would tag the async
+        // caller's thread, which the scan never runs on.
         let started = Instant::now();
-        let result = tokio::task::spawn_blocking(query).await;
+        let result =
+            tokio::task::spawn_blocking(move || lidlesseye_core::queryid::scope(id, query)).await;
         let elapsed = started.elapsed();
         watchdog.abort();
+        if let Some(slot) = &slot {
+            self.supersede.release(slot, id);
+        }
         if elapsed >= Duration::from_secs(1) {
             info!(
                 stage = "query_exec",
@@ -377,7 +404,10 @@ impl AppState {
     /// Create a cancellation guard tied to one store connection. Hold it in
     /// the handler until the query result has been produced.
     pub fn query_guard(&self, store: Arc<Store>) -> QueryGuard {
-        QueryGuard { store }
+        QueryGuard {
+            store,
+            supersede: self.inner.supersede.clone(),
+        }
     }
 
     /// Take one of the slots a store read is allowed to occupy.
@@ -776,6 +806,7 @@ impl LidlessEye {
                     allowed_tenants,
                     activity: Mutex::new(BTreeMap::new()),
                     reads,
+                    supersede: supersede::shared(),
                 }),
             },
             listener,
@@ -1199,6 +1230,7 @@ fn build_router(state: AppState) -> Router {
         .route("/metrics", get(api::metrics))
         .fallback(ui::fallback)
         .with_state(state)
+        .layer(axum::middleware::from_fn(crate::supersede::layer))
         .layer(axum::middleware::from_fn_with_state(cache_state, crate::cache::layer))
         .layer(DefaultBodyLimit::max(max_body))
         .layer(RequestDecompressionLayer::new())

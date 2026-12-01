@@ -1156,6 +1156,13 @@ struct ReaderSlot {
     /// a healthy sibling because another one ran long is what surfaced as
     /// `INTERRUPT Error: Interrupted!` in the browser.
     started_ns: AtomicU64,
+    /// Which request owns this slot, or 0 when idle.
+    ///
+    /// [`Store::interrupt_query`] needs it: a client that drags the time axis
+    /// asks the same panel for a new window while the previous answer is still
+    /// being computed, and the only way to give that memory back is to stop
+    /// *that* query — not every read on the tenant.
+    query_id: AtomicU64,
     interrupt: Arc<InterruptHandle>,
 }
 
@@ -1165,8 +1172,7 @@ struct ReaderSlot {
 /// bounded: a caller that cannot get a slot is told the store is busy, which
 /// the HTTP layer turns into a retryable response instead of letting the
 /// request sit until its own deadline.
-struct ReaderPool {
-    slots: Vec<ReaderSlot>,
+struct ReaderPool {    slots: Vec<ReaderSlot>,
     /// Ids of free slots, most recently used first so a single sequential
     /// client keeps reusing one connection (and its warm caches).
     free: Mutex<Vec<usize>>,
@@ -1209,6 +1215,7 @@ impl ReaderPool {
                 conn: Mutex::new(reader),
                 active: Mutex::new(()),
                 started_ns: AtomicU64::new(0),
+                query_id: AtomicU64::new(0),
                 interrupt,
             });
         }
@@ -1266,7 +1273,7 @@ impl ReaderPool {
     ///
     /// A watchdog belongs to one query, but an `InterruptHandle` addresses a
     /// connection, and interrupting the pool indiscriminately cancelled healthy
-    /// queries that merely happened to run at the same time 鈥攖he dashboard
+    /// queries that merely happened to run at the same time — the dashboard
     /// loads the map, the histogram and the flamegraph together, so one slow
     /// panel used to break the other two. Since a query older than the timeout
     /// is one the request layer is about to abandon anyway, this is the oldest
@@ -1280,6 +1287,29 @@ impl ReaderPool {
             }
             let started = slot.started_ns.load(Ordering::Acquire);
             if started != 0 && now.saturating_sub(started) >= age_ns {
+                slot.interrupt.interrupt();
+            }
+        }
+    }
+
+    /// Interrupt the one read owned by `query`, if it is still running.
+    ///
+    /// This is the "the client asked again, stop the answer nobody wants"
+    /// path. It is precise on purpose: the dashboard fires a fresh window for
+    /// every pixel of a time-axis drag, and each abandoned query keeps its
+    /// hash tables and sort buffers until it finishes. Interrupting by age
+    /// (the watchdog) is too slow for that — the drag outpaces the timeout by
+    /// an order of magnitude — and interrupting the whole pool breaks the
+    /// panels beside the one being dragged.
+    fn interrupt_query(&self, query: u64) {
+        if query == 0 {
+            return;
+        }
+        for slot in &self.slots {
+            // Read the id without the `active` lock: the slot is either ours
+            // (the id matches, interrupt it) or somebody else's (the id cannot
+            // match, leave it alone).
+            if slot.query_id.load(Ordering::Acquire) == query {
                 slot.interrupt.interrupt();
             }
         }
@@ -1323,6 +1353,12 @@ impl Drop for ReadConn<'_> {
         // than one from the query that starts next.
         self.pool.slots[self.idx]
             .started_ns
+            .store(0, Ordering::Release);
+        // Cleared with `started_ns`, for the same reason: an id that outlived
+        // its read would let a later interrupt land on whoever gets this slot
+        // next.
+        self.pool.slots[self.idx]
+            .query_id
             .store(0, Ordering::Release);
         // Return the slot after the guards above are gone. The pool hands the
         // id out again only to a caller that immediately blocks on the slot's
@@ -1399,6 +1435,21 @@ impl Store {
         let active = slot.active.lock();
         let conn = slot.conn.lock();
         slot.started_ns.store(now_ns(), Ordering::Release);
+        // Which request owns this slot. Read from the thread-local set by the
+        // HTTP layer, so a later "the client asked again" can interrupt exactly
+        // this read and nothing else in the pool.
+        let query = crate::queryid::current();
+        slot.query_id.store(query, Ordering::Release);
+        // A discarded answer may have been cancelled while it queued for this
+        // slot. There was no running call for the interrupt to reach then, so
+        // the record is what stops it — and stopping it here is the whole point
+        // of the supersede path, since the buffers it would allocate are the
+        // ones that exhaust the memory limit.
+        if crate::queryid::take_cancelled(query) {
+            slot.started_ns.store(0, Ordering::Release);
+            slot.query_id.store(0, Ordering::Release);
+            return Err(Error::Interrupted);
+        }
         Ok(ReadConn {
             _active: active,
             conn,
@@ -1781,6 +1832,25 @@ impl Store {
     pub fn interrupt_older_than(&self, age: std::time::Duration) {
         let age_ns = age.as_nanos().min(u128::from(u64::MAX)) as u64;
         self.readers.interrupt_older_than(age_ns);
+    }
+
+    /// Interrupt the read that belongs to request `query`, if it is still going.
+    ///
+    /// A client that drags the time axis issues a new window for every pixel and
+    /// abandons the previous answer. Left alone, each abandoned query keeps its
+    /// buffers until it finishes, so a few seconds of dragging stacks enough
+    /// hash tables and sorts on a 4 GiB limit to take the process down. Stopping
+    /// the exact predecessor frees that memory immediately without touching the
+    /// other panels loading beside it.
+    ///
+    /// `query` is the id handed out by [`crate::queryid::next`]; 0 (a caller
+    /// with no id) is a no-op so nothing can accidentally stop a stranger.
+    pub fn interrupt_query(&self, query: u64) {
+        // Recorded first: a query still queued for a slot has no running call
+        // for the handle to reach, and would otherwise wake up and scan a window
+        // nobody wants — the memory the supersede path is trying to reclaim.
+        crate::queryid::cancel(query);
+        self.readers.interrupt_query(query);
     }
 
     pub fn config(&self) -> &StoreConfig {

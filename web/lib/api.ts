@@ -75,6 +75,35 @@ export function setTenant(tenant: string): void {
 
 export type QueryParams = Record<string, string | number | undefined | null>;
 
+/**
+ * Which browser tab this is, for as long as the page lives.
+ *
+ * The server keeps one live query per (client, panel) so dragging the time axis
+ * stops the answer nobody wants instead of stacking it up until the process runs
+ * out of memory. Two tabs are two clients: sharing an id would make one tab's
+ * reload cancel the other's panel, which looks like a broken dashboard.
+ *
+ * `sessionStorage` rather than `localStorage` for exactly that reason — it is
+ * per tab, and it survives a reload within the tab, so a refresh does not look
+ * like a new client.
+ */
+function clientId(): string {
+  const key = "lidlesseye.client";
+  try {
+    const existing = sessionStorage.getItem(key);
+    if (existing) return existing;
+    const created = crypto.randomUUID();
+    sessionStorage.setItem(key, created);
+    return created;
+  } catch {
+    // Private mode or no storage: a fresh id per page load is still correct,
+    // it just means a reload starts a new slot instead of reusing one.
+    return Math.random().toString(36).slice(2);
+  }
+}
+
+const CLIENT_ID = clientId();
+
 function buildQuery(params: QueryParams | undefined): string {
   const search = new URLSearchParams();
   for (const [key, value] of Object.entries(params ?? {})) {
@@ -99,6 +128,9 @@ async function request<T>(
   // `X-Tenant-Id` is the alias the server accepts whatever `--tenant-header`
   // is set to, so the dashboard keeps working when the header is renamed.
   if (tenant) headers.set("X-Tenant-Id", tenant);
+  // Let the server tell two tabs apart, so "this tab reloaded the panel" can
+  // cancel the previous answer without touching the other tab's.
+  headers.set("X-Client-Id", CLIENT_ID);
 
   let response: Response;
   const send = async (): Promise<Response> => {

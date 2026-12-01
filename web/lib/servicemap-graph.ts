@@ -448,6 +448,14 @@ export function edgePath(a: Box, b: Box, bow?: EdgeBow): EdgePath {
   const ay = a.y + a.h / 2;
   const by = b.y + b.h / 2;
   const forward = b.x >= a.x + a.w * 0.5;
+  // A container port is a point, not a card: the neighbourhood anchors them
+  // with a 1x1 box at the row's own edge. Plugging into such an end "from
+  // above" has no card edge to land on, so the hook ran vertically through the
+  // card's rows and the arrow surfaced in the gap between two of them — an
+  // arrow pointing at nothing. Ports always get a tangent curve.
+  const portA = a.w <= 1 && a.h <= 1;
+  const portB = b.w <= 1 && b.h <= 1;
+  const port = portA || portB;
 
   if (forward) {
     const x1 = a.x + a.w;
@@ -458,7 +466,7 @@ export function edgePath(a: Box, b: Box, bow?: EdgeBow): EdgePath {
     // into a near-vertical straight with two short stubs, which is what made
     // "curved" arrows look wrong. Such a hop leaves horizontally, sweeps, and
     // plugs into the card's bottom (or top) edge vertically instead.
-    if (Math.abs(rise) > Math.max(48, gap * 2.2)) {
+    if (!port && Math.abs(rise) > Math.max(48, gap * 2.2)) {
       const down = rise > 0;
       const x2 = b.x + b.w / 2;
       const y2 = down ? b.y - 1 : b.y + b.h + 1;
@@ -477,8 +485,9 @@ export function edgePath(a: Box, b: Box, bow?: EdgeBow): EdgePath {
     }
     // The curve stops one pixel short of the card: the arrowhead is drawn from
     // its endpoint back along the tangent, so the tip lands on the border
-    // rather than a head-length away from it.
-    const x2 = b.x - 1;
+    // rather than a head-length away from it. A port has no border to stop
+    // short of, so the tip goes on the port itself.
+    const x2 = portB ? b.x + b.w / 2 : b.x - 1;
     const pull = Math.max(28, (x2 - x1) * 0.5);
     return {
       d: `M${x1},${ay} C${x1 + pull},${ay} ${x2 - pull},${by} ${x2},${by}`,
@@ -491,8 +500,9 @@ export function edgePath(a: Box, b: Box, bow?: EdgeBow): EdgePath {
   }
 
   const down = by >= ay;
-  const y1 = down ? a.y + a.h : a.y;
-  const y2 = down ? b.y - 1 : b.y + b.h + 1;
+  // A port lands at its own centre; a card lands on the border it faces.
+  const y1 = portA ? ay : down ? a.y + a.h : a.y;
+  const y2 = portB ? by : down ? b.y - 1 : b.y + b.h + 1;
   const x1 = a.x + a.w / 2;
   const x2 = b.x + b.w / 2;
   // Bow away from the cards, not into them: by default the loop runs on the
@@ -501,7 +511,11 @@ export function edgePath(a: Box, b: Box, bow?: EdgeBow): EdgePath {
   // cards in the same column need — otherwise the arc lands in the channel
   // where the hops to the selected workload are drawn.
   const depth = bow?.depth ?? Math.max(46, Math.min(140, Math.abs(y2 - y1) * 0.45 + 46));
-  const cx = bow?.side === "left" ? Math.min(x1, x2) - depth : Math.max(x1, x2) + depth;
+  // With no direction given, bow away from the peer: a port hop that runs back
+  // to the left has to leave to the left, or the loop crosses the cards it is
+  // meant to connect.
+  const side = bow?.side ?? (x2 < x1 ? "left" : "right");
+  const cx = side === "left" ? Math.min(x1, x2) - depth : Math.max(x1, x2) + depth;
 
   // An arc between two cards in one column is a different animal from a hop
   // that plugs into a card edge. Its ends are point-sized ports on the *same*
@@ -517,6 +531,30 @@ export function edgePath(a: Box, b: Box, bow?: EdgeBow): EdgePath {
     return {
       d: `M${x1},${y1} C${c1.x},${c1.y} ${c2.x},${c2.y} ${x2},${y2}`,
       mid: { x: (x1 + 3 * cx + 3 * cx + x2) / 8, y: (y1 + y2) / 2 },
+      p0: { x: x1, y: y1 },
+      c1,
+      c2,
+      p3: { x: x2, y: y2 },
+    };
+  }
+
+  // A port has no card edge to plug into, and a mesh arc has no card to pass
+  // behind: both are drawn as plain tangent curves that land where the port is.
+  // Only a hop between two cards uses the hook, which swings the arrowhead into
+  // the border it points at.
+  if (port) {
+    // Tangent at both ends, no hook: an S-curve that leaves and arrives
+    // sideways, whichever way the peer happens to lie.
+    const dir = x2 >= x1 ? 1 : -1;
+    const pull = Math.max(18, Math.min(120, Math.abs(x2 - x1) * 0.5));
+    const c1 = { x: x1 + dir * pull, y: y1 };
+    const c2 = { x: x2 - dir * pull, y: y2 };
+    return {
+      d: `M${x1},${y1} C${c1.x},${c1.y} ${c2.x},${c2.y} ${x2},${y2}`,
+      mid: {
+        x: (x1 + 3 * c1.x + 3 * c2.x + x2) / 8,
+        y: (y1 + 3 * c1.y + 3 * c2.y + y2) / 8,
+      },
       p0: { x: x1, y: y1 },
       c1,
       c2,

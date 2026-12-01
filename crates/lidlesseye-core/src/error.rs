@@ -42,6 +42,12 @@ pub enum Error {
     #[error("store is busy: {0}")]
     Busy(String),
 
+    /// A newer request for the same panel replaced this one before it could
+    /// scan. Distinct from [`Error::Db`] because nothing failed: the answer is
+    /// simply no longer wanted, and the caller has already moved on.
+    #[error("the query was superseded by a newer one for the same panel")]
+    Interrupted,
+
     #[error("i/o error: {0}")]
     Io(#[from] std::io::Error),
 

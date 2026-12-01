@@ -30,6 +30,7 @@ pub use parquet::ArchiveStats;
 pub mod model;
 pub mod pprof;
 pub mod query;
+pub mod queryid;
 pub mod selector;
 /// Service map types and query composition, re-exported from the dedicated
 /// crate so existing `lidlesseye_core::servicemap::*` paths keep working.

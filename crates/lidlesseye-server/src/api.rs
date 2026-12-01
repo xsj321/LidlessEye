@@ -924,6 +924,18 @@ pub async fn metrics(State(state): State<AppState>) -> Response {
         ),
         ("lidlesseye_cache_hits_total", cache.hits.to_string()),
         ("lidlesseye_cache_misses_total", cache.misses.to_string()),
+        // Dragging the time axis is expected to grow this; a dashboard that
+        // grows it without the panels speeding up means the browser is asking
+        // for the same slot faster than a query can finish, which is exactly the
+        // case supersede exists to keep from stacking in memory.
+        (
+            "lidlesseye_queries_superseded_total",
+            state.inner.supersede.superseded().to_string(),
+        ),
+        (
+            "lidlesseye_queries_live_slots",
+            state.inner.supersede.len().to_string(),
+        ),
         (
             "lidlesseye_fsck_findings",
             fsck

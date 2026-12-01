@@ -6,6 +6,33 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html): the
 `0.x` series may still change the HTTP surface between minor versions, and the
 Rust API follows the same rule.
 
+## [0.4.38] - 2026-12-01
+
+### Fixed
+
+- Panning or zooming the neighbourhood could push the far end of a curve past
+  the viewport, where the clip cut it mid-air: an arrow to nowhere. The view is
+  now confined to the drawing — centred when it is smaller than the viewport,
+  edge-locked when it is larger — and a resize pulls an out-of-bounds pan back.
+
+## [0.4.36] - 2026-12-01
+
+### Added
+
+- Superseded-query counters on `/metrics`: `lidlesseye_queries_superseded_total`
+  and `lidlesseye_queries_live_slots`. They make the per-panel takeover visible
+  without raising the log level.
+
+### Fixed
+
+- The neighbourhood drew arrows into empty space. A container port is a
+  point-sized box, but `edgePath` still took its "plug into the card edge"
+  branch whenever the hop rose or fell more than the column gap: the last
+  control point sat tens of pixels above the port, so the curve ran vertically
+  through the card's rows and the arrowhead surfaced in the gap between two of
+  them. Ports now get the tangent curve, land on the port itself, and bow away
+  from the peer when no direction is given.
+
 ## [0.4.33] - 2026-12-01
 
 ### Changed

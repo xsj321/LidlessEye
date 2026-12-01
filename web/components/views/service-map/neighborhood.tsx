@@ -820,6 +820,25 @@ export function Neighborhood({
   }, [layout.width, reportWidth]);
 
   const viewHeight = clamp(Math.round(layout.height), MIN_VIEW_HEIGHT, MAX_VIEW_HEIGHT);
+
+  // Panning and zooming are clamped to the drawing: when a curve's far end is
+  // pushed outside the viewport it is clipped mid-air, which reads as an arrow
+  // pointing at nothing. Keeping the drawing inside the viewport — centred when
+  // it is smaller, edge-locked when it is larger — removes that class of
+  // "dangling arrow" without changing what is drawn.
+  const confine = useCallback(
+    (k: number, x: number, y: number) => {
+      const w = layout.width * k;
+      const h = layout.height * k;
+      const clampAxis = (offset: number, size: number, room: number) => {
+        if (size <= room) return (room - size) / 2;
+        return clamp(offset, room - size, 0);
+      };
+      return { k, x: clampAxis(x, w, available), y: clampAxis(y, h, viewHeight) };
+    },
+    [available, layout.width, layout.height, viewHeight],
+  );
+
   const fit = useCallback(() => {
     if (available <= 0) return;
     // Keep a margin on all four sides. At 10px a card's border and an edge
@@ -833,12 +852,8 @@ export function Neighborhood({
       ZOOM.min,
       1,
     );
-    setView({
-      k,
-      x: (available - layout.width * k) / 2,
-      y: (viewHeight - layout.height * k) / 2,
-    });
-  }, [available, layout.width, layout.height, viewHeight]);
+    setView(confine(k, (available - layout.width * k) / 2, (viewHeight - layout.height * k) / 2));
+  }, [available, layout.width, layout.height, viewHeight, confine]);
 
   // The first fit, and every fit after the drawer or the topology changes size.
   // A zoom is left alone while the payload refreshes with the same geometry.
@@ -849,6 +864,12 @@ export function Neighborhood({
     lastFit.current = signature;
     fit();
   }, [fit, available, layout.width, layout.height]);
+
+  // A resize or a topology change can leave a previous pan outside the new
+  // bounds: pull it back so nothing is drawn past the clip.
+  useEffect(() => {
+    setView((previous) => confine(previous.k, previous.x, previous.y));
+  }, [confine]);
 
   // Wheel is attached by hand: React's synthetic wheel is passive, and a
   // passive listener cannot stop the page scrolling under the drawer.
@@ -863,12 +884,12 @@ export function Neighborhood({
       setView((previous) => {
         const k = clamp(previous.k * Math.exp(-event.deltaY * 0.0015), ZOOM.min, ZOOM.max);
         const ratio = k / previous.k;
-        return { k, x: px - (px - previous.x) * ratio, y: py - (py - previous.y) * ratio };
+        return confine(k, px - (px - previous.x) * ratio, py - (py - previous.y) * ratio);
       });
     };
     element.addEventListener("wheel", onWheel, { passive: false });
     return () => element.removeEventListener("wheel", onWheel);
-  }, []);
+  }, [confine]);
 
   const zoomBy = (factor: number) => {
     setView((previous) => {
@@ -876,7 +897,7 @@ export function Neighborhood({
       const ratio = k / previous.k;
       const px = available / 2;
       const py = viewHeight / 2;
-      return { k, x: px - (px - previous.x) * ratio, y: py - (py - previous.y) * ratio };
+      return confine(k, px - (px - previous.x) * ratio, py - (py - previous.y) * ratio);
     });
   };
 
@@ -909,7 +930,7 @@ export function Neighborhood({
         /* the pointer may already be gone */
       }
     }
-    setView((previous) => ({ ...previous, x: state.vx + dx, y: state.vy + dy }));
+    setView((previous) => confine(previous.k, state.vx + dx, state.vy + dy));
   };
   const onPointerUp = () => {
     drag.current = null;
