@@ -15,7 +15,29 @@ Rust API follows the same rule.
   now confined to the drawing — centred when it is smaller than the viewport,
   edge-locked when it is larger — and a resize pulls an out-of-bounds pan back.
 
+## [0.4.37] - 2026-12-01
+
+### Fixed
+
+- A hop in the neighbourhood that ended on a container row plugged into the
+  card as if the row were a card edge: the vertical hook ran through the rows
+  and the arrowhead surfaced in the gap between two of them, so it pointed at
+  nothing. Container ports now get a tangent curve that lands on the port.
+
 ## [0.4.36] - 2026-12-01
+
+### Fixed
+
+- Dragging the time axis could run the server out of memory. Each query runs on
+  a blocking thread that cannot be cancelled, so a browser that abandons a
+  request leaves the scan running to completion; dragging quickly stacked
+  several full scans. A new query for the same panel of the same client now
+  interrupts the one it replaces, keyed on `(X-Client-Id, path)` so the panels
+  of one dashboard never cancel each other. Reads are tracked by query id
+  (`crates/lidlesseye-core/src/queryid.rs`, `ReaderSlot::query_id`), the
+  displaced query returns 499, and `lidlesseye_queries_superseded_total` /
+  `lidlesseye_queries_live_slots` expose it.
+
 
 ### Added
 
