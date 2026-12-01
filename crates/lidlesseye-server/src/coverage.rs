@@ -144,7 +144,9 @@ impl Coverage {
     /// everything read here is either equal to or newer than what we hold.
     pub fn reload(&self) {
         let Some(path) = &self.path else { return };
-        let Some(loaded) = load_quiet(path, false) else { return };
+        let Some(loaded) = load_quiet(path, false) else {
+            return;
+        };
         let mut reports = self.reports.lock().expect("coverage reports poisoned");
         for (workload, incoming) in loaded {
             match reports.get_mut(&workload) {
@@ -186,7 +188,10 @@ impl Coverage {
                 if let Err(error) = save(path, &reports) {
                     // A failed write must not stop the reader from reporting: the
                     // next report tries again, and the in-memory trend stays right.
-                    warn!("cannot save the coverage trend to {}: {error}", path.display());
+                    warn!(
+                        "cannot save the coverage trend to {}: {error}",
+                        path.display()
+                    );
                 }
             }
         }
@@ -287,19 +292,29 @@ fn load_quiet(path: &Path, announce: bool) -> Option<BTreeMap<String, Entry>> {
         Ok(text) => text,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
         Err(error) => {
-            warn!("cannot read the coverage trend from {}: {error}", path.display());
+            warn!(
+                "cannot read the coverage trend from {}: {error}",
+                path.display()
+            );
             return None;
         }
     };
     let saved: Saved = match serde_json::from_str(&text) {
         Ok(saved) => saved,
         Err(error) => {
-            warn!("ignoring the unreadable coverage trend in {}: {error}", path.display());
+            warn!(
+                "ignoring the unreadable coverage trend in {}: {error}",
+                path.display()
+            );
             return None;
         }
     };
     if saved.version != 1 {
-        warn!("ignoring coverage trend version {} in {}", saved.version, path.display());
+        warn!(
+            "ignoring coverage trend version {} in {}",
+            saved.version,
+            path.display()
+        );
         return None;
     }
     let mut reports = BTreeMap::new();

@@ -303,7 +303,8 @@ fn is_named_allocator_symbol(symbol: &str) -> bool {
 /// `operator new`/`delete` live in the C++ runtime, not in the allocator.
 fn is_cxx_allocator_wrapper(frame: &Frame) -> bool {
     (contains_ci(&frame.module, "libstdc++") || contains_ci(&frame.module, "libc++"))
-        && (frame.symbol.starts_with("operator new") || frame.symbol.starts_with("operator delete")
+        && (frame.symbol.starts_with("operator new")
+            || frame.symbol.starts_with("operator delete")
             || frame.symbol.starts_with("_Znwm")
             || frame.symbol.starts_with("_ZdlPv"))
 }

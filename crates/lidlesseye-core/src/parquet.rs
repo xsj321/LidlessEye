@@ -1287,8 +1287,10 @@ fn reset_hot(conn: &Connection, def: &TableDef) -> Result<()> {
     // sees the table missing. DuckDB invalidates a prepared statement whose
     // table changed underneath it, and that is a retryable error — the reads
     // that matter here already retry.
-    conn.execute_batch(&format!("BEGIN TRANSACTION; DROP TABLE IF EXISTS {hot}; {ddl}; COMMIT;"))
-        .map_err(|e| Error::Db(format!("clearing hot {}: {e}", def.name)))?;
+    conn.execute_batch(&format!(
+        "BEGIN TRANSACTION; DROP TABLE IF EXISTS {hot}; {ddl}; COMMIT;"
+    ))
+    .map_err(|e| Error::Db(format!("clearing hot {}: {e}", def.name)))?;
     Ok(())
 }
 
@@ -2068,7 +2070,8 @@ pub(crate) fn prune_archives(
     }
     let mut stats = ArchivePruneStats::default();
     let retention_hours = retention_ns.map(|retention| retention / 1_000_000_000 / 3600);
-    let wall_cutoff = retention_ns.map(|retention| now_ns.saturating_sub(retention) / 1_000_000_000 / 3600);
+    let wall_cutoff =
+        retention_ns.map(|retention| now_ns.saturating_sub(retention) / 1_000_000_000 / 3600);
     // Retention is measured from the wall clock, and the wall clock is the one
     // input we do not control. A suspended VM resumes with a clock that can be
     // hours or days ahead, and a retention pass in that window deletes data that

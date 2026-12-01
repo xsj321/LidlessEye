@@ -137,7 +137,11 @@ fn check_tenant(base: &Path, tenant: &str, present: &mut BTreeSet<String>) -> Te
         };
         for hour in hours.flatten() {
             let hour_path = hour.path();
-            let name = hour_path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            let name = hour_path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned();
             if !hour_path.is_dir() || !name.starts_with("hour=") {
                 continue;
             }
@@ -161,7 +165,11 @@ fn check_tenant(base: &Path, tenant: &str, present: &mut BTreeSet<String>) -> Te
                 present.insert(relative(&path, base));
             }
             if in_hour == 0 {
-                check.empty_hours.push(format!("{}/{}", table_path.file_name().unwrap_or_default().to_string_lossy(), name));
+                check.empty_hours.push(format!(
+                    "{}/{}",
+                    table_path.file_name().unwrap_or_default().to_string_lossy(),
+                    name
+                ));
             } else {
                 check.hours += 1;
             }
@@ -217,7 +225,12 @@ pub fn by_tenant(report: &FsckReport) -> BTreeMap<String, TenantCheck> {
 
 /// The parquet tree under a data root, for tests.
 pub fn tenant_paths(data_root: &Path, tenant: &str) -> PathBuf {
-    data_root.join("tenants").join(tenant).join("tenants").join(tenant).join("parquet")
+    data_root
+        .join("tenants")
+        .join(tenant)
+        .join("tenants")
+        .join(tenant)
+        .join("parquet")
 }
 
 /// Turn the registry root into the directory that holds every tenant.
@@ -226,15 +239,20 @@ pub fn tenant_paths(data_root: &Path, tenant: &str) -> PathBuf {
 /// `<data>/tenants/<id>` in older ones, and a check has to see every tenant to
 /// compare runs, so the common parent is derived from whichever it finds.
 fn shared_root(tenant_root: &Path) -> PathBuf {
-    let named = |path: &Path, name: &str| {
-        path.file_name().map(|found| found == name).unwrap_or(false)
-    };
+    let named =
+        |path: &Path, name: &str| path.file_name().map(|found| found == name).unwrap_or(false);
     if named(tenant_root, "tenants") {
-        return tenant_root.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| tenant_root.to_path_buf());
+        return tenant_root
+            .parent()
+            .map(|p| p.to_path_buf())
+            .unwrap_or_else(|| tenant_root.to_path_buf());
     }
     if let Some(parent) = tenant_root.parent() {
         if named(parent, "tenants") {
-            return parent.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| tenant_root.to_path_buf());
+            return parent
+                .parent()
+                .map(|p| p.to_path_buf())
+                .unwrap_or_else(|| tenant_root.to_path_buf());
         }
     }
     tenant_root.to_path_buf()
@@ -252,11 +270,16 @@ mod tests {
     #[test]
     fn a_truncated_file_is_reported() {
         let root = std::env::temp_dir().join(format!("fsck-test-{}", lidlesseye_core::now_ns()));
-        let hour = tenant_paths(&root, "default").join("samples").join("hour=7");
+        let hour = tenant_paths(&root, "default")
+            .join("samples")
+            .join("hour=7");
         write_parquet(&hour, "part-0.parquet", b"PAR1xxPAR1");
         write_parquet(&hour, "part-1.parquet", b"PAR1xx");
         let fsck = Fsck::default();
-        let report = fsck.run(&root.join("tenants").join("default"), &["default".to_string()]);
+        let report = fsck.run(
+            &root.join("tenants").join("default"),
+            &["default".to_string()],
+        );
         let check = &report.tenants[0];
         assert_eq!(check.files, 2);
         assert_eq!(check.hours, 1);
@@ -268,13 +291,21 @@ mod tests {
     #[test]
     fn a_file_that_disappears_between_runs_is_reported() {
         let root = std::env::temp_dir().join(format!("fsck-gone-{}", lidlesseye_core::now_ns()));
-        let hour = tenant_paths(&root, "default").join("samples").join("hour=8");
+        let hour = tenant_paths(&root, "default")
+            .join("samples")
+            .join("hour=8");
         write_parquet(&hour, "part-0.parquet", b"PAR1xxPAR1");
         let fsck = Fsck::default();
-        let first = fsck.run(&root.join("tenants").join("default"), &["default".to_string()]);
+        let first = fsck.run(
+            &root.join("tenants").join("default"),
+            &["default".to_string()],
+        );
         assert!(first.tenants[0].vanished.is_empty());
         std::fs::remove_file(hour.join("part-0.parquet")).unwrap();
-        let second = fsck.run(&root.join("tenants").join("default"), &["default".to_string()]);
+        let second = fsck.run(
+            &root.join("tenants").join("default"),
+            &["default".to_string()],
+        );
         assert_eq!(second.tenants[0].vanished.len(), 1);
         let _ = std::fs::remove_dir_all(&root);
     }

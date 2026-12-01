@@ -12,18 +12,18 @@
 //! ```
 
 mod api;
-mod config;
-mod capabilities;
 mod cache;
-mod lease;
-mod dedupe;
-mod fsck;
-mod processes;
+mod capabilities;
+mod config;
 mod coverage;
+mod dedupe;
 mod directives;
 mod error;
+mod fsck;
+mod lease;
 mod metrics;
 mod params;
+mod processes;
 mod supersede;
 mod ui;
 
@@ -771,35 +771,35 @@ impl LidlessEye {
                     coverage: Arc::new(coverage::Coverage::with_path(
                         cfg.data_dir.join("coverage.json"),
                     )),
-            capabilities: Arc::new(capabilities::Capabilities::with_path(
-                cfg.data_dir.join("capabilities.json"),
-            )),
-            dedupe: dedupe::Dedupe::new(),
-            fsck: Arc::new(fsck::Fsck::default()),
-            cache: Arc::new(cache::Cache::default()),
-            lease: if cfg.read_only {
-                // A replica that has decided not to write must not compete for
-                // the lease: holding it while refusing writes would redirect
-                // every write to itself.
-                lease::Lease::passive(
-                    std::env::var("LIDLESSEYE_POD_NAME")
-                        .unwrap_or_else(|_| format!("lidlesseye-{}", std::process::id())),
-                )
-            } else {
-                lease::Lease::open_with_addr(
-                    &cfg.data_dir,
-                    std::env::var("LIDLESSEYE_POD_NAME")
-                        .unwrap_or_else(|_| format!("lidlesseye-{}", std::process::id())),
-                    // The address writers are redirected to. Without a pod IP the
-                    // record stays empty and a standby falls back to a plain 503.
-                    std::env::var("LIDLESSEYE_POD_IP")
-                        .map(|ip| format!("{ip}:{}", cfg.listen.port()))
-                        .unwrap_or_default(),
-                )
-            },
-            processes: Arc::new(processes::Processes::with_path(
-                cfg.data_dir.join("processes.json"),
-            )),
+                    capabilities: Arc::new(capabilities::Capabilities::with_path(
+                        cfg.data_dir.join("capabilities.json"),
+                    )),
+                    dedupe: dedupe::Dedupe::new(),
+                    fsck: Arc::new(fsck::Fsck::default()),
+                    cache: Arc::new(cache::Cache::default()),
+                    lease: if cfg.read_only {
+                        // A replica that has decided not to write must not compete for
+                        // the lease: holding it while refusing writes would redirect
+                        // every write to itself.
+                        lease::Lease::passive(
+                            std::env::var("LIDLESSEYE_POD_NAME")
+                                .unwrap_or_else(|_| format!("lidlesseye-{}", std::process::id())),
+                        )
+                    } else {
+                        lease::Lease::open_with_addr(
+                            &cfg.data_dir,
+                            std::env::var("LIDLESSEYE_POD_NAME")
+                                .unwrap_or_else(|_| format!("lidlesseye-{}", std::process::id())),
+                            // The address writers are redirected to. Without a pod IP the
+                            // record stays empty and a standby falls back to a plain 503.
+                            std::env::var("LIDLESSEYE_POD_IP")
+                                .map(|ip| format!("{ip}:{}", cfg.listen.port()))
+                                .unwrap_or_default(),
+                        )
+                    },
+                    processes: Arc::new(processes::Processes::with_path(
+                        cfg.data_dir.join("processes.json"),
+                    )),
                     cfg,
                     metrics: Arc::new(Metrics::default()),
                     started: Instant::now(),
@@ -909,7 +909,10 @@ impl LidlessEye {
             if ids.is_empty() {
                 return;
             }
-            info!(tenants = ids.len(), "warming tenant stores in the background");
+            info!(
+                tenants = ids.len(),
+                "warming tenant stores in the background"
+            );
             for id in ids {
                 let name = id.to_string();
                 let registry = warm_registry.clone();
@@ -1094,8 +1097,8 @@ impl LidlessEye {
                     }
                     let fsck = fsck.clone();
                     let data_dir = data_dir.clone();
-                    let ran = tokio::task::spawn_blocking(move || fsck.run(&data_dir, &tenants))
-                        .await;
+                    let ran =
+                        tokio::task::spawn_blocking(move || fsck.run(&data_dir, &tenants)).await;
                     match ran {
                         Ok(report) if report.has_findings() => {
                             for tenant in &report.tenants {
@@ -1220,10 +1223,7 @@ fn build_router(state: AppState) -> Router {
             "/api/v1/memory/processes",
             get(api::memory_processes).post(api::memory_processes_report),
         )
-        .route(
-            "/api/v1/fsck",
-            get(api::fsck).post(api::fsck_run),
-        )
+        .route("/api/v1/fsck", get(api::fsck).post(api::fsck_run))
         .route("/api/v1/cache", get(api::cache_stats))
         .route("/api/v1/role", get(api::role))
         .route("/api/v1/version", get(api::version))
@@ -1231,7 +1231,10 @@ fn build_router(state: AppState) -> Router {
         .fallback(ui::fallback)
         .with_state(state)
         .layer(axum::middleware::from_fn(crate::supersede::layer))
-        .layer(axum::middleware::from_fn_with_state(cache_state, crate::cache::layer))
+        .layer(axum::middleware::from_fn_with_state(
+            cache_state,
+            crate::cache::layer,
+        ))
         .layer(DefaultBodyLimit::max(max_body))
         .layer(RequestDecompressionLayer::new())
         .layer(CompressionLayer::new())

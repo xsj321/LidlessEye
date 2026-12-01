@@ -1,10 +1,10 @@
-﻿//! The `lidlesseye` command line tool.
+//! The `lidlesseye` command line tool.
 
 use std::collections::BTreeMap;
 use std::collections::HashMap;
-use std::sync::Arc;
 use std::io::Read;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, bail};
@@ -641,9 +641,9 @@ async fn collect(args: CollectArgs) -> anyhow::Result<()> {
         let switched = go_heap_workloads.clone();
         // Workloads already warned about, so a permanent condition logs once
         // per process lifetime instead of every thirty seconds.
-        let warned = std::sync::Arc::new(parking_lot::Mutex::new(
-            std::collections::BTreeSet::<String>::new(),
-        ));
+        let warned = std::sync::Arc::new(parking_lot::Mutex::new(std::collections::BTreeSet::<
+            String,
+        >::new()));
         tokio::spawn(async move {
             loop {
                 tokio::time::sleep(std::time::Duration::from_secs(30)).await;
@@ -682,8 +682,7 @@ async fn collect(args: CollectArgs) -> anyhow::Result<()> {
                         continue;
                     }
                     let stripped = rejected.iter().any(|(entry, reason, _)| {
-                        reason == "stripped"
-                            && (entry == workload || last(entry) == last(workload))
+                        reason == "stripped" && (entry == workload || last(entry) == last(workload))
                     });
                     // A workload that is switched on, has nothing to read yet
                     // and no rejection is simply new: saying `no_samples` would

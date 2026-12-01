@@ -142,12 +142,7 @@ impl CollectorConfig {
         if self.flush_interval > Duration::from_secs(3600) {
             return Err("flush_interval must be at most 1h".to_string());
         }
-        if !self.collect_cpu
-            && !self.collect_off_cpu
-            && !self.collect_heap
-           
-           
-        {
+        if !self.collect_cpu && !self.collect_off_cpu && !self.collect_heap {
             return Err(
                 "at least one of collect_cpu / collect_off_cpu / collect_heap must be enabled"
                     .to_string(),
@@ -318,9 +313,7 @@ impl StatsWatcher {
             .map(|guard| {
                 guard
                     .iter()
-                    .map(|((workload, reason), count)| {
-                        (workload.clone(), reason.clone(), *count)
-                    })
+                    .map(|((workload, reason), count)| (workload.clone(), reason.clone(), *count))
                     .collect()
             })
             .unwrap_or_default()
@@ -569,12 +562,7 @@ where
     // The perf-event and kprobe programs are the sampled half; the two memory
     // readers do not need them, and running memory-only is a supported setup
     // (it is how a memory question is asked without the sampler's overhead).
-    if cpu_events == 0
-        && !offcpu_attached
-        && !config.collect_heap
-       
-       
-    {
+    if cpu_events == 0 && !offcpu_attached && !config.collect_heap {
         return Err("no eBPF program could be attached".to_string());
     }
 
@@ -705,12 +693,7 @@ where
     cpu_records.retain(|r| !excluded.contains(&r.tgid) && r.tgid != 0);
     offcpu_records.retain(|r| !excluded.contains(&r.tgid) && r.tgid != 0);
 
-    if cpu_records.is_empty()
-        && offcpu_records.is_empty()
-        && !config.collect_heap
-       
-       
-    {
+    if cpu_records.is_empty() && offcpu_records.is_empty() && !config.collect_heap {
         return Ok(());
     }
     stats

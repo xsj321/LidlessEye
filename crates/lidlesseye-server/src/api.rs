@@ -912,16 +912,18 @@ pub async fn metrics(State(state): State<AppState>) -> Response {
         // cannot otherwise see without opening the JSON endpoints by hand.
         (
             "lidlesseye_replica_active",
-            if state.inner.lease.is_active() { "1" } else { "0" }.to_string(),
+            if state.inner.lease.is_active() {
+                "1"
+            } else {
+                "0"
+            }
+            .to_string(),
         ),
         (
             "lidlesseye_lease_fence",
             state.inner.lease.fence().to_string(),
         ),
-        (
-            "lidlesseye_cache_entries",
-            cache.entries.to_string(),
-        ),
+        ("lidlesseye_cache_entries", cache.entries.to_string()),
         ("lidlesseye_cache_hits_total", cache.hits.to_string()),
         ("lidlesseye_cache_misses_total", cache.misses.to_string()),
         // Dragging the time axis is expected to grow this; a dashboard that
@@ -938,8 +940,7 @@ pub async fn metrics(State(state): State<AppState>) -> Response {
         ),
         (
             "lidlesseye_fsck_findings",
-            fsck
-                .as_ref()
+            fsck.as_ref()
                 .map(|r| {
                     r.tenants
                         .iter()
@@ -1292,9 +1293,7 @@ pub async fn profiling_directive_set(
     state.authorize(&headers)?;
     let workload = body.workload.trim().to_string();
     if workload.is_empty() || workload.len() > 256 || workload.matches('/').count() != 1 {
-        return Err(ApiError::bad_request(
-            "`workload` must be `namespace/name`",
-        ));
+        return Err(ApiError::bad_request("`workload` must be `namespace/name`"));
     }
     // One switch, so an old client sending `jvm` or `alloc` is refused rather
     // than silently accepted as a Go heap read.
@@ -1489,10 +1488,18 @@ pub async fn memory_coverage(
         entry["requested_alloc_bytes"] = json!(bytes);
         let batches = entry["batches"].as_u64().unwrap_or(0) + row.batch_count as u64;
         entry["batches"] = json!(batches);
-        entry["first_seen_ns"] =
-            json!(entry["first_seen_ns"].as_u64().unwrap_or(row.start_ns).min(row.start_ns));
-        entry["last_seen_ns"] =
-            json!(entry["last_seen_ns"].as_u64().unwrap_or(row.end_ns).max(row.end_ns));
+        entry["first_seen_ns"] = json!(
+            entry["first_seen_ns"]
+                .as_u64()
+                .unwrap_or(row.start_ns)
+                .min(row.start_ns)
+        );
+        entry["last_seen_ns"] = json!(
+            entry["last_seen_ns"]
+                .as_u64()
+                .unwrap_or(row.end_ns)
+                .max(row.end_ns)
+        );
         if entry["sampling_interval"].is_null()
             && let Some(interval) = sampling_interval
         {
@@ -1512,7 +1519,10 @@ pub async fn memory_coverage(
     // operator needs to see, and it is exactly the state a broken injection
     // leaves behind.
     for (workload, report) in state.inner.coverage.all() {
-        if workloads.iter().any(|row| row["workload"] == json!(workload)) {
+        if workloads
+            .iter()
+            .any(|row| row["workload"] == json!(workload))
+        {
             continue;
         }
         workloads.push(json!({
@@ -1599,9 +1609,7 @@ pub async fn memory_coverage_report(
     }
     let workload = body.workload.trim().to_string();
     if workload.is_empty() || workload.len() > 256 || workload.matches('/').count() != 1 {
-        return Err(ApiError::bad_request(
-            "`workload` must be `namespace/name`",
-        ));
+        return Err(ApiError::bad_request("`workload` must be `namespace/name`"));
     }
     let report = crate::coverage::CoverageReport {
         detected: body.detected,
@@ -1685,10 +1693,7 @@ pub async fn capabilities(
 /// Which replica may write, and the fencing token that says how many handovers
 /// have happened. A dashboard that only reads does not need it; an operator
 /// deciding "is this pair actually a pair" does.
-pub async fn role(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-) -> Result<Response, ApiError> {
+pub async fn role(State(state): State<AppState>, headers: HeaderMap) -> Result<Response, ApiError> {
     state.authorize(&headers)?;
     let lease = &state.inner.lease;
     Ok(Json(json!({

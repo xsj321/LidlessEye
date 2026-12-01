@@ -710,7 +710,10 @@ async fn post_batch_with(
     if let Some(batch) = batch {
         request = request.header("x-lidlesseye-batch", batch);
     }
-    let response = request.send().await.map_err(|err| Error::Http(err.to_string()))?;
+    let response = request
+        .send()
+        .await
+        .map_err(|err| Error::Http(err.to_string()))?;
     if !response.status().is_success() {
         let status = response.status();
         let text = response.text().await.unwrap_or_default();

@@ -79,8 +79,9 @@ impl From<CoreError> for ApiError {
             // A superseded query is not a failure: the browser already dropped
             // the request, so the status only has to be honest. 499 is what
             // nginx uses for "client closed request", and nothing retries it.
-            CoreError::Interrupted => StatusCode::from_u16(499)
-                .unwrap_or(StatusCode::SERVICE_UNAVAILABLE),
+            CoreError::Interrupted => {
+                StatusCode::from_u16(499).unwrap_or(StatusCode::SERVICE_UNAVAILABLE)
+            }
             CoreError::Io(io) if io.kind() == std::io::ErrorKind::NotFound => StatusCode::NOT_FOUND,
             _ => StatusCode::INTERNAL_SERVER_ERROR,
         };

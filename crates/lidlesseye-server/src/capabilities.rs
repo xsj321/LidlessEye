@@ -120,7 +120,9 @@ impl Capabilities {
         // saving side does the same, so the two locks never invert.
         let path = self.path.lock().clone();
         let Some(path) = path else { return };
-        let Ok(text) = std::fs::read(&path) else { return };
+        let Ok(text) = std::fs::read(&path) else {
+            return;
+        };
         let Ok(doc) = serde_json::from_slice::<serde_json::Value>(&text) else {
             return;
         };
@@ -149,7 +151,11 @@ impl Capabilities {
         }
     }
 
-    fn save(&self, path: Option<&std::path::Path>, latest: &BTreeMap<(String, String, String), Capability>) {
+    fn save(
+        &self,
+        path: Option<&std::path::Path>,
+        latest: &BTreeMap<(String, String, String), Capability>,
+    ) {
         let Some(path) = path else { return };
         let rows: Vec<&Capability> = latest.values().collect();
         let body = serde_json::json!({ "version": 1, "capabilities": rows });
@@ -270,11 +276,17 @@ pub fn from_attach(
     at_ns: u64,
 ) -> Capability {
     let (state, reason) = if detected == 0 {
-        (State::Unsupported, Some(REASON_NO_TARGET_PROCESS.to_string()))
+        (
+            State::Unsupported,
+            Some(REASON_NO_TARGET_PROCESS.to_string()),
+        )
     } else if attached > 0 {
         (State::Active, None)
     } else if skipped.contains_key("musl") {
-        (State::Unsupported, Some(REASON_UNSUPPORTED_LIBC.to_string()))
+        (
+            State::Unsupported,
+            Some(REASON_UNSUPPORTED_LIBC.to_string()),
+        )
     } else {
         (State::Attaching, Some(REASON_ATTACH_FAILED.to_string()))
     };

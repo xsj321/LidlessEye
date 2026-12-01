@@ -404,7 +404,10 @@ impl L7Cache {
         if !closed {
             return parsed;
         }
-        let joined = self.partial.get(&key).and_then(|entry| l7::parse(&entry.bytes));
+        let joined = self
+            .partial
+            .get(&key)
+            .and_then(|entry| l7::parse(&entry.bytes));
         if let Some(full) = joined {
             self.partial.remove(&key);
             if full.host.is_some() || full.sql.is_some() {
@@ -1090,7 +1093,8 @@ mod tests {
     }
 
     #[test]
-    fn rtt_is_the_average_of_the_sampled_connections() {        let flow = to_flow(
+    fn rtt_is_the_average_of_the_sampled_connections() {
+        let flow = to_flow(
             &key([10, 0, 0, 2], [10, 0, 0, 7], 43210, 8080),
             &FlowStats {
                 rtt_us_sum: 12_000,
@@ -1153,7 +1157,10 @@ mod tests {
             cache.apply(&key, &mut flow);
             cache.retain();
         }
-        assert!(cache.by_flow.contains_key(&key), "a used detail must not age out");
+        assert!(
+            cache.by_flow.contains_key(&key),
+            "a used detail must not age out"
+        );
 
         // Unused for longer than the grace period, it does go.
         cache.window = cache.window.saturating_add(L7_KEEP_WINDOWS + 1);
@@ -1182,7 +1189,10 @@ mod tests {
             .reassemble(k, second, l7::parse(second))
             .expect("the stitched block parses");
         assert_eq!(detail.host.as_deref(), Some("www.sdasdsadlong.com"));
-        assert!(!cache.partial.contains_key(&k), "a finished block is removed");
+        assert!(
+            !cache.partial.contains_key(&k),
+            "a finished block is removed"
+        );
     }
 
     /// A half-seen header block must not age out only because the connection

@@ -93,7 +93,10 @@ pub fn shared() -> Shared {
 /// `X-Client-Id` gets no slot and therefore no supersede: an API integration
 /// that issues concurrent queries on one tenant must not have them cancelled by
 /// each other, and only our own dashboard identifies itself.
-pub async fn layer(request: axum::extract::Request, next: axum::middleware::Next) -> axum::response::Response {
+pub async fn layer(
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
     let slot = request
         .headers()
         .get("x-client-id")

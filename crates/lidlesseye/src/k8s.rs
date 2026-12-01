@@ -358,7 +358,10 @@ impl ClusterApi {
                     reason = %reason,
                     "the allocator shim keeps dying; not adding another one to this pod"
                 );
-                return Ok(ShimOutcome::Exhausted { exit_code: code, reason });
+                return Ok(ShimOutcome::Exhausted {
+                    exit_code: code,
+                    reason,
+                });
             }
             warn!(
                 namespace = %pod.namespace,
@@ -369,7 +372,15 @@ impl ClusterApi {
                 "the allocator shim exited; adding a fresh one"
             );
             return self
-                .add_shim(&body, pod, image, server, tenant, service, Some(shims.len() as u32 + 1))
+                .add_shim(
+                    &body,
+                    pod,
+                    image,
+                    server,
+                    tenant,
+                    service,
+                    Some(shims.len() as u32 + 1),
+                )
                 .await;
         }
 

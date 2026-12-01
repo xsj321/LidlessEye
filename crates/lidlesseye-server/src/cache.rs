@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 
 use axum::body::Body;
 use axum::extract::{Request, State};
-use axum::http::{header, HeaderValue, StatusCode};
+use axum::http::{HeaderValue, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::Response;
 use bytes::Bytes;
@@ -121,7 +121,12 @@ pub async fn layer(State(state): State<AppState>, req: Request, next: Next) -> R
         return next.run(req).await;
     }
     // A caller that needs the truth now says so; the UI never does.
-    if req.uri().query().map(|q| q.contains("fresh=1")).unwrap_or(false) {
+    if req
+        .uri()
+        .query()
+        .map(|q| q.contains("fresh=1"))
+        .unwrap_or(false)
+    {
         state.inner.cache.skipped.fetch_add(1, Ordering::Relaxed);
         return next.run(req).await;
     }
@@ -136,7 +141,10 @@ pub async fn layer(State(state): State<AppState>, req: Request, next: Next) -> R
     let key = format!(
         "{tenant}\u{1}{}{}",
         path,
-        req.uri().query().map(|q| format!("?{q}")).unwrap_or_default()
+        req.uri()
+            .query()
+            .map(|q| format!("?{q}"))
+            .unwrap_or_default()
     );
 
     if let Some(body) = state.inner.cache.get(&key) {

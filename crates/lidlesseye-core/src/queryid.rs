@@ -12,8 +12,8 @@
 
 use std::cell::Cell;
 use std::collections::HashSet;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// 0 means "no query": the store treats it as a caller that must not be
 /// interrupted, which keeps an un-tagged read (a maintenance pass, a test)

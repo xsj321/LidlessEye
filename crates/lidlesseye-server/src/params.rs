@@ -37,13 +37,7 @@ impl Params {
         let body: Vec<String> = self
             .0
             .iter()
-            .map(|(k, v)| {
-                format!(
-                    "{}={}",
-                    urlencode(k),
-                    urlencode(v)
-                )
-            })
+            .map(|(k, v)| format!("{}={}", urlencode(k), urlencode(v)))
             .collect();
         format!("?{}", body.join("&"))
     }

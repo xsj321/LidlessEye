@@ -413,12 +413,12 @@ impl GoHeap {
                 DEFAULT_PROFILE_RATE
             } else {
                 match read_word(&mut mem, target.rate, target.layout.ptr) {
-                Ok(rate) => rate,
-                Err(_) => {
-                    self.unreadable += 1;
-                    self.forget(tgid);
-                    continue;
-                }
+                    Ok(rate) => rate,
+                    Err(_) => {
+                        self.unreadable += 1;
+                        self.forget(tgid);
+                        continue;
+                    }
                 }
             };
             if rate == 0 {
@@ -704,7 +704,10 @@ fn parse(data: &[u8]) -> Result<Symbols, &'static str> {
     // `runtime.mbuckets` is the one symbol that cannot be missing: without it
     // there is no bucket array, so there is no heap profile to read.
     let Some(buckets) = buckets else {
-        debug!(symbols = symbols_seen, "ELF has symbols but not runtime.mbuckets");
+        debug!(
+            symbols = symbols_seen,
+            "ELF has symbols but not runtime.mbuckets"
+        );
         return Err("no buckets");
     };
     // `runtime.MemProfileRate` is not required. The linker is free to drop a

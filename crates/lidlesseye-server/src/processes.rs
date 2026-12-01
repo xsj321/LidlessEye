@@ -84,7 +84,9 @@ impl Processes {
     fn reload(&self) {
         let path = self.path.lock().clone();
         let Some(path) = path else { return };
-        let Ok(text) = std::fs::read(&path) else { return };
+        let Ok(text) = std::fs::read(&path) else {
+            return;
+        };
         let Ok(doc) = serde_json::from_slice::<serde_json::Value>(&text) else {
             return;
         };

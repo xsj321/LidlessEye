@@ -1172,7 +1172,8 @@ struct ReaderSlot {
 /// bounded: a caller that cannot get a slot is told the store is busy, which
 /// the HTTP layer turns into a retryable response instead of letting the
 /// request sit until its own deadline.
-struct ReaderPool {    slots: Vec<ReaderSlot>,
+struct ReaderPool {
+    slots: Vec<ReaderSlot>,
     /// Ids of free slots, most recently used first so a single sequential
     /// client keeps reusing one connection (and its warm caches).
     free: Mutex<Vec<usize>>,
@@ -2505,11 +2506,7 @@ impl Store {
                             for (id, frames) in &batch.rows.stacks {
                                 for (ord, frame) in frames.iter().enumerate() {
                                     appender
-                                        .append_row(params![
-                                            *id as i64,
-                                            ord as i32,
-                                            *frame as i32
-                                        ])
+                                        .append_row(params![*id as i64, ord as i32, *frame as i32])
                                         .map_err(db_err)?;
                                 }
                             }
@@ -2950,7 +2947,14 @@ impl Store {
         let mut out = rel;
         if out.len() == wanted.len() {
             if rel_ms >= 20 {
-                info!(stage = "stacks", rel = rel_ids, blob = 0, wanted = wanted.len(), rel_ms, "resolved stacks");
+                info!(
+                    stage = "stacks",
+                    rel = rel_ids,
+                    blob = 0,
+                    wanted = wanted.len(),
+                    rel_ms,
+                    "resolved stacks"
+                );
             }
             return Ok(out);
         }
@@ -2959,7 +2963,8 @@ impl Store {
             .copied()
             .filter(|id| !out.contains_key(id))
             .collect();
-        let mut blob = self.load_stacks_from(conn, &self.span("stacks", from_ns, until_ns), &unresolved)?;
+        let mut blob =
+            self.load_stacks_from(conn, &self.span("stacks", from_ns, until_ns), &unresolved)?;
         for (id, frames) in blob.drain() {
             out.entry(id).or_insert(frames);
         }
@@ -3291,7 +3296,10 @@ impl Store {
             }
         };
         if cache.version != DICT_CACHE_VERSION {
-            debug!(version = cache.version, "ignoring dictionary cache from another layout");
+            debug!(
+                version = cache.version,
+                "ignoring dictionary cache from another layout"
+            );
             return;
         }
         let started = std::time::Instant::now();

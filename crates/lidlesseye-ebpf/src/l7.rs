@@ -135,9 +135,7 @@ pub(crate) fn is_http_request(payload: &[u8]) -> bool {
 
 fn http_host(payload: &[u8]) -> Option<String> {
     // Only the header block: a body may contain the word "Host:" as data.
-    let terminator = payload
-        .windows(4)
-        .position(|window| window == b"\r\n\r\n");
+    let terminator = payload.windows(4).position(|window| window == b"\r\n\r\n");
     let head_end = terminator.unwrap_or(payload.len());
     // The sample is the first SAMPLE bytes of a write, so the header block can
     // end in the middle of a value. A half-read value is worse than none: the
