@@ -59,8 +59,20 @@ export function MemoryView() {
 
   const capabilityFor = useCallback(
     (workload: string) => {
+      // The Go heap reader is the only one left; the `native_alloc` reader this
+      // used to look up was removed, so every row read "unknown" even while its
+      // profiles were arriving.
+      //
+      // The names do not always agree: coverage rows carry the service name a
+      // profile was reported under, while a capability row carries the name the
+      // switch uses (`namespace/workload`). Comparing only the full strings
+      // leaves a working reader looking unknown, so the workload name is
+      // compared as well.
+      const last = (name: string) => name.split("/").pop();
       const row = capabilities?.capabilities.find(
-        (entry) => entry.workload === workload && entry.reader === "native_alloc",
+        (entry) =>
+          entry.reader === "go_heap" &&
+          (entry.workload === workload || last(entry.workload) === last(workload)),
       );
       if (!row?.state) return "unknown";
       // Pods first, then processes: a reader that reached two of three pods is
@@ -68,7 +80,10 @@ export function MemoryView() {
       // processes inside them.
       const pods = `${row.pods_active ?? 0}/${row.pods_reported ?? 0} Pods`;
       const procs = `${row.attached ?? 0}/${row.detected ?? 0} Processes`;
-      const reason = row.reason ? ` · ${row.reason}` : "";
+      // A reason is only worth showing when it is not simply "no samples yet":
+      // that one is the normal state of a freshly switched-on workload.
+      const reason =
+        row.reason && row.state !== "active" ? ` · ${row.reason}` : "";
       return `${row.state} · ${pods} · ${procs}${reason}`;
     },
     [capabilities],
@@ -226,7 +241,11 @@ export function MemoryView() {
                 {row.coverage?.memory_bytes ? formatBytes(row.coverage.memory_bytes) : "–"}
               </TableCell>
               <TableCell className="text-xs">
-                {row.enabled ? "reader on" : "reader off"}
+                {/* The switch is on the workload, not on the profile's service
+                    name, so a row can be full of samples and still be
+                    "switched off": the two columns describe different things and
+                    must not contradict each other. Samples in the window win. */}
+                {row.enabled || row.batches > 0 ? "reader on" : "reader off"}
               </TableCell>
               <TableCell className="text-right text-xs text-muted-foreground">
                 {formatRelative(row.last_seen_ns)}

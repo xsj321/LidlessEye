@@ -6,6 +6,145 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html): the
 `0.x` series may still change the HTTP surface between minor versions, and the
 Rust API follows the same rule.
 
+## [0.4.31] - 2026-12-01
+
+### Fixed
+
+- A `Host:` header past the first sampled write was still lost even after
+  `L7_SAMPLE` grew to 2048. A request larger than the socket's send buffer is
+  handed to `tcp_sendmsg` in several pieces, and the probe samples whichever
+  pieces the window budget allows. The second piece starts mid-header, matches
+  no request line, and `l7::parse` returned `None` for it — so `record()`
+  dropped it before it could be stitched. The agent now reassembles the pieces
+  per flow: a sample starting with a request line opens a pending header block,
+  later pieces append to it, and the block is parsed only once `
+
+` closes
+  it. A half-read value is never reported as a host. `L7_KEEP_WINDOWS` drains of
+  grace bound the pending blocks, so a request that never finishes is dropped.
+  Two unit tests cover the split-host case and the pending-block expiry.
+
+## [0.4.26] - 2026-12-01
+
+### Fixed
+
+- A `Host:` header past the first 256 bytes of a request was never read. The
+  probe copied at most `L7_SAMPLE` bytes and that constant was 256, which a
+  browser request with a cookie exceeds long before it names a host — so the
+  service map showed the connection with an empty host instead of an external
+  node. `L7_SAMPLE` is now 2048 on both sides (the probe and `l7::SAMPLE`), and
+  the agent's payload ring grew from 64 to 256 pages per CPU to match the
+  larger samples (1 MiB per CPU). The kernel-side event now lives in a
+  per-CPU array map instead of on the BPF stack, because a 2048-byte payload
+  cannot fit in 512 bytes of stack.
+
+## [0.4.23] - 2026-12-01
+
+### Fixed
+
+- The service map lost the HTTP `Host:` of short and quiet connections.
+  `L7Cache::retain` pruned a detail unless the kernel's per-window `flows` map
+  still had a key for that socket, and `drain` clears that map every window. A
+  client that sent its request and then waited — the normal shape of an HTTP
+  request — had no counter in the following window, so its `Host:` was dropped
+  before the edge was ever drawn; the same boundary ate short connections whose
+  request landed just after a drain. Measured on the local cluster: eight
+  identical requests carrying eight distinct `Host:` values produced two nodes,
+  and a pad sweep reproduced the loss at four different offsets.
+- Details now age out instead of being pruned by key membership
+  (`L7_KEEP_WINDOWS = 2`), stamped with the drain they were last *used* in, so a
+  live connection keeps refreshing its own entry while an idle one is collected
+  two windows later. `retain` no longer takes the live key set, and `L7Cache`
+  gained a `window` counter.
+- New unit test `a_host_survives_the_window_its_connection_was_not_counted_in`
+  pins the behaviour: the host survives a window with no counter for its
+  socket, survives repeated use, and disappears after `L7_KEEP_WINDOWS` unused
+  drains.
+
+## [0.4.22] - 2026-12-01
+
+### Added
+
+- `L7Cache::record` logs `HTTP host read from a send buffer` for the first 64
+  flows a parsed `Host:` is attached to. The counters already said how many
+  samples arrived and how many parsed; this names the value, which is what
+  distinguishes "the parser never saw a host" from "the host never reached a
+  drawn edge".
+
+## [0.4.21] - 2026-12-01
+
+### Fixed
+
+- The clamped copy length in the send probe now goes through the same shape the
+  TLS uprobe already used: check the 64-bit value for a floor, clamp it, and
+  only then narrow to `__u32`. 0.4.20 clamped after narrowing, and
+  `bpf_probe_read_user` rejected the result ("R2 min value is negative") because
+  the two branches of the clamp merge into an unsigned range the verifier
+  cannot prove non-negative. The whole send probe failed to load, which took L7
+  sampling with it: `samples=0` on every node and no host on any edge, worse
+  than the bug it was meant to fix.
+
+## [0.4.20] - 2026-12-01
+
+### Fixed
+
+- **A sampled HTTP header is no longer folded modulo the sample size.** The send
+  probe computed the copy length as len & 255, which wraps instead of
+  clamping: a 286-byte request was copied as 30 bytes. A Host: header that
+  happened to straddle that boundary reached the parser cut mid-value, so the
+  service map drew a node called www.sda for www.sdasdsad.com. The TLS path
+  already clamped and said why in its own comment; this one was missed.
+- A header block that the sample cut before its blank line now drops its last
+  line, because a value that ends at the sample boundary cannot be told from a
+  short one. Completed values in an unterminated block still resolve.
+
+## [0.4.19] - 2026-12-01
+
+### Fixed
+
+- The Memory page no longer prints Capability: active and State: reader off
+  on the same row. The capability column is keyed by the switch the operator
+  threw, while the coverage row is aggregated under the service name the
+  profiles arrive as, so the two columns described different objects. A row is
+  now 
+eader on when the window holds samples, whatever the switch is called.
+
+## [0.4.18] - 2026-12-01
+
+### Fixed
+
+- A Go heap reader keyed by the service-map name is reported under both names,
+  so the Memory page, which aggregates by the name the profiles arrive as, sees
+  an ctive row instead of inventing one that never reports.
+
+## [0.4.17] - 2026-12-01
+
+### Changed
+
+- Every switched-on workload now reports a capability each scan instead of only
+  the failures: ctive while data flows, ctive with 
+o_samples when
+  nothing arrived yet, degraded with inary_stripped when the image cannot
+  be read. A row that goes quiet therefore stops being reported rather than
+  staying red.
+
+## [0.4.16] - 2026-12-01
+
+### Fixed
+
+- The set of workloads that read successfully is now keyed by both the service
+  name and the switch name, so a reader whose profiles land under a different
+  service name is not treated as absent.
+
+## [0.4.15] - 2026-12-01
+
+### Fixed
+
+- The Memory page looked up the capability of a Go row under the deleted
+  
+ative_alloc reader, so every Go workload showed an unknown capability.
+  It now asks for go_heap.
+
 ## [0.4.14] - 2026-12-01
 
 ### Fixed

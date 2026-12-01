@@ -71,6 +71,7 @@ typedef long long __s64;
 
 #define BPF_MAP_TYPE_HASH 1
 #define BPF_MAP_TYPE_PERF_EVENT_ARRAY 4
+#define BPF_MAP_TYPE_PERCPU_ARRAY 6
 #define BPF_MAP_TYPE_LRU_HASH 9
 #define BPF_ANY 0
 #define BPF_F_CURRENT_CPU 0xffffffffULL
@@ -266,9 +267,16 @@ struct flow_stats {
  * added in Rust costs nothing here.
  *
  * `flags & L7_HAS_FLOW` says whether `key` names a connection; the TLS uprobe
- * has no socket to key on, so it sends only the cgroup. */
-#define L7_SAMPLE 256
-#define L7_MASK (L7_SAMPLE - 1)
+ * has no socket to key on, so it sends only the cgroup.
+ *
+ * The size is a real limit, not a tuning knob: a request whose header block is
+ * longer than this ships without the header that was asked for. It used to be
+ * 256, which is smaller than a browser request carrying a cookie — the `Host:`
+ * of such a request sat past the cut and the flow reached the service map with
+ * a protocol and no name. 2 KiB covers an ordinary browser header block with
+ * room to spare; a request beyond it still loses its Host, and that is why the
+ * agent reports the truncation instead of guessing. */
+#define L7_SAMPLE 2048
 #define L7_HAS_FLOW 1U
 #define L7_PER_WINDOW 12
 
@@ -289,6 +297,20 @@ struct {
     __type(key, __u32);
     __type(value, __u32);
 } l7_events SEC(".maps");
+
+/* One event buffer per CPU.
+ *
+ * `struct l7_event` no longer fits on the BPF stack (512 bytes total, and the
+ * payload alone is `L7_SAMPLE`), so the probe fills a per-CPU map value and
+ * hands that pointer to the perf output helper. Per CPU is what makes it safe
+ * without a lock: the program that owns a CPU is the only writer of its slot,
+ * and `bpf_perf_event_output` copies the bytes before it returns. */
+struct {
+    __uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
+    __uint(max_entries, 1);
+    __type(key, __u32);
+    __type(value, struct l7_event);
+} l7_scratch SEC(".maps");
 
 /* Per window counters, drained and cleared by user space once per interval. */
 struct {
@@ -607,9 +629,13 @@ static __always_inline int looks_like_request(const char *b, __u32 size) {
 /* Read the first buffer of a tcp_sendmsg. The payload belongs to user space,
  * but a few in-kernel callers pass a kvec, hence the kernel fallback.
  *
+ * `limit` bounds the copy: the sample path wants the whole header block, the
+ * classifier path wants only the bytes it inspects and cannot afford a large
+ * buffer on the BPF stack.
+ *
  * Returns 0 or a negative stage, which the caller logs: a host whose layout
  * differs should say so rather than silently produce nothing. */
-static __always_inline int read_send_payload(__u64 msg, char *dst, __u32 *size_out) {
+static __always_inline int read_send_payload(__u64 msg, char *dst, __u32 limit, __u32 *size_out) {
     __u8 kind = 0;
     if (bpf_probe_read_kernel(&kind, sizeof(kind), (void *)(msg + msg_iter_offset)) != 0) {
         return -1;
@@ -642,15 +668,30 @@ static __always_inline int read_send_payload(__u64 msg, char *dst, __u32 *size_o
         return -5;
     }
     /* The size argument must be provably in range: the length came from
-     * memory, so the verifier has no idea how large it is. Masking with the
-     * buffer's own power-of-two size both caps it and leaves a `var_off` the
-     * verifier accepts, which a comparison cannot guarantee once the value has
-     * been spilled. */
-    __u32 n = (__u32)len & L7_MASK;
-    if (n < 4 || base == 0) {
+     * memory, so the verifier has no idea how large it is. Clamp, do not mask.
+     *
+     * This used to be `(len & L7_MASK)`, which *wraps* instead of capping: a
+     * 286-byte request was copied as 30 bytes, and a `Host:` header that
+     * straddled that boundary reached the parser cut mid-value. The TLS uprobe
+     * below always clamped and says why in its own comment; this path was
+     * missed, and it is the one that samples client requests.
+     *
+     * The clamp mirrors the TLS uprobe below exactly — check the 64-bit value
+     * for a floor, clamp it, and only then narrow: `bpf_probe_read_user` rejects
+     * a length the verifier cannot prove non-negative, and clamping after
+     * narrowing loses that proof ("R2 min value is negative"). */
+    __u64 num = len;
+    if (num < 4 || base == 0) {
         return -6;
     }
-    __builtin_memset(dst, 0, L7_SAMPLE);
+    if (num > limit) {
+        num = limit;
+    }
+    __u32 n = (__u32)num;
+    /* The bytes past `n` are stale from the previous sample, and that is fine:
+     * the event carries its own length and the parser never reads past it.
+     * Clearing them would need a `memset` over a 2 KiB map value, which the
+     * BPF target does not provide. */
     if (bpf_probe_read_user(dst, n, (void *)base) != 0) {
         return -7;
     }
@@ -770,12 +811,12 @@ int lidlesseye_tcp_classify(struct pt_regs *ctx) {
     if (!stats || stats->protocols != 0) {
         return 0;
     }
-    // The reader fills up to L7_SAMPLE bytes, so the buffer has to be that
-    // wide; the classifiers are written against the first 128 and a larger
-    // bound only makes the verifier explore more states.
-    char payload[L7_SAMPLE] = {};
+    // The classifiers read the first PAYLOAD_SAMPLE bytes, so that is the only
+    // window worth copying — and on a 2048-byte sample window a stack buffer
+    // that wide would not verify at all.
+    char payload[PAYLOAD_SAMPLE] = {};
     __u32 used = 0;
-    if (read_send_payload(PARM2(ctx), payload, &used) != 0) {
+    if (read_send_payload(PARM2(ctx), payload, PAYLOAD_SAMPLE, &used) != 0) {
         return 0;
     }
     __u32 seen = used;
@@ -817,16 +858,22 @@ int lidlesseye_tcp_send(struct pt_regs *ctx) {
     if (stats->l7_samples >= budget) {
         return 0;
     }
-    struct l7_event ev = {};
-    int status = read_send_payload(PARM2(ctx), (char *)ev.payload, &ev.len);
+    __u32 zero = 0;
+    struct l7_event *ev = bpf_map_lookup_elem((void *)&l7_scratch, &zero);
+    if (!ev) {
+        return 0;
+    }
+    ev->len = 0;
+    ev->flags = 0;
+    int status = read_send_payload(PARM2(ctx), (char *)ev->payload, L7_SAMPLE, &ev->len);
     if (status != 0) {
         return 0;
     }
-    ev.key = entry->key;
-    ev.cgroup = stats->cgroup;
-    ev.flags = L7_HAS_FLOW;
+    ev->key = entry->key;
+    ev->cgroup = stats->cgroup;
+    ev->flags = L7_HAS_FLOW;
     stats->l7_samples += 1;
-    bpf_perf_event_output(ctx, (void *)&l7_events, BPF_F_CURRENT_CPU, &ev, sizeof(ev));
+    bpf_perf_event_output(ctx, (void *)&l7_events, BPF_F_CURRENT_CPU, ev, sizeof(struct l7_event));
     return 0;
 }
 
@@ -897,13 +944,23 @@ int lidlesseye_ssl_write(struct pt_regs *ctx) {
     if (buf == 0 || len < 8) {
         return 0;
     }
-    struct l7_event ev = {};
-    if (bpf_probe_read_user(ev.payload, len, buf) != 0) {
+    __u32 zero = 0;
+    struct l7_event *ev = bpf_map_lookup_elem((void *)&l7_scratch, &zero);
+    if (!ev) {
+        return 0;
+    }
+    ev->len = 0;
+    ev->flags = 0;
+    ev->cgroup = 0;
+    /* Stale bytes past `len` stay in the per-CPU value on purpose: the event
+     * carries its length, the parser stops there, and the BPF target has no
+     * `memset`. */
+    if (bpf_probe_read_user(ev->payload, len, buf) != 0) {
         return 0;
     }
     // Bulk data — a file upload, a result set — can never yield a Host or a
     // statement, and is the common case on a busy socket.
-    if (!looks_like_request((char *)ev.payload, len)) {
+    if (!looks_like_request((char *)ev->payload, len)) {
         return 0;
     }
     __u64 cgroup = bpf_get_current_cgroup_id();
@@ -914,10 +971,10 @@ int lidlesseye_ssl_write(struct pt_regs *ctx) {
     }
     bpf_map_update_elem((void *)&ssl_last, &cgroup, &now, BPF_ANY);
 
-    ev.len = len;
-    ev.flags = 0;
-    ev.cgroup = cgroup;
-    bpf_perf_event_output(ctx, (void *)&l7_events, BPF_F_CURRENT_CPU, &ev, sizeof(ev));
+    ev->len = len;
+    ev->flags = 0;
+    ev->cgroup = cgroup;
+    bpf_perf_event_output(ctx, (void *)&l7_events, BPF_F_CURRENT_CPU, ev, sizeof(struct l7_event));
     return 0;
 }
 

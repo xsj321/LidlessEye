@@ -208,7 +208,10 @@ pub struct CollectorStats {
     /// workload that is also producing data is a partial success: the switch
     /// works for the processes it can read, and calling that degraded would
     /// paint a working reader red.
-    pub heap_read: std::sync::Mutex<std::collections::BTreeSet<String>>,
+    /// `(profile service name, switch name)` for each workload that produced
+    /// heap data. Both are needed: the profiles are filed under the first and
+    /// the switch under the second, and they are not the same string.
+    pub heap_read: std::sync::Mutex<std::collections::BTreeSet<(String, String)>>,
     /// Buckets that failed validation, cumulative.
     pub heap_invalid: AtomicU64,
 }
@@ -262,11 +265,13 @@ pub struct StatsSnapshot {
     pub heap_invalid: u64,
 }
 
-/// The name a heap report is filed under, in the form the switch uses.
+/// Every name a heap report is filed under.
 ///
-/// `namespace/workload` when the pod metadata is there, the service name
-/// otherwise: a rejection has to be matchable to the switch that caused it, and
-/// the switch stores the service-map name.
+/// Two names matter and they are not the same string: the service map and the
+/// switch use `namespace/workload`, while the Memory page joins coverage rows on
+/// the service name the profiles are reported under. A capability report filed
+/// under only one of them reads as "unknown" on the page that used the other,
+/// which looks like a broken reader rather than a naming mismatch.
 fn heap_name(group: &GroupKey) -> String {
     match (
         group.labels.get("k8s_namespace"),
@@ -293,11 +298,12 @@ impl StatsWatcher {
     /// A reason of `stripped` means the image has no symbol table, so the
     /// operator's switch cannot ever deliver for it; anything else is a
     /// per-scan condition that may clear on its own.
-    /// Workloads that produced heap data on the latest scan.
+    /// Workloads that produced heap data on the latest scan, as
+    /// `(profile service name, switch name)`.
     ///
     /// A workload can be here and in [`StatsWatcher::heap_rejected`] at the
     /// same time: some of its processes are readable and some are not.
-    pub fn heap_read(&self) -> Vec<String> {
+    pub fn heap_read(&self) -> Vec<(String, String)> {
         self.stats
             .heap_read
             .lock()
@@ -861,7 +867,7 @@ where
                 read.clear();
                 for tgid in &heap_alive {
                     if let Some(group) = resolve_group(config, *tgid) {
-                        read.insert(heap_name(&group));
+                        read.insert((group.service.clone(), heap_name(&group)));
                     }
                 }
             }
@@ -880,8 +886,13 @@ where
                     let Some(group) = resolve_group(config, *tgid) else {
                         continue;
                     };
-                    let workload = heap_name(&group);
-                    *rejected.entry((workload, reason.to_string())).or_default() += 1;
+                    // Filed once, under the name the switch uses. Filing
+                    // twice would make one workload look like two to the
+                    // coverage count, which is a worse lie than a naming
+                    // mismatch; the reader page matches either form instead.
+                    *rejected
+                        .entry((heap_name(&group), reason.to_string()))
+                        .or_default() += 1;
                 }
             }
         }

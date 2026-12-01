@@ -47,14 +47,28 @@ use crate::procfs;
 const NET_BPF: &[u8] = include_bytes!("../bpf/net.bpf.o");
 
 /// Pages per CPU of the payload ring buffer. Each page is 4 KiB, and the
-/// collector drains every `flush_interval`, so this is a burst allowance: a
-/// sample is at most 312 bytes, and 64 pages hold roughly 800 of them.
-const PERF_PAGES: usize = 64;
+/// collector drains every `flush_interval`, so this is a burst allowance.
+///
+/// A sample is up to 2104 bytes once the header is accounted for, and a window
+/// allows twelve per flow. 256 pages — 1 MiB per CPU, so about 20 MiB on a
+/// twenty-CPU node — holds a few hundred samples, which covers a burst of new
+/// connections between two drains. The counter that matters is `lost`: the
+/// agent logs an overflow, so this is a measured budget rather than a guess.
+const PERF_PAGES: usize = 256;
 
 /// Ceiling on the cgroup-keyed TLS detail kept between windows. A cgroup with
 /// no traffic for this many samples has long stopped being interesting, and the
 /// kernel map this mirrors holds 4096 entries.
 const CGROUP_CACHE: usize = 4096;
+
+/// How many drains a connection detail survives without being used.
+///
+/// Two is the smallest number that covers the cases that matter. A sample that
+/// arrives just after a drain is picked up by the next one; a client that sends
+/// its request and then waits is covered by the second. Keeping it small also
+/// keeps the map proportional to a few windows of live connections rather than
+/// to everything the node has ever talked to.
+const L7_KEEP_WINDOWS: u64 = 2;
 
 const AF_INET: u16 = 2;
 const AF_INET6: u16 = 10;
@@ -229,12 +243,26 @@ unsafe impl aya::Pod for FlowStats {}
 /// arrive as ring-buffer events, and this is where they are accumulated.
 #[derive(Default)]
 struct L7Cache {
-    /// Latest detail per connection. Pruned to the flows of the window being
-    /// drained: the kernel counter that anchors a flow is itself per window.
-    by_flow: HashMap<FlowKey, l7::Detail>,
+    /// Latest detail per connection, with the window it was last useful in.
+    ///
+    /// The window is what keeps this honest. The kernel's `flows` map is
+    /// cleared at every drain, so a connection that persists but stays idle
+    /// has no key in it — and pruning by that key set dropped a `Host:` the
+    /// moment the client stopped talking, which is exactly when a reader wants
+    /// to know what it asked for. A short connection that sent right *after* a
+    /// drain lost its Host for the same reason: the sample landed in this map
+    /// but its key was already gone from the counter map.
+    ///
+    /// So an entry is dropped by age instead, and a window or two of slack
+    /// covers both the idle client and the sample that arrives just past a
+    /// drain boundary.
+    by_flow: HashMap<FlowKey, FlowStamp>,
     /// Latest detail per cgroup, with the arrival order used to bound it.
     by_cgroup: HashMap<u64, Stamped>,
     seq: u64,
+    /// How many drains have happened. Stamped onto a detail when it is used,
+    /// so the age of an unused detail is a fact rather than a guess.
+    window: u64,
     /// Samples the kernel dropped because the ring buffer was full.
     lost: u64,
     /// Records read from the ring, and how they resolved. Counters rather than
@@ -243,35 +271,147 @@ struct L7Cache {
     seen: u64,
     parsed: u64,
     unparsed: u64,
+    /// Header blocks seen so far for a request that has not finished arriving.
+    ///
+    /// `write()` is not what a socket sees: a request larger than the socket's
+    /// send buffer is handed to `tcp_sendmsg` in pieces, and the probe samples
+    /// whichever pieces the window's budget allows. The `Host:` of a request
+    /// 340 bytes in can therefore land in the second piece, in a sample that
+    /// starts mid-header and matches no request line. Reassembling by flow is
+    /// what turns those pieces back into the one request the client wrote.
+    partial: HashMap<FlowKey, PartialHead>,
 }
+
+/// A request whose header block has not been seen in full yet.
+struct PartialHead {
+    bytes: Vec<u8>,
+    window: u64,
+}
+
+/// Ceiling on a reassembled header block. The sample size bounds one piece; a
+/// request can be split into several, and this is where the sum stops. Real
+/// header blocks are well under a kilobyte; the room is for cookies.
+const PARTIAL_HEAD_MAX: usize = 8192;
 
 struct Stamped {
     detail: l7::Detail,
     seq: u64,
 }
 
+/// A detail plus the drain it was last used in.
+struct FlowStamp {
+    detail: l7::Detail,
+    window: u64,
+}
+
 impl L7Cache {
     fn apply(&mut self, key: &FlowKey, flow: &mut Flow) {
-        if let Some(detail) = self.by_flow.get(key) {
+        let window = self.window;
+        if let Some(stamped) = self.by_flow.get_mut(key) {
             // The probe only classifies a payload it recognises, so a parse on
             // this path is a second opinion that can only add a bit the port
             // guess would have missed.
-            flow.protocols |= detail.protocol;
-            copy_detail(flow, detail);
+            flow.protocols |= stamped.detail.protocol;
+            copy_detail(flow, &stamped.detail);
+            // Say "this answer is current": an entry that keeps being used must
+            // not age out while its connection is alive.
+            stamped.window = window;
         }
         if let Some(stamped) = self.by_cgroup.get(&flow.cgroup) {
             copy_detail(flow, &stamped.detail);
         }
     }
 
-    /// Keep the map proportional to the flows that still exist.
-    fn retain(&mut self, live: &[FlowKey]) {
-        let live: HashSet<&FlowKey> = live.iter().collect();
-        self.by_flow.retain(|key, _| live.contains(key));
+    /// Drop details that no flow has needed for `L7_KEEP_WINDOWS` drains.
+    ///
+    /// Age, not membership of the current window's key set: see `by_flow`.
+    fn retain(&mut self) {
+        let floor = self.window.saturating_sub(L7_KEEP_WINDOWS);
+        self.by_flow.retain(|_, entry| entry.window >= floor);
+        // A half-seen request whose connection never sends the rest would
+        // otherwise sit here for the life of the process.
+        self.partial.retain(|_, entry| entry.window >= floor);
         if self.by_cgroup.len() > CGROUP_CACHE {
             let floor = self.seq.saturating_sub(CGROUP_CACHE as u64 / 2);
             self.by_cgroup.retain(|_, entry| entry.seq > floor);
         }
+    }
+
+    /// Stitch a request's pieces back together for one connection.
+    ///
+    /// A request larger than the socket's send buffer reaches `tcp_sendmsg` in
+    /// several calls, and the probe samples the ones its budget allows. The
+    /// second piece starts mid-header, matches no request line, and used to be
+    /// dropped — which is why a `Host:` 340 bytes in appeared only when the
+    /// client happened to write the whole request in one syscall.
+    ///
+    /// A sample that starts with a request line replaces the buffer: requests
+    /// pipeline on one connection, and the newest is the one worth naming. A
+    /// sample that starts anywhere else is appended, and only a buffer that has
+    /// closed its header block is parsed — half a block cut mid-value is a
+    /// wrong answer, not a partial one.
+    fn reassemble(
+        &mut self,
+        key: FlowKey,
+        payload: &[u8],
+        parsed: Option<l7::Detail>,
+    ) -> Option<l7::Detail> {
+        // A sample starting with a request line opens a fresh pending request.
+        // Requests pipeline on one connection, so the newest replaces the old.
+        if l7::is_http_request(payload) {
+            // A request answered on its own needs no reassembly.
+            if let Some(ready) = parsed.as_ref()
+                && (ready.host.is_some() || ready.sql.is_some())
+            {
+                self.partial.remove(&key);
+                return parsed;
+            }
+            self.partial.insert(
+                key,
+                PartialHead {
+                    bytes: payload.to_vec(),
+                    window: self.window,
+                },
+            );
+            return parsed;
+        }
+
+        // A sample that already names a host or a statement answers on its own.
+        if let Some(ready) = parsed.as_ref()
+            && (ready.host.is_some() || ready.sql.is_some())
+        {
+            self.partial.remove(&key);
+            return parsed;
+        }
+
+        // Otherwise treat it as a continuation of a pending request. This is
+        // the case that used to be dropped: the second piece starts mid-header
+        // and matches no request line, so `parse` returned None for it.
+        match self.partial.get_mut(&key) {
+            Some(entry) if entry.bytes.len() < PARTIAL_HEAD_MAX => {
+                entry.bytes.extend_from_slice(payload);
+                entry.window = self.window;
+            }
+            _ => return parsed,
+        }
+
+        // Only a buffer whose header block has closed can be parsed: half a
+        // block cut mid-value is a wrong answer, not a partial one.
+        let closed = self
+            .partial
+            .get(&key)
+            .is_some_and(|entry| entry.bytes.windows(4).any(|w| w == b"\r\n\r\n"));
+        if !closed {
+            return parsed;
+        }
+        let joined = self.partial.get(&key).and_then(|entry| l7::parse(&entry.bytes));
+        if let Some(full) = joined {
+            self.partial.remove(&key);
+            if full.host.is_some() || full.sql.is_some() {
+                return Some(full);
+            }
+        }
+        parsed
     }
 
     fn absorb(&mut self, event: PerfEvent<'_>) {
@@ -311,25 +451,53 @@ impl L7Cache {
             self.unparsed += 1;
             return;
         };
-        let Some(detail) = l7::parse(sample.payload) else {
-            if self.unparsed < 5 {
-                debug!(
-                    payload = ?&sample.payload[..sample.payload.len().min(12)],
-                    "unrecognised payload sample"
-                );
-            }
-            self.unparsed += 1;
-            return;
-        };
-        self.parsed += 1;
+        let parsed = l7::parse(sample.payload);
         match sample.flow {
             Some(bytes) => {
-                self.by_flow.insert(FlowKey::from_ne_bytes(&bytes), detail);
+                let key = FlowKey::from_ne_bytes(&bytes);
+                // Reassembly runs even when `parse` returned None: the second
+                // piece of a split request starts mid-header, matches no
+                // request line, and is exactly the piece that carries a `Host:`
+                // past the first sample. Stitching by flow is the only place
+                // the request exists whole.
+                let Some(detail) = self.reassemble(key, sample.payload, parsed) else {
+                    if self.unparsed < 8 {
+                        debug!(
+                            payload = ?&sample.payload[..sample.payload.len().min(12)],
+                            "unrecognised payload sample"
+                        );
+                    }
+                    self.unparsed += 1;
+                    return;
+                };
+                self.parsed += 1;
+                if let Some(host) = &detail.host
+                    && self.by_flow.len() < 64
+                {
+                    debug!(host, "HTTP host read from a send buffer");
+                }
+                self.by_flow.insert(
+                    key,
+                    FlowStamp {
+                        detail,
+                        window: self.window,
+                    },
+                );
             }
             None => {
-                // TLS detail is keyed by cgroup, so a sample that parses to
-                // nothing useful is still worth seeing once: it means the
-                // uprobe fired on bytes the parser does not understand.
+                // TLS detail is keyed by cgroup; it is one write, so there is
+                // nothing to stitch.
+                let Some(detail) = parsed else {
+                    if self.unparsed < 5 {
+                        debug!(
+                            payload = ?&sample.payload[..sample.payload.len().min(12)],
+                            "unrecognised payload sample"
+                        );
+                    }
+                    self.unparsed += 1;
+                    return;
+                };
+                self.parsed += 1;
                 if self.by_cgroup.len() < 32 {
                     debug!(
                         cgroup = sample.cgroup,
@@ -706,7 +874,10 @@ fn drain(ebpf: &mut Ebpf, cache: &mut L7Cache) -> Result<Vec<Flow>, String> {
             out.push(flow);
         }
     }
-    cache.retain(&keys);
+    cache.retain();
+    // The window counter moves after the prune so an entry recorded during
+    // this drain is stamped with the window it was recorded in.
+    cache.window = cache.window.saturating_add(1);
     // The counters are per window: clearing them here is what makes the next
     // drain a delta again. An update that lands between the read and the
     // delete is lost, which at this scale is a handful of bytes.
@@ -919,8 +1090,7 @@ mod tests {
     }
 
     #[test]
-    fn rtt_is_the_average_of_the_sampled_connections() {
-        let flow = to_flow(
+    fn rtt_is_the_average_of_the_sampled_connections() {        let flow = to_flow(
             &key([10, 0, 0, 2], [10, 0, 0, 7], 43210, 8080),
             &FlowStats {
                 rtt_us_sum: 12_000,
@@ -937,5 +1107,95 @@ mod tests {
         )
         .unwrap();
         assert_eq!(flow.avg_rtt_us(), None);
+    }
+
+    /// The bug this fixes: pruning by the current window's key set dropped a
+    /// `Host:` as soon as the client stopped sending, and a short connection
+    /// whose request landed just after a drain lost it entirely. Ageing the
+    /// detail out instead keeps it for a couple of windows.
+    #[test]
+    fn a_host_survives_the_window_its_connection_was_not_counted_in() {
+        let mut cache = L7Cache::default();
+        let key = key([10, 0, 0, 2], [10, 0, 0, 7], 43210, 8080);
+        cache.by_flow.insert(
+            key,
+            FlowStamp {
+                detail: l7::Detail {
+                    protocol: lidlesseye_core::servicemap::protocol::HTTP,
+                    host: Some("www.example.test".to_string()),
+                    sql: None,
+                },
+                window: cache.window,
+            },
+        );
+
+        // The next drain has no counter for this socket (it went idle), yet the
+        // answer must still be there.
+        let mut flow = to_flow(
+            &key,
+            &FlowStats {
+                opens: 1,
+                role: ROLE_CLIENT,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        cache.window = cache.window.saturating_add(1);
+        cache.apply(&key, &mut flow);
+        assert_eq!(flow.host, "www.example.test");
+        assert_eq!(flow.protocols, lidlesseye_core::servicemap::protocol::HTTP);
+
+        // Used again, so the window moves with it: `L7_KEEP_WINDOWS` more drains
+        // still find it because each use refreshes the stamp.
+        cache.retain();
+        for _ in 0..L7_KEEP_WINDOWS {
+            cache.window = cache.window.saturating_add(1);
+            cache.apply(&key, &mut flow);
+            cache.retain();
+        }
+        assert!(cache.by_flow.contains_key(&key), "a used detail must not age out");
+
+        // Unused for longer than the grace period, it does go.
+        cache.window = cache.window.saturating_add(L7_KEEP_WINDOWS + 1);
+        cache.retain();
+        assert!(!cache.by_flow.contains_key(&key));
+    }
+
+    /// The bug this fixes: a request with the `Host:` past the first sampled
+    /// piece arrives as several writes. The second piece starts mid-header and
+    /// parses to nothing, so the old `record()` dropped it before it could be
+    /// stitched — the host the client actually sent never reached the map.
+    #[test]
+    fn a_host_in_a_later_write_is_stitched_back_to_its_request() {
+        let mut cache = L7Cache::default();
+        let k = key([10, 0, 0, 2], [10, 0, 0, 7], 43210, 80);
+
+        // First piece: a request line whose header block is still open.
+        let first = b"GET /deep HTTP/1.1\r\nAccept-Language: abcdefghij\r\n";
+        let detail = cache.reassemble(k, first, l7::parse(first));
+        assert!(detail.and_then(|d| d.host).is_none());
+
+        // Second piece: starts mid-header, parses to None on its own, and carries
+        // both the Host and the closing boundary.
+        let second = b"Cookie: 0123456789\r\nHost: www.sdasdsadlong.com\r\n\r\n";
+        let detail = cache
+            .reassemble(k, second, l7::parse(second))
+            .expect("the stitched block parses");
+        assert_eq!(detail.host.as_deref(), Some("www.sdasdsadlong.com"));
+        assert!(!cache.partial.contains_key(&k), "a finished block is removed");
+    }
+
+    /// A half-seen header block must not age out only because the connection
+    /// stopped sending mid-request.
+    #[test]
+    fn a_partial_request_is_dropped_after_the_grace_period() {
+        let mut cache = L7Cache::default();
+        let k = key([10, 0, 0, 2], [10, 0, 0, 7], 43211, 80);
+        let first = b"GET /deep HTTP/1.1\r\nAccept: abc\r\n";
+        cache.reassemble(k, first, l7::parse(first));
+        assert!(cache.partial.contains_key(&k));
+        cache.window = cache.window.saturating_add(L7_KEEP_WINDOWS + 1);
+        cache.retain();
+        assert!(!cache.partial.contains_key(&k));
     }
 }

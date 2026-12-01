@@ -14,7 +14,11 @@
 use lidlesseye_core::servicemap::protocol;
 
 /// Bytes of a write the probe copies. Mirrors `L7_SAMPLE` in `net.bpf.c`.
-pub const SAMPLE: usize = 256;
+///
+/// This is the reach of the reader, not a buffer size to tune: a `Host:` past
+/// this many bytes is outside the sample and cannot be reported. It was 256,
+/// which a browser request with a cookie exceeds before it names a host.
+pub const SAMPLE: usize = 2048;
 
 /// Fixed part of `struct l7_event`: `flow_key` (40) + cgroup (8) + len (4) +
 /// flags (4).
@@ -116,7 +120,7 @@ pub fn parse(payload: &[u8]) -> Option<Detail> {
 
 /// A request line is the only place the client's intent can be read; matching
 /// the method keeps a response or a chunked body from being mistaken for one.
-fn is_http_request(payload: &[u8]) -> bool {
+pub(crate) fn is_http_request(payload: &[u8]) -> bool {
     const METHODS: [&[u8]; 7] = [
         b"GET ",
         b"POST ",
@@ -131,11 +135,22 @@ fn is_http_request(payload: &[u8]) -> bool {
 
 fn http_host(payload: &[u8]) -> Option<String> {
     // Only the header block: a body may contain the word "Host:" as data.
-    let head_end = payload
+    let terminator = payload
         .windows(4)
-        .position(|window| window == b"\r\n\r\n")
-        .unwrap_or(payload.len());
-    for line in payload[..head_end].split(|&byte| byte == b'\n') {
+        .position(|window| window == b"\r\n\r\n");
+    let head_end = terminator.unwrap_or(payload.len());
+    // The sample is the first SAMPLE bytes of a write, so the header block can
+    // end in the middle of a value. A half-read value is worse than none: the
+    // probe used to fold a long write modulo the sample size, and `www.sda`
+    // is what a reader saw for a host that was really `www.sdasdsad.com`.
+    // When the block is unterminated the last line is therefore dropped — it
+    // may be cut anywhere, including after the colon.
+    let complete = terminator.is_some();
+    let mut lines: Vec<&[u8]> = payload[..head_end].split(|&byte| byte == b'\n').collect();
+    if !complete && lines.last().is_some_and(|line| !line.ends_with(b"\r")) {
+        lines.pop();
+    }
+    for line in lines {
         let line = line.strip_suffix(b"\r").unwrap_or(line);
         let Some(colon) = line.iter().position(|&byte| byte == b':') else {
             continue;
@@ -304,6 +319,26 @@ mod tests {
         assert_eq!(detail(request).host, None);
     }
 
+    /// A header block cut by the sample size must not yield the fragment it
+    /// happens to contain. The probe once folded a long write modulo
+    /// [`SAMPLE`], so a 286-byte request arrived as its first 30 bytes and the
+    /// panel showed `www.sda` for `www.sdasdsad.com`; clamping the copy fixed
+    /// the wrap, and this guard covers the case where the value still straddles
+    /// the end of what was copied.
+    #[test]
+    fn a_header_value_cut_by_the_sample_is_not_reported() {
+        let request = b"GET / HTTP/1.1\r\nHost: www.sdasdsad";
+        assert_eq!(detail(request).host, None, "a cut value is not a host");
+    }
+
+    /// The value is complete and only the blank line that ends the block is
+    /// missing: a 200-byte request fits in one sample and must still resolve.
+    #[test]
+    fn a_complete_value_in_an_unterminated_block_is_still_a_host() {
+        let request = b"GET / HTTP/1.1\r\nAccept: */*\r\nHost: www.sdasdsad.com\r\n";
+        assert_eq!(detail(request).host.as_deref(), Some("www.sdasdsad.com"));
+    }
+
     #[test]
     fn mysql_com_query_carries_the_statement() {
         let sql = "SELECT id, total FROM orders WHERE id = 42";
@@ -368,7 +403,9 @@ mod tests {
 
     #[test]
     fn a_statement_cut_by_the_sample_is_marked() {
-        let sql = "SELECT a, b, c FROM very_wide_table WHERE ".repeat(20);
+        // Longer than SAMPLE so the slice below is a real sample cut, not the
+        // whole statement; SAMPLE moved from 256 to 2048, so this must grow too.
+        let sql = "SELECT a, b, c FROM very_wide_table WHERE ".repeat(50);
         let mut packet = vec![0u8; 5];
         let length = (sql.len() + 1) as u32;
         packet[0] = (length & 0xff) as u8;
