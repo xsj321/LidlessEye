@@ -58,11 +58,18 @@ const SIZE = {
 };
 
 const ZOOM = { min: 0.22, max: 2.4, step: 1.22 };
-/** Width reserved outside a column for the arcs between two of its cards. */
-const ARC_ROOM = 72;
+/**
+ * Width reserved outside a column for the arcs between two of its cards.
+ *
+ * A cubic bow's apex sits about three quarters of its control offset away from
+ * the chord, so the lane values below have to fit inside this room *and* clear
+ * the card edge: an apex that stays within a dozen pixels of the anchor is
+ * covered by the card it is anchored to.
+ */
+const ARC_ROOM = 132;
 /** The first lane's bow, and the gap between lanes. */
-const ARC_DEPTH = 24;
-const ARC_STEP = 7;
+const ARC_DEPTH = 60;
+const ARC_STEP = 14;
 /** How many same-side pairs get an arc before the rest are only counted. */
 const MAX_ARCS = 6;
 const MAX_VIEW_HEIGHT = 440;
@@ -393,6 +400,13 @@ export function Neighborhood({
     ) => {
       const owner = cardOf(id, podUid, side);
       if (!name || !owner) return;
+      // Older agent builds could name a container that belongs to the *peer*
+      // pod (a cgroup id recycled across pod scans). Such a row sat on the
+      // wrong card, so the curve landed on a pane that was not part of the
+      // connection. The pod spec is the authority: a traffic name that its
+      // workload does not declare is dropped.
+      const declared = nodes.get(id)?.containers ?? [];
+      if (declared.length > 0 && !declared.includes(name)) return;
       const slot = traffic.get(owner) ?? new Map<string, number>();
       slot.set(name, (slot.get(name) ?? 0) + weight);
       traffic.set(owner, slot);
@@ -643,13 +657,28 @@ export function Neighborhood({
   // card. An edge with no container stays on its workload's card centre.
   const endpoint = useCallback(
     (owner: string, container: string | undefined, side: "out" | "in") => {
+      const key = (base: string) => `${base}@${side}`;
       const candidate = container ? rowId(owner, container) : "";
-      // An edge the agent could not attribute down to a container stays on the
-      // workload card instead of disappearing from the drawing.
-      const base = candidate && layout.anchors.has(`${candidate}@${side}`) ? candidate : owner;
-      return `${base}@${side}`;
+      // An edge the agent attributed to a container this pod declares lands on
+      // exactly that container's row.
+      if (candidate && layout.anchors.has(key(candidate))) return key(candidate);
+      // No attribution, or a stale one naming a container of the peer pod:
+      // fall back to the row when the card has exactly one, because then the
+      // connection cannot have come from any other container. Only cards with
+      // several rows (where the choice is genuinely unknown) keep the header
+      // port, which is the one place that means "this workload, not a pane".
+      let only: string | null = null;
+      let count = 0;
+      for (const row of layout.rowNames.keys()) {
+        if (!row.startsWith(`${owner}::`)) continue;
+        count += 1;
+        only = row;
+        if (count > 1) break;
+      }
+      if (count === 1 && only && layout.anchors.has(key(only))) return key(only);
+      return key(owner);
     },
-    [layout.anchors, rowId],
+    [layout.anchors, layout.rowNames, rowId],
   );
 
   /** Fold a group of raw edges by the pair of ports they land on. */
@@ -756,6 +785,11 @@ export function Neighborhood({
       // same way: a caller column is bracketed on its left, a callee column on
       // its right. `out` on one end and `in` on the other would draw the arc
       // straight through the cards it is supposed to connect.
+      //
+      // The ends are container rows, like every other connection in this view:
+      // the arc is still "this container talks to that container". A single
+      // container card therefore anchors on its only row (endpoint falls back
+      // to it); multi-container cards use the attributed row or the header.
       const anchorSide = entry.side === "up" ? "in" : "out";
       const folded = foldByPorts(
         entry.edges,
@@ -1020,9 +1054,13 @@ export function Neighborhood({
                 {caption.label}
               </div>
             ))}
-            {/* Peer-to-peer traffic first, so it sits behind both the cards and
-                the hops to the selected workload: it is context, not the
-                question the panel was opened to answer. */}
+            {/* Peer-to-peer traffic sits in the gutter reserved outside each
+                column (ARC_ROOM). It used to be drawn behind the cards, which
+                hid the arc exactly where it matters — the apex close to the
+                column — and left two stubs in the gaps between cards. The lane
+                geometry keeps the curve in the reserved room; `above` keeps the
+                end of each arc, which lands on a row port a few pixels inside
+                the card border, from being painted over by that card. */}
             <EdgeLayer
               edges={mesh.edges}
               boxes={layout.anchors}
@@ -1030,6 +1068,7 @@ export function Neighborhood({
               showLabels={false}
               muted
               undirected
+              above
               bow={bowSide}
               selected={null}
               width={layout.width}

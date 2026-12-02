@@ -430,6 +430,11 @@ export function EdgeLayer({
               data-protocol={edge.protocol || "tcp"}
               data-from={edge.client}
               data-to={edge.server}
+              // The untrimmed ends of the curve. The visible `d` stops at the
+              // arrow's base, so a test (or a debugger) cannot read where the
+              // line actually arrives; these two pairs are that answer.
+              data-start={path.p0 ? `${path.p0.x},${path.p0.y}` : undefined}
+              data-end={path.p3 ? `${path.p3.x},${path.p3.y}` : undefined}
               data-tone={tone}
               fill="none"
               opacity={touched ? 1 : 0.1}

@@ -6,6 +6,24 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html): the
 `0.x` series may still change the HTTP surface between minor versions, and the
 Rust API follows the same rule.
 
+## [0.4.48] - 2026-12-03
+
+### Changed
+
+- The one-hop map draws every hop from a container row to a container row. A
+  card with a single container anchors the line on that row even when the agent
+  could not name the container, and a container name the workload does not
+  declare is ignored instead of becoming a row on the wrong card.
+
+### Fixed
+
+- Same-column arcs bow far enough to leave the card column and are drawn above
+  the cards, so peer traffic no longer hides under the card it belongs to.
+- The agent no longer keeps a container name that its pod does not declare: a
+  cgroup id recycled after a `/proc` scan could attribute the peer's container
+  to the local side, which is how a `kube-apiserver` row ended up on a
+  `kube-proxy` card.
+
 ## [0.4.47] - 2026-12-02
 
 ### Fixed

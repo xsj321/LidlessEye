@@ -442,6 +442,61 @@ test.describe("service map sheet", () => {
       page.locator('[data-testid="map-neighborhood-self"][data-pod-uid]'),
     ).toHaveCount(2);
   });
+
+  test("the neighbourhood draws every hop from container to container", async ({ page }) => {
+    await mockApi(page);
+    await openMap(page, "shop/a");
+    await expect(
+      page.locator('[data-testid="map-neighborhood-edges"] path[data-from]').first(),
+    ).toBeAttached();
+
+    // `shop/c → shop/a` carries `app` on both ends and both cards draw an `app`
+    // row, so the curve has to start and end on those rows' port dots. A line
+    // ending on a card's header port means the panel lost the container — the
+    // misalignment this pins down.
+    const report = await page.evaluate(() => {
+      const ports = [...document.querySelectorAll("[data-container-port]")].map((el) => {
+        const rect = el.getBoundingClientRect();
+        return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
+      });
+      const onPort = (point: { x: number; y: number }) =>
+        ports.some((port) => Math.hypot(port.x - point.x, port.y - point.y) < 1.6);
+      const paths = [
+        ...document.querySelectorAll('[data-testid="map-neighborhood-edges"] path[data-from]'),
+      ];
+      return paths.map((el) => {
+        const path = el as SVGPathElement;
+        const matrix = path.getScreenCTM();
+        const pointOf = (attribute: string) => {
+          const [x, y] = (path.getAttribute(attribute) ?? "")
+            .split(",")
+            .map(Number);
+          if (!matrix || !Number.isFinite(x) || !Number.isFinite(y)) return { x: NaN, y: NaN };
+          return {
+            x: matrix.a * x + matrix.c * y + matrix.e,
+            y: matrix.b * x + matrix.d * y + matrix.f,
+          };
+        };
+        return {
+          from: path.getAttribute("data-from") ?? "",
+          to: path.getAttribute("data-to") ?? "",
+          startOnPort: onPort(pointOf("data-start")),
+          endOnPort: onPort(pointOf("data-end")),
+        };
+      });
+    });
+
+    expect(report.length).toBeGreaterThan(0);
+    for (const hop of report) {
+      // The external peer has no container rows, so its card header is the only
+      // possible endpoint; every in-cluster hop must land on a row.
+      if (hop.to.includes("192.0.2.10")) continue;
+      expect(hop.from, JSON.stringify(hop)).toContain("::app");
+      expect(hop.to, JSON.stringify(hop)).toContain("::app");
+      expect(hop.startOnPort, JSON.stringify(hop)).toBe(true);
+      expect(hop.endOnPort, JSON.stringify(hop)).toBe(true);
+    }
+  });
 });
 
 test.describe("memory page", () => {

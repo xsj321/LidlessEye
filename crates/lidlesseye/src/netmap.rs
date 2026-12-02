@@ -416,6 +416,27 @@ impl FlowMapper {
                     .map(|info| info.name.clone())
                     .unwrap_or_else(|| containers.container_of(flow.local))
             };
+            // The cgroup→container index is rebuilt from `/proc` every window,
+            // and a cgroup id can be recycled by a container that started after
+            // the scan. A name that this pod does not declare is therefore a
+            // stale attribution (the classic symptom is the *peer's* container
+            // appearing on this pod's edge). Drop it and prefer the socket
+            // owner, which `/proc` can still corroborate.
+            let local_container = if meta.containers.is_empty()
+                || meta
+                    .containers
+                    .iter()
+                    .any(|info| info.name == local_container)
+            {
+                local_container
+            } else {
+                let owner = containers.container_of(flow.local);
+                if meta.containers.iter().any(|info| info.name == owner) {
+                    owner
+                } else {
+                    String::new()
+                }
+            };
             let (client_container, server_container) = if swapped {
                 (String::new(), local_container)
             } else {
@@ -428,7 +449,6 @@ impl FlowMapper {
                 };
                 (local_container, peer_container)
             };
-
             let this = nodes
                 .entry(local_node.id.clone())
                 .or_insert_with(|| local_node.clone());
