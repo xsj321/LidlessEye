@@ -297,8 +297,13 @@ export function EdgeLayer({
   // it renders as a stub with a label on it, which reads as a broken edge. The
   // layout knows its own size, so drop those here instead of letting the
   // container clip them into fragments.
-  const onCanvas = (box: { x: number; y: number }) =>
-    box.x >= 0 && box.y >= 0 && box.x <= width && box.y <= height;
+  // An edge is only drawn when both ends land on screen. Testing the box
+  // origin is not enough: a card can start left of the canvas with its body
+  // running off the right edge, and its arrival point then falls outside the
+  // SVG, which reads as a curve that ends in space. Test the points the curve
+  // actually uses.
+  const onCanvas = (point: { x: number; y: number }) =>
+    point.x >= 0 && point.y >= 0 && point.x <= width && point.y <= height;
   const drawn = edges.flatMap((edge) => {
     // A conversation belongs to two containers, so it leaves and lands on the
     // rows that name them; the card anchors are the fallback for edges whose
@@ -316,8 +321,12 @@ export function EdgeLayer({
         ? boxes.get(`${edge.server}/${edge.server_container}@in`)
         : undefined) ?? boxes.get(edge.server);
     if (!from || !to) return [];
-    if (!onCanvas(from) || !onCanvas(to)) return [];
     const path = edgePath(from, to, bow?.(edge));
+    // Draw only when the curve's own ends are on screen. Checking the card boxes
+    // was not enough: a wide graph can put a card just outside the canvas, and
+    // its line then crossed the map and stopped in mid-air, which reads as a
+    // missing node. The ends are what the viewer sees, so they are what decide.
+    if (!onCanvas(path.p0) || !onCanvas(path.p3)) return [];
     const rate = edgeRate(edge, windowSec);
     const rateText = formatRate(rate);
     const protocol = edgeProtocol(edge);

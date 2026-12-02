@@ -330,6 +330,37 @@ impl PublisherHandle {
         Ok(())
     }
 
+    /// Report how many Go processes a workload has, whether or not a reader is
+    /// switched on.
+    ///
+    /// The Memory page keys its rows on coverage, so this is what makes a Go
+    /// workload visible with its switch off. `attached` is how many of those
+    /// processes actually produced heap data on the last flush, which is zero
+    /// until someone flips the switch.
+    pub async fn report_coverage(
+        &self,
+        workload: &str,
+        detected: u64,
+        attached: u64,
+    ) -> Result<(), String> {
+        let body = serde_json::json!({
+            "workload": workload,
+            "detected": detected,
+            "attached": attached,
+        });
+        let response = self
+            .client
+            .post(format!("{}/api/v1/memory/coverage", self.base))
+            .json(&body)
+            .send()
+            .await
+            .map_err(|err| err.to_string())?;
+        if !response.status().is_success() {
+            return Err(format!("coverage answered {}", response.status()));
+        }
+        Ok(())
+    }
+
     pub async fn wait_until_ready(&self, budget: Duration) -> bool {
         let health = format!(
             "{}/api/v1/health",

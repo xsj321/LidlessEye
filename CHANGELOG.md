@@ -6,6 +6,30 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html): the
 `0.x` series may still change the HTTP surface between minor versions, and the
 Rust API follows the same rule.
 
+## [0.4.41] - 2026-12-02
+
+### Added
+
+- The agent reports the Go workloads it can see on every flush, even when their
+  heap reader is switched off. Detection walks `/proc`, resolves the Go runtime
+  of each process (including stripped binaries through `.gopclntab`), attributes
+  it to a workload through the pod's container, and posts coverage with
+  `detected` and `attached`, so the Memory page can list a Go service and offer
+  its switch before any heap profile has been read.
+
+### Changed
+
+- The service map's fit floor dropped from 72 % to 32 %. Wide graphs used to run
+  past the right edge, leaving cards unrendered while their edges still drew,
+  which read as arrows ending nowhere. The zoom controls still enter at a
+  readable scale; only the initial fit now shrinks further when it has to.
+
+### Fixed
+
+- An edge is drawn only when the curve's own start and end points are on the
+  canvas, not when the cards' origins merely fall inside it. A card just outside
+  the canvas no longer leaves a line that stops in mid-air.
+
 ## [0.4.40] - 2026-12-02
 
 ### Added

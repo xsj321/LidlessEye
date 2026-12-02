@@ -53,15 +53,14 @@ const READABLE_ZOOM = 0.85;
 /**
  * The floor the automatic fit keeps.
  *
- * Fitting everything on screen only works while the graph is small. A layered
- * map of a real cluster can be forty columns wide — a chain of services, one
- * hop per column — and scaling that to the canvas leaves a ribbon of
- * unreadable slivers, which is worse than not seeing the whole thing. The
- * automatic fit therefore stops here and lets the map run off the edge; "fit"
- * on the toolbar still shows the whole drawing for an overview, and search and
- * focus are how you move around it.
+ * The automatic fit used to stop at 0.72 and let the drawing run off the edge,
+ * which assumed the canvas could be panned into the rest. On a large cluster
+ * the cards past the right edge never rendered at all, and the curves that did
+ * fit pointed at nothing — the map looked like it was missing nodes, because it
+ * was. Showing every node at a smaller scale is the lesser evil: the toolbar's
+ * zoom still starts at a readable level, and search and focus zoom in.
  */
-const AUTO_FIT_FLOOR = 0.72;
+const AUTO_FIT_FLOOR = 0.32;
 
 /**
  * Band colours. Fill stays under 6% so it never competes with a card, and the

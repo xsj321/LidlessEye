@@ -209,6 +209,12 @@ pub struct CollectorStats {
     /// heap data. Both are needed: the profiles are filed under the first and
     /// the switch under the second, and they are not the same string.
     pub heap_read: std::sync::Mutex<std::collections::BTreeSet<(String, String)>>,
+    /// Go workloads found on the last flush, keyed by `namespace/workload`:
+    /// `(detected, attached)`. `detected` counts Go processes, `attached` how
+    /// many of them produced heap data this flush. Detection does not depend on
+    /// a reader switch, which is what lets the Memory page list a Go workload
+    /// before anyone has switched its heap reader on.
+    pub go_workloads: std::sync::Mutex<std::collections::BTreeMap<String, (u64, u64)>>,
     /// Buckets that failed validation, cumulative.
     pub heap_invalid: AtomicU64,
 }
@@ -316,6 +322,23 @@ impl StatsWatcher {
                 guard
                     .iter()
                     .map(|((workload, reason), count)| (workload.clone(), reason.clone(), *count))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Go workloads found on the latest flush: `(switch name, detected pids,
+    /// pids whose heap was read)`.
+    pub fn go_workloads(&self) -> Vec<(String, u64, u64)> {
+        self.stats
+            .go_workloads
+            .lock()
+            .map(|guard| {
+                guard
+                    .iter()
+                    .map(|(workload, (detected, attached))| {
+                        (workload.clone(), *detected, *attached)
+                    })
                     .collect()
             })
             .unwrap_or_default()
@@ -984,6 +1007,32 @@ where
             report.profile_type = ProfileType::new(name);
             stats.heap_reports.fetch_add(1, Ordering::Relaxed);
             emit(on_report, report, stats, &mut emitted);
+        }
+    }
+
+    // Detection is separate from reading. A Go process is worth listing even
+    // when nobody has switched its heap reader on yet: the switch lives on a row
+    // the Memory page would otherwise never show. This stops before touching
+    // memory, so it costs a symbol lookup per binary rather than a scheduler
+    // stall inside the target.
+    if config.collect_heap {
+        let mut skip: Vec<u32> = config.exclude_pids.clone();
+        if config.exclude_self {
+            skip.push(std::process::id());
+        }
+        let detected = heap.detect(&skip);
+        if let Ok(mut guard) = stats.go_workloads.lock() {
+            guard.clear();
+            for tgid in detected {
+                let Some(group) = resolve_group(config, tgid) else {
+                    continue;
+                };
+                let entry = guard.entry(heap_name(&group)).or_default();
+                entry.0 += 1;
+                if heap_alive.contains(&tgid) {
+                    entry.1 += 1;
+                }
+            }
         }
     }
 

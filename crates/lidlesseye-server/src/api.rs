@@ -1533,8 +1533,12 @@ pub async fn memory_coverage(
             "batches": 0u64,
             "sampling_interval": Value::Null,
             "sampling_label": Value::Null,
-            "reader": Value::Null,
-            "runtime": Value::Null,
+            // Coverage is only reported for Go processes now: the jvm and
+            // native readers were removed, so a workload that turns up here was
+            // found by the Go detector. Saying `null` made the page label it
+            // "native", which is the one language it is not.
+            "reader": "go_heap",
+            "runtime": "go",
             "first_seen_ns": report.at_ns,
             "last_seen_ns": report.at_ns,
             "coverage": Value::Null,

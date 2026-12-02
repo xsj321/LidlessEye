@@ -647,6 +647,24 @@ async fn collect(args: CollectArgs) -> anyhow::Result<()> {
         tokio::spawn(async move {
             loop {
                 tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+                // Detection is independent of the switch: report every Go
+                // workload the collector found, so the Memory page can list it
+                // and offer the switch. Without this the page would only ever
+                // show workloads whose reader is already on, and a Go service
+                // nobody switched on would stay invisible.
+                for (workload, detected, attached) in watcher.go_workloads() {
+                    if !workload.contains('/') {
+                        // Coverage is keyed by `namespace/workload`; a group
+                        // without both labels cannot be named by a switch.
+                        continue;
+                    }
+                    if let Err(err) = publisher
+                        .report_coverage(&workload, detected, attached)
+                        .await
+                    {
+                        tracing::debug!(%workload, "could not report Go detection: {err}");
+                    }
+                }
                 let requested: Vec<String> = switched.read().keys().cloned().collect();
                 if requested.is_empty() {
                     continue;
@@ -682,7 +700,8 @@ async fn collect(args: CollectArgs) -> anyhow::Result<()> {
                         continue;
                     }
                     let stripped = rejected.iter().any(|(entry, reason, _)| {
-                        reason == "stripped" && (entry == workload || last(entry) == last(workload))
+                        (reason == "stripped" || reason == "stripped go")
+                            && (entry == workload || last(entry) == last(workload))
                     });
                     // A workload that is switched on, has nothing to read yet
                     // and no rejection is simply new: saying `no_samples` would
@@ -710,7 +729,7 @@ async fn collect(args: CollectArgs) -> anyhow::Result<()> {
                             let processes = rejected
                                 .iter()
                                 .filter(|(entry, reason, _)| {
-                                    reason == "stripped"
+                                    (reason == "stripped" || reason == "stripped go")
                                         && (entry == &workload || last(entry) == last(&workload))
                                 })
                                 .map(|(_, _, count)| *count)

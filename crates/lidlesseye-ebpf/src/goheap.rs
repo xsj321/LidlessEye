@@ -538,6 +538,30 @@ impl GoHeap {
         self.targets.keys().copied().collect()
     }
 
+    /// Pids whose executable looks like a Go program, whether or not its heap
+    /// is readable right now.
+    ///
+    /// This is the cheap half of [`GoHeap::scan`]: it resolves symbols and the
+    /// ELF once per process and stops before touching memory. The Memory page
+    /// needs it because the reader is opt-in per workload and the switch only
+    /// exists on a row the page already shows — without detection, a fresh
+    /// cluster can never list a Go workload to switch on in the first place.
+    pub fn detect(&mut self, exclude: &[u32]) -> Vec<u32> {
+        let mut found = Vec::new();
+        for tgid in pids() {
+            if exclude.contains(&tgid) {
+                continue;
+            }
+            // A stripped Go binary still has `.gopclntab`, which `parse` reports
+            // as `stripped go`: it cannot be read, but it is Go and belongs on
+            // the page so its switch can explain why it cannot deliver.
+            if matches!(self.target(tgid), Ok(Some(_)) | Err("stripped go")) {
+                found.push(tgid);
+            }
+        }
+        found
+    }
+
     /// `Ok(None)` means the process is not a Go program (or has no executable
     /// to read); `Err` says why a Go program could not be read.
     fn target(&mut self, tgid: u32) -> Result<Option<Target>, &'static str> {
@@ -697,9 +721,12 @@ fn parse(data: &[u8]) -> Result<Symbols, &'static str> {
     if symbols_seen == 0 {
         // No `.symtab` and no `.dynsym`: the linker was run with `-s`, or the
         // image was stripped afterwards. `.gopclntab` survives such a strip but
-        // only names functions, so it cannot give us a variable's address.
-        debug!("Go binary has no symbol table at all (stripped)");
-        return Err("stripped");
+        // only names functions, so it cannot give us a variable's address. It is
+        // still proof of a Go program, and the detector needs that proof to list
+        // the workload even though its reader can never deliver.
+        let go_table = file.section_by_name(".gopclntab").is_some();
+        debug!(go_table, "binary has no symbol table at all (stripped)");
+        return Err(if go_table { "stripped go" } else { "stripped" });
     }
     // `runtime.mbuckets` is the one symbol that cannot be missing: without it
     // there is no bucket array, so there is no heap profile to read.
