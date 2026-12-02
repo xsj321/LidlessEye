@@ -6,6 +6,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html): the
 `0.x` series may still change the HTTP surface between minor versions, and the
 Rust API follows the same rule.
 
+## [0.4.46] - 2026-12-02
+
+### Fixed
+
+- The streamed flamegraph no longer ends in a panic. `unfold` panics when a
+  body driver polls it once more after `Ready(None)`, which hyper does while
+  closing a chunked response; the browser reported
+  `ERR_INCOMPLETE_CHUNKED_ENCODING` and drew an error banner over a graph it
+  had otherwise received. The body stream is fused.
+
 ## [0.4.45] - 2026-12-02
 
 ### Added

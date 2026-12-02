@@ -11,6 +11,7 @@ use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use bytes::Bytes;
+use futures::StreamExt;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::convert::Infallible;
@@ -479,6 +480,9 @@ pub async fn flamegraph_stream(
             }
         })
     );
+    // `fuse` is deliberate: `unfold` panics when a body driver polls it once
+    // more after `Ready(None)`, which hyper does while closing the chunked
+    // response.
     let body = futures::stream::unfold(
         (tree, 0usize, Some(Bytes::from(meta))),
         |(tree, pos, pending)| async move {
@@ -502,7 +506,8 @@ pub async fn flamegraph_stream(
             );
             Some((Ok::<_, Infallible>(Bytes::from(line)), (tree, end, None)))
         },
-    );
+    )
+    .fuse();
     Response::builder()
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, "application/x-ndjson")
