@@ -496,6 +496,11 @@ export class DashboardStore {
     this.autoTimer = null;
     if (!auto) return;
     this.autoTimer = setInterval(() => {
+      // The flamegraph is a still picture: the reader pans and zooms it while
+      // deciding where a hot frame comes from. Sliding the window under them
+      // re-fetches and re-lays out the same tree, so the view opt out of the
+      // tick and resumes when the user leaves it.
+      if (this.state.view === "flamegraph") return;
       // A relative domain follows the clock; the bracket moves with it so the
       // same sub-interval stays selected. An absolute domain is pinned.
       if (this.state.mode === "relative") {

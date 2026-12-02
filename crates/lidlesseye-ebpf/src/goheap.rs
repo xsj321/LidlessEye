@@ -381,12 +381,27 @@ impl GoHeap {
     ///
     /// `alive` is filled with the pids that produced data, so that cached state
     /// for exited processes can be dropped by the caller.
-    pub fn scan(&mut self, exclude: &[u32], alive: &mut Vec<u32>) -> Vec<HeapSample> {
+    ///
+    /// `keep` gates the actual read: pausing a process to walk its heap is the
+    /// expensive half of this pass (tens of seconds when several large Go
+    /// services are present), and the collector only ever files samples for
+    /// workloads the operator switched on. Filtering here rather than after the
+    /// read keeps that cost proportional to the number of enabled readers, and
+    /// keeps the flush period at `flush_interval` instead of scan duration.
+    pub fn scan(
+        &mut self,
+        exclude: &[u32],
+        alive: &mut Vec<u32>,
+        keep: &dyn Fn(u32) -> bool,
+    ) -> Vec<HeapSample> {
         alive.clear();
         self.rejected.clear();
         let mut samples = Vec::new();
         for tgid in pids() {
             if exclude.contains(&tgid) {
+                continue;
+            }
+            if !keep(tgid) {
                 continue;
             }
             let target = match self.target(tgid) {

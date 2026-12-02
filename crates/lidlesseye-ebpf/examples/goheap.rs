@@ -31,7 +31,7 @@ fn main() {
 
     let mut heap = GoHeap::new();
     let mut alive = Vec::new();
-    let samples = heap.scan(&exclude, &mut alive);
+    let samples = heap.scan(&exclude, &mut alive, &|_| true);
 
     let mut inuse: HashMap<Vec<u64>, u64> = HashMap::new();
     let mut alloc: HashMap<Vec<u64>, u64> = HashMap::new();

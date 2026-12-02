@@ -6,6 +6,22 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html): the
 `0.x` series may still change the HTTP surface between minor versions, and the
 Rust API follows the same rule.
 
+## [0.4.47] - 2026-12-02
+
+### Fixed
+
+- Go heap samples return to the flush interval. The heap pass walked and read
+  every live Go process before filtering against the enabled switches, so one
+  enabled workload paid for grafana, prometheus, node-exporter and every other
+  heap in the cluster; a flush then took 20–30 s and the loop, which resets its
+  ticker before flushing, started the next one immediately. The scan now gates
+  each process before touching it, and only switched-on workloads are paused
+  and read.
+- Auto-refresh no longer re-renders the flamegraph. The dashboard timer skips
+  the flamegraph view, whose window would otherwise slide and re-lay out the
+  same tree while the reader is panning and zooming it; the tick resumes on
+  leaving the view.
+
 ## [0.4.46] - 2026-12-02
 
 ### Fixed

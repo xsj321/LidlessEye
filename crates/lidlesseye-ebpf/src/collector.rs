@@ -285,6 +285,75 @@ fn heap_name(group: &GroupKey) -> String {
     }
 }
 
+/// Whether one switch entry names this heap group.
+///
+/// The allow list carries `namespace/workload` as the service map names the
+/// node, which is not always the service name a profile is reported under (a
+/// DaemonSet such as node-exporter appears on the map as
+/// `kube-prometheus-stack-prometheus-node-exporter` while its profiles are
+/// grouped under `node-profiles`). Comparing the last path segment plus both
+/// label spellings accepts either form.
+fn switch_matches(entry: &str, group: &GroupKey) -> bool {
+    let name = entry.rsplit('/').next().unwrap_or(entry);
+    let namespace = entry.rsplit_once('/').map(|(ns, _)| ns);
+    name == group.service
+        || group
+            .labels
+            .get("k8s_workload")
+            .is_some_and(|workload| workload == name)
+        || (namespace.is_some_and(|ns| group.labels.get("k8s_namespace").is_some_and(|v| v == ns))
+            && group
+                .labels
+                .get("k8s_workload")
+                .is_some_and(|workload| workload == name))
+}
+
+fn switch_wanted(entries: &[String], group: &GroupKey) -> bool {
+    entries.iter().any(|entry| switch_matches(entry, group))
+}
+
+#[cfg(test)]
+mod switch_tests {
+    use super::*;
+
+    fn group(service: &str, namespace: Option<&str>, workload: Option<&str>) -> GroupKey {
+        let mut labels = BTreeMap::new();
+        if let Some(namespace) = namespace {
+            labels.insert("k8s_namespace".to_string(), namespace.to_string());
+        }
+        if let Some(workload) = workload {
+            labels.insert("k8s_workload".to_string(), workload.to_string());
+        }
+        GroupKey {
+            service: service.to_string(),
+            labels,
+        }
+    }
+
+    #[test]
+    fn a_switch_entry_names_the_map_node_or_the_service() {
+        // The service map says `kube-system/prometheus-node-exporter`, while
+        // the DaemonSet's profiles are filed under `node-profiles`.
+        let daemonset = group(
+            "node-profiles",
+            Some("kube-system"),
+            Some("prometheus-node-exporter"),
+        );
+        assert!(switch_wanted(
+            &["kube-system/prometheus-node-exporter".to_string()],
+            &daemonset
+        ));
+        assert!(switch_wanted(&["node-profiles".to_string()], &daemonset));
+    }
+
+    #[test]
+    fn a_switch_entry_for_another_workload_does_not_match() {
+        let checkout = group("checkout", Some("shop"), Some("checkout"));
+        assert!(!switch_wanted(&["shop/cart".to_string()], &checkout));
+        assert!(!switch_wanted(&["other".to_string()], &checkout));
+    }
+}
+
 /// A cheap, owned view of the live counters.
 ///
 /// [`CollectorHandle::stats`] needs the handle, which owns the collector
@@ -855,7 +924,12 @@ where
         if config.exclude_self {
             skip.push(std::process::id());
         }
-        let records = heap.scan(&skip, &mut heap_alive);
+        // Only workloads with the switch on are worth a scheduler pause; the
+        // rest of the pass would read and discard them.
+        let keep = |tgid: u32| {
+            resolve_group(config, tgid).is_some_and(|group| switch_wanted(&heap_requested, &group))
+        };
+        let records = heap.scan(&skip, &mut heap_alive, &keep);
         stats
             .heap_samples
             .fetch_add(records.len() as u64, Ordering::Relaxed);
@@ -917,31 +991,10 @@ where
                 debug!(tgid = record.tgid, "Go heap sample has no group");
                 continue;
             };
-            // The allow list carries `namespace/workload` as the *service map*
-            // names the node, which is not always the service name a profile
-            // is reported under: a DaemonSet such as node-exporter appears on
-            // the map as `kube-prometheus-stack-prometheus-node-exporter` while
-            // its profiles are grouped under `node-profiles`. Matching only the
-            // group's service therefore switched the reader on and then threw
-            // every sample away. Accept the group's service, its pod workload
-            // label, and `namespace/workload`, comparing the last path segment
-            // so either form of the entry works.
-            let wanted = |entry: &str| {
-                let name = entry.rsplit('/').next().unwrap_or(entry);
-                let namespace = entry.rsplit_once('/').map(|(ns, _)| ns);
-                name == group.service
-                    || group
-                        .labels
-                        .get("k8s_workload")
-                        .is_some_and(|workload| workload == name)
-                    || (namespace.is_some_and(|ns| {
-                        group.labels.get("k8s_namespace").is_some_and(|v| v == ns)
-                    }) && group
-                        .labels
-                        .get("k8s_workload")
-                        .is_some_and(|workload| workload == name))
-            };
-            if !heap_requested.iter().any(|w| wanted(w)) {
+            // Kept as a defensive check: the scan filter above already applies
+            // the same rule, but a sample can still be attributed to a group
+            // that the switch names differently.
+            if !switch_wanted(&heap_requested, &group) {
                 debug!(
                     tgid = record.tgid,
                     service = %group.service,
