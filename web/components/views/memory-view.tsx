@@ -4,6 +4,7 @@ import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
 import { Coffee, Cpu, Boxes, RefreshCw } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
+import { Switch } from "@/components/ui/switch";
 import {
   Table,
   TableBody,
@@ -17,10 +18,12 @@ import { formatBytes, formatRelative } from "@/lib/format";
 import { iso } from "@/lib/time";
 import type {
   CapabilityPayload,
+  DirectivesPayload,
   MemoryCoveragePayload,
   MemoryCoverageRow,
   MemoryPoint,
   MemoryProcessRow,
+  ServiceMapNode,
 } from "@/lib/types";
 import { useDashboard } from "@/lib/use-dashboard";
 import { dashboardStore } from "@/lib/store";
@@ -50,6 +53,15 @@ export function MemoryView() {
   // can be switched on and still have no reader attached, and the page has to
   // say which of those it is looking at.
   const [capabilities, setCapabilities] = useState<CapabilityPayload | null>(null);
+  // The Go heap switch is the same directive the service map edits: agents poll
+  // one list, so flipping it here is what makes the Go runtime start reporting.
+  const [directives, setDirectives] = useState<string[]>([]);
+  // The map knows which workloads the profiler has already reached, so a Go
+  // service that has not produced a heap yet can still be listed — otherwise
+  // the only way to find it was to remember its name and open it from the map.
+  const [mapNodes, setMapNodes] = useState<ServiceMapNode[]>([]);
+  const [toggling, setToggling] = useState<string | null>(null);
+  const [toggleError, setToggleError] = useState<string | null>(null);
   // The trend is behind a click: most of the time the latest numbers are all
   // that is needed, and a chart per row would turn a scan into a read.
   const [open, setOpen] = useState<string | null>(null);
@@ -102,6 +114,18 @@ export function MemoryView() {
       })
       .catch(() => undefined);
     api
+      .profilingDirectives(controller.signal)
+      .then((payload) => {
+        if (!controller.signal.aborted) setDirectives(payload.workloads ?? payload.directives?.map((entry) => entry.workload) ?? []);
+      })
+      .catch(() => undefined);
+    api
+      .serviceMap(params, controller.signal)
+      .then((payload) => {
+        if (!controller.signal.aborted) setMapNodes(payload.nodes ?? []);
+      })
+      .catch(() => undefined);
+    api
       .memoryCoverage(params, controller.signal)
       .then((payload) => {
         if (controller.signal.aborted) return;
@@ -119,18 +143,108 @@ export function MemoryView() {
   }, [from, until, nonce]);
 
   const refresh = useCallback(() => setNonce((value) => value + 1), []);
-  const rows = data?.workloads ?? [];
+  const sameWorkload = (a: string, b: string) =>
+    a === b || a.split("/").pop() === b.split("/").pop();
+  const goHeapOn = (workload: string) =>
+    directives.some((name) => sameWorkload(name, workload));
+  // A switched-on workload that has not reported yet still deserves a row: the
+  // switch is exactly what the user opened this page to find, and hiding it
+  // until the first profile lands makes an unread heap look like an empty one.
+  const rows = useMemo(() => {
+    const base = data?.workloads ?? [];
+    const known = (name: string) => base.some((row) => sameWorkload(row.workload, name));
+    const missing = directives
+      .filter((name) => !known(name))
+      .map<MemoryCoverageRow>((name) => ({
+        workload: name,
+        enabled: true,
+        requested_alloc_bytes: 0,
+        inuse_bytes: 0,
+        runtime: null,
+        batches: 0,
+        sampling_interval: null,
+        sampling_label: null,
+        reader: "go_heap",
+        first_seen_ns: 0,
+        last_seen_ns: 0,
+        coverage: null,
+      }));
+    // Go services the profiler has already reached but that have not sent a
+    // heap yet: the runtime is on the map node, so the page can offer the
+    // switch instead of making the operator go find the workload elsewhere.
+    const goMissing = mapNodes
+      .filter((node) => node.runtime === "go" && node.kind === "workload")
+      .filter(
+        (node) =>
+          !known(node.id) && !directives.some((name) => sameWorkload(name, node.id)),
+      )
+      .map<MemoryCoverageRow>((node) => ({
+        workload: node.id,
+        enabled: false,
+        requested_alloc_bytes: 0,
+        inuse_bytes: 0,
+        runtime: "go",
+        batches: 0,
+        sampling_interval: null,
+        sampling_label: null,
+        reader: "go_heap",
+        first_seen_ns: 0,
+        last_seen_ns: 0,
+        coverage: null,
+      }));
+    return [...base, ...missing, ...goMissing];
+  }, [data, directives, mapNodes]);
+
+  const toggleGoHeap = useCallback(
+    async (row: MemoryCoverageRow, enabled: boolean) => {
+      setToggling(row.workload);
+      setToggleError(null);
+      // Flip locally first: the agent polls the same list, and waiting for the
+      // round trip would make the switch feel broken for a second.
+      setDirectives((current) =>
+        enabled
+          ? [...current.filter((name) => !sameWorkload(name, row.workload)), row.workload]
+          : current.filter((name) => !sameWorkload(name, row.workload)),
+      );
+      try {
+        const payload: DirectivesPayload = await api.setProfilingDirective(
+          row.workload,
+          enabled,
+          "go_heap",
+        );
+        setDirectives(
+          payload.workloads ??
+            payload.directives?.map((entry) => entry.workload) ??
+            (enabled ? [row.workload] : []),
+        );
+        refresh();
+      } catch (cause: unknown) {
+        setDirectives((current) =>
+          enabled
+            ? current.filter((name) => !sameWorkload(name, row.workload))
+            : [...current, row.workload],
+        );
+        setToggleError(
+          `${row.workload}: ${cause instanceof Error ? cause.message : String(cause)}`,
+        );
+      } finally {
+        setToggling(null);
+      }
+    },
+    [refresh],
+  );
 
   return (
     <div className="flex min-h-0 flex-col gap-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-col gap-0.5">
-          <h2 className="text-sm font-medium">Native memory</h2>
+          <h2 className="text-sm font-medium">Heap profiles</h2>
           <p className="text-[11px] text-muted-foreground">
-            Bytes, batches and sampling interval for every workload that reported
-            an allocation profile. Bytes are an estimate from the reader's sampling
-            interval, so compare workloads and stacks rather than treating them as
-            exact counters.
+            Bytes, batches and sampling interval for every workload a heap reader
+            reports on. Go heaps come from the runtime, userspace native allocations
+            from the allocator reader. Bytes are an estimate from the reader's
+            sampling interval, so compare workloads and stacks rather than treating
+            them as exact counters.
           </p>
         </div>
         <Button variant="outline" size="sm" onClick={refresh} disabled={loading}>
@@ -139,17 +253,17 @@ export function MemoryView() {
         </Button>
       </div>
 
-      {error ? (
+      {error || toggleError ? (
         <p className="text-xs text-destructive" data-testid="memory-error">
-          {error}
+          {error ?? toggleError}
         </p>
       ) : null}
 
       {/*
         Three layers, one page: L1 (what the reader says was allocated) is the
-        table; L0 (what the processes actually hold) is behind a click; L2
-        (allocator-native profiling) is not implemented and says so rather than
-        pretending an empty table means zero.
+        table; L0 (what the processes actually hold) is behind a click. The
+        allocator-native L2 layer was removed with the userspace reader, so the
+        page no longer advertises a layer that cannot fill.
       */}
       <p className="text-[11px] text-muted-foreground" data-testid="memory-summary">
         {rows.length} workload{rows.length === 1 ? "" : "s"} ·{" "}
@@ -164,12 +278,13 @@ export function MemoryView() {
           : ""}
       </p>
 
-      <h3 className="text-xs font-medium text-muted-foreground">Native allocation (L1)</h3>
+      <h3 className="text-xs font-medium text-muted-foreground">Profiles (L1)</h3>
       <Table>
         <TableHeader>
           <TableRow>
             <TableHead>Workload</TableHead>
             <TableHead>Language</TableHead>
+            <TableHead>Go heap</TableHead>
             <TableHead className="text-right">Requested</TableHead>
             <TableHead className="text-right">In use</TableHead>
             <TableHead className="text-right">Batches</TableHead>
@@ -198,6 +313,31 @@ export function MemoryView() {
                 <TableCell className="font-mono text-xs">{row.workload}</TableCell>
               <TableCell>
                 <RuntimeBadge runtime={row.runtime} />
+              </TableCell>
+              <TableCell onClick={(event) => event.stopPropagation()}>
+                {/* The switch flips the Go heap reader for this workload. The
+                    JVM dump and the userspace allocator were removed, so a JVM
+                    row has no reader left to turn on; the tooltip says why
+                    instead of drawing a switch that cannot deliver. */}
+                <span
+                  className="inline-flex items-center gap-2"
+                  title={
+                    row.runtime === "jvm"
+                      ? "The JVM heap dump was removed; only Go heaps are read."
+                      : "Read this workload's Go heap from the runtime. Go workloads only."
+                  }
+                >
+                  <Switch
+                    checked={goHeapOn(row.workload)}
+                    disabled={row.runtime === "jvm" || toggling === row.workload}
+                    onCheckedChange={(checked) => toggleGoHeap(row, checked)}
+                    aria-label={`Go heap for ${row.workload}`}
+                    data-testid="memory-goheap-toggle"
+                  />
+                  {toggling === row.workload ? (
+                    <span className="text-[10px] text-muted-foreground">saving</span>
+                  ) : null}
+                </span>
               </TableCell>
               <TableCell className="text-right tabular-nums">
                 {formatBytes(row.requested_alloc_bytes)}
@@ -253,7 +393,7 @@ export function MemoryView() {
               </TableRow>
               {open === row.workload ? (
                 <TableRow data-testid="memory-detail">
-                  <TableCell colSpan={13} className="bg-muted/30">
+                  <TableCell colSpan={14} className="bg-muted/30">
                     <h4 className="mb-1 text-[11px] font-medium text-muted-foreground">
                       Process memory (L0)
                     </h4>
@@ -266,9 +406,10 @@ export function MemoryView() {
           ))}
           {!rows.length && !loading ? (
             <TableRow>
-              <TableCell colSpan={13} className="text-xs text-muted-foreground">
-                No allocation profile in this window. Switch a workload's native
-                reader on from the service map, or widen the range.
+              <TableCell colSpan={14} className="text-xs text-muted-foreground">
+                No workload reports memory in this window. Switch the Go heap on
+                for a Go workload with the switch above, or from the service map,
+                and its heap will show up here.
               </TableCell>
             </TableRow>
           ) : null}
@@ -283,14 +424,6 @@ export function MemoryView() {
           shows up here instead of hiding behind a plausible number.
         </p>
       ) : null}
-      <div className="rounded-md border border-dashed p-3" data-testid="memory-l2">
-        <h3 className="text-xs font-medium">Allocator native profiling (L2)</h3>
-        <p className="mt-1 text-[11px] text-muted-foreground">
-          jemalloc and tcmalloc keep their own profiles behind their own stats
-          endpoints. This build does not read them yet, so the layer is empty on
-          purpose — an empty table here would otherwise look like zero allocations.
-        </p>
-      </div>
     </div>
   );
 }

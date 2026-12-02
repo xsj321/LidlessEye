@@ -98,11 +98,11 @@ export interface ServiceGraphProps {
   /** Cards to outline as search hits while the result list is open. */
   highlight?: Set<string>;
   /**
-   * Pixels at the right edge covered by the node drawer. The canvas still
-   * spans the full width — the drawer floats over it — but fitting and
+   * Pixels at the bottom edge covered by the node sheet. The canvas still
+   * spans the full height — the sheet floats over it — but fitting and
    * centring have to aim at the part that can be seen.
    */
-  insetRight?: number;
+  insetBottom?: number;
   testId?: string;
 }
 
@@ -126,7 +126,7 @@ export function ServiceGraph({
   onFocusChange,
   center,
   highlight,
-  insetRight = 0,
+  insetBottom = 0,
   testId,
 }: ServiceGraphProps) {
   const { edgeLabels, labelZoom } = useSettings();
@@ -152,16 +152,25 @@ export function ServiceGraph({
     // the same pixels.
     const merged = mergeParallelEdges(edges);
     if (!focusing || !selected) return { nodes, edges: merged };
+    // Peer-to-peer edges are deliberately *not* kept. They cross the middle of
+    // the lens and run under the cards on the far side, which reads as a line
+    // that ends nowhere. The lens answers "what does this node talk to", so
+    // only the edges that touch it are drawn.
+    const present = new Set(nodes.map((node) => node.id));
+    const incident = merged.filter(
+      (edge) =>
+        (edge.client === selected || edge.server === selected) &&
+        present.has(edge.client) &&
+        present.has(edge.server),
+    );
     const keep = new Set<string>([selected]);
-    for (const edge of merged) {
-      if (edge.client === selected) keep.add(edge.server);
-      if (edge.server === selected) keep.add(edge.client);
+    for (const edge of incident) {
+      keep.add(edge.client);
+      keep.add(edge.server);
     }
-    // Edges *between* the neighbours are kept too: "what does this node talk
-    // to" is only half the picture if the peers' own relationships vanish.
     return {
       nodes: nodes.filter((node) => keep.has(node.id)),
-      edges: merged.filter((edge) => keep.has(edge.client) && keep.has(edge.server)),
+      edges: incident,
     };
   }, [nodes, edges, focusing, selected]);
 
@@ -207,16 +216,17 @@ export function ServiceGraph({
   // ---- viewport ----------------------------------------------------------
 
   // The part of the canvas a reader can actually see. Everything that places
-  // the drawing — fit, centring, zoom buttons — works in this width, so a
-  // search hit does not land underneath the open drawer.
-  const usableWidth = Math.max(240, size.width - insetRight);
+  // the drawing — fit, centring, zoom buttons — works in this box, so a search
+  // hit does not land underneath the open sheet.
+  const usableWidth = size.width;
+  const usableHeight = Math.max(200, size.height - insetBottom);
 
   const fit = useCallback(
     (whole = false) => {
       if (!size.width || !size.height) return;
       const preferred = Math.min(
         (usableWidth - 32) / world.width,
-        (size.height - 32) / world.height,
+        (usableHeight - 32) / world.height,
       );
       const k = whole
         ? clamp(preferred, ZOOM.min, 1)
@@ -226,10 +236,10 @@ export function ServiceGraph({
       // reads from, and a centred crop hides them.
       const x = world.width * k <= usableWidth ? (usableWidth - world.width * k) / 2 : 24 - 32 * k;
       const y =
-        world.height * k <= size.height ? (size.height - world.height * k) / 2 : 24 - 24 * k;
+        world.height * k <= usableHeight ? (usableHeight - world.height * k) / 2 : 24 - 24 * k;
       setView({ k, x, y });
     },
-    [size.width, size.height, usableWidth, world.width, world.height],
+    [size.width, size.height, usableWidth, usableHeight, world.width, world.height],
   );
 
   // A zoom the reader asked for survives an auto-refresh; an explicit "fit the
@@ -238,33 +248,33 @@ export function ServiceGraph({
   const fitMode = useRef<"auto" | "whole">("auto");
 
   // Refit only when the canvas is resized or the graph changes size. A plain
-  // effect on `fit` would also undo a zoom on every auto-refresh. The drawer's
-  // width is part of the signature only while focused: focus is a request to
+  // effect on `fit` would also undo a zoom on every auto-refresh. The sheet's
+  // height is part of the signature only while focused: focus is a request to
   // look at the map, so the smaller drawing should be refitted into the room
-  // the drawer gives back. Opening the drawer while browsing the whole map
-  // must not yank the view instead.
+  // the sheet gives back. Opening the sheet while browsing the whole map must
+  // not yank the view instead.
   useEffect(() => {
     const signature = `${size.width}x${size.height}:${Math.round(world.width)}x${Math.round(world.height)}:${
-      focusing ? Math.round(insetRight) : 0
+      focusing ? Math.round(insetBottom) : 0
     }`;
     if (signature === lastFit.current) return;
     lastFit.current = signature;
     fit(fitMode.current === "whole");
-  }, [fit, size.width, size.height, world.width, world.height, focusing, insetRight]);
+  }, [fit, size.width, size.height, world.width, world.height, focusing, insetBottom]);
 
   const centerOnBox = useCallback(
-    (box: Box, usable = usableWidth) => {
+    (box: Box, usable = usableHeight) => {
       if (!size.width || !size.height) return;
       setView((previous) => {
         const k = clamp(Math.max(previous.k, READABLE_ZOOM), ZOOM.min, ZOOM.max);
         return {
           k,
-          x: usable / 2 - (box.x + box.w / 2) * k,
-          y: size.height / 2 - (box.y + box.h / 2) * k,
+          x: usableWidth / 2 - (box.x + box.w / 2) * k,
+          y: usable / 2 - (box.y + box.h / 2) * k,
         };
       });
     },
-    [size.width, size.height, usableWidth],
+    [size.width, size.height, usableWidth, usableHeight],
   );
 
   // A search hit arrives as a request, not as a state change: the canvas owns
@@ -291,16 +301,16 @@ export function ServiceGraph({
     // for the target.
     const box = boxes.get(id);
     if (!box) return;
-    // Read the drawer's width from its committed attributes rather than from a
-    // state prop: selecting a hit is what opens the drawer, so the prop is
-    // still one render behind at exactly the moment this runs.
+    // Read the sheet's height from its committed attributes rather than from a
+    // state prop: selecting a hit is what opens the sheet, so the prop is still
+    // one render behind at exactly the moment this runs.
     const panel = document.getElementById("map-panel");
-    const drawer =
+    const sheet =
       panel?.dataset.state === "open"
-        ? Math.min(Number(panel.dataset.width) || 0, Math.max(0, size.width - 240))
+        ? Math.min(Number(panel.dataset.height) || 0, Math.max(0, size.height - 160))
         : 0;
-    centerOnBox(box, size.width - drawer);
-  }, [center?.nonce, boxes, centerOnBox, size.width, size.height, insetRight, selected]);
+    centerOnBox(box, Math.max(200, size.height - sheet));
+  }, [center?.nonce, boxes, centerOnBox, size.width, size.height, insetBottom, selected]);
 
   // Wheel is attached by hand: React's synthetic handler is passive, and a
   // passive listener cannot prevent the page from scrolling under the map.
@@ -329,7 +339,7 @@ export function ServiceGraph({
       const k = clamp(previous.k * factor, ZOOM.min, ZOOM.max);
       const ratio = k / previous.k;
       const px = usableWidth / 2;
-      const py = size.height / 2;
+      const py = usableHeight / 2;
       return { k, x: px - (px - previous.x) * ratio, y: py - (py - previous.y) * ratio };
     });
   };
@@ -355,12 +365,12 @@ export function ServiceGraph({
       const left = -view.x / view.k;
       const top = -view.y / view.k;
       const right = left + usableWidth / view.k;
-      const bottom = top + size.height / view.k;
+      const bottom = top + usableHeight / view.k;
       const cx = box.x + box.w / 2;
       const cy = box.y + box.h / 2;
       if (cx < left || cx > right || cy < top || cy > bottom) centerOnBox(box);
     },
-    [boxes, view.x, view.y, view.k, size.width, size.height, usableWidth, centerOnBox],
+    [boxes, view.x, view.y, view.k, size.width, size.height, usableWidth, usableHeight, centerOnBox],
   );
 
   const cpuMax = useMemo(
@@ -491,6 +501,7 @@ export function ServiceGraph({
           hoveredNode={hoverNode}
           onHoverEdge={setHoverEdge}
           labelArea={labelArea}
+          testId="map-edges"
         />
         {drawing.nodes.map((node) => {
           const box = boxes.get(node.id);

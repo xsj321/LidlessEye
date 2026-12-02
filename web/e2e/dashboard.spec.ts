@@ -1,0 +1,386 @@
+import { expect, test } from "@playwright/test";
+import type { Page, Route } from "@playwright/test";
+
+// ---------------------------------------------------------------------------
+// Fixtures
+//
+// One small graph: a Go workload (`shop/a`), a ClusterIP in front of it, a
+// second Go workload that only talks to `a`, and an external destination. The
+// edges are chosen so a focused lens has a peer-to-peer edge it must *not*
+// draw (`shop/c` → `shop/b`): that curve was the line that used to end in the
+// middle of the canvas.
+// ---------------------------------------------------------------------------
+
+const NODE_A = {
+  id: "shop/a",
+  namespace: "shop",
+  workload: "a",
+  kind: "workload" as const,
+  pods: 2,
+  ready: 2,
+  connections: 27,
+  cpu_ns: 2_000_000_000,
+  runtime: "go",
+  containers: ["app", "istio-proxy"],
+  instances: [
+    { name: "a-7d9-1", node: "n1", ready: true },
+    { name: "a-7d9-2", node: "n2", ready: true },
+  ],
+};
+
+const NODE_B = {
+  id: "shop/b",
+  namespace: "shop",
+  service: "b",
+  kind: "service" as const,
+  pods: 0,
+  ready: 0,
+  connections: 22,
+};
+
+const NODE_C = {
+  id: "shop/c",
+  namespace: "shop",
+  workload: "c",
+  kind: "workload" as const,
+  pods: 1,
+  ready: 1,
+  connections: 6,
+  runtime: "go",
+  containers: ["app"],
+  instances: [{ name: "c-1", node: "n1", ready: true }],
+};
+
+const NODE_EXT = {
+  id: "192.0.2.10",
+  kind: "external" as const,
+  connections: 3,
+};
+
+const SERVICE_MAP = {
+  from_ns: 1_000_000_000_000,
+  until_ns: 1_003_600_000_000_000,
+  nodes: [NODE_A, NODE_B, NODE_C, NODE_EXT],
+  edges: [
+    {
+      client: "shop/a",
+      server: "shop/b",
+      protocol: "http",
+      client_container: "app",
+      server_container: "app",
+      connections: 20,
+      retransmits: 1,
+      tx_bytes: 12_000,
+      rx_bytes: 48_000,
+      rtt_us: 900,
+    },
+    {
+      client: "shop/c",
+      server: "shop/a",
+      protocol: "tcp",
+      client_container: "app",
+      server_container: "app",
+      connections: 4,
+      tx_bytes: 2_000,
+      rx_bytes: 3_000,
+    },
+    // The edge the focus lens must drop.
+    {
+      client: "shop/c",
+      server: "shop/b",
+      protocol: "tcp",
+      connections: 2,
+      tx_bytes: 500,
+      rx_bytes: 500,
+    },
+    {
+      client: "shop/a",
+      server: "192.0.2.10",
+      protocol: "io",
+      connections: 3,
+      tx_bytes: 700,
+      rx_bytes: 100,
+    },
+  ],
+};
+
+const COVERAGE = {
+  tenant: "default",
+  from_ns: 1_000_000_000_000,
+  until_ns: 1_003_600_000_000_000,
+  enabled_workloads: [] as string[],
+  workloads: [
+    {
+      workload: "shop/a",
+      enabled: false,
+      requested_alloc_bytes: 4_194_304,
+      inuse_bytes: 1_048_576,
+      runtime: "go",
+      batches: 3,
+      sampling_interval: 524_288,
+      sampling_label: "poisson-1/64",
+      reader: "go_heap",
+      first_seen_ns: 1_000_000_000_000,
+      last_seen_ns: 1_003_500_000_000_000,
+      coverage: {
+        detected: 4,
+        attached: 4,
+        uncovered: 0,
+        skipped: {},
+        memory_bytes: 268_435_456,
+        process_count: 4,
+        process_rss_bytes: 134_217_728,
+        process_pss_bytes: 120_000_000,
+        at_ns: 1_003_500_000_000_000,
+      },
+    },
+  ],
+};
+
+const FLAMEGRAPH = {
+  names: ["root", "main", "work"],
+  levels: [-1, 0, 0],
+  values: [5, 3, 2],
+  total: 5,
+  unit: "nanoseconds",
+};
+
+type Captured = { method: string; path: string; body: unknown };
+
+/**
+ * Answer every dashboard API call from the fixtures above.
+ *
+ * A catch-all is deliberate: the page boots with `/version`, `/stats`,
+ * `/tenants`, and each view adds its own requests. Anything not listed returns
+ * an empty object, and a missing key then shows up as a visible empty state
+ * instead of a network error banner that would fail every test for the wrong
+ * reason.
+ */
+async function mockApi(page: Page, captured: Captured[] = []): Promise<Captured[]> {
+  await page.route("**/api/v1/**", async (route: Route) => {
+    const request = route.request();
+    const url = new URL(request.url());
+    const path = url.pathname.replace(/^\/api\/v1/, "");
+    const method = request.method();
+    const body = request.postData() ? JSON.parse(request.postData() as string) : null;
+    captured.push({ method, path, body });
+
+    const json = (payload: unknown) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify(payload),
+      });
+
+    if (method === "PUT" && path === "/profiling/directives") {
+      const enabled = Array.isArray(body?.workloads)
+        ? body.workloads
+        : body?.enabled
+          ? [String(body.workload)]
+          : [];
+      return json({
+        workloads: enabled,
+        directives: enabled.map((workload: string) => ({ workload, kind: "go_heap" })),
+      });
+    }
+
+    switch (path) {
+      case "/health":
+        return json({ status: "ok" });
+      case "/version":
+        return json({ version: "0.4.39-e2e" });
+      case "/stats":
+        return json({
+          version: "0.4.39-e2e",
+          uptime_seconds: 60,
+          store: {
+            batch_count: 4,
+            total_bytes: 4096,
+            earliest_ns: 1_000_000_000_000,
+            latest_ns: 1_003_600_000_000_000,
+          },
+        });
+      case "/tenants":
+        return json({ tenants: [{ id: "default" }] });
+      case "/capabilities":
+        return json({
+          capabilities: [
+            {
+              workload: "shop/a",
+              reader: "go_heap",
+              state: "active",
+              pods_active: 2,
+              pods_reported: 2,
+              detected: 4,
+              attached: 4,
+            },
+          ],
+        });
+      case "/profiling/directives":
+        return json({ workloads: [], directives: [] });
+      case "/servicemap":
+        return json(SERVICE_MAP);
+      case "/servicemap/history":
+        return json({
+          node: "shop/a",
+          from_ns: SERVICE_MAP.from_ns,
+          until_ns: SERVICE_MAP.until_ns,
+          step_ns: 15_000_000_000,
+          points: [
+            { bucket_ns: SERVICE_MAP.from_ns, rx_bytes: 1000, tx_bytes: 500, pods: 2, ready: 2 },
+            { bucket_ns: SERVICE_MAP.from_ns + 15_000_000_000, rx_bytes: 2000, tx_bytes: 900, pods: 2, ready: 2 },
+          ],
+          edges: [{ bucket_ns: SERVICE_MAP.from_ns, connections: 3, rtt_us: 800, rtt_samples: 3 }],
+          instances: NODE_A.instances,
+          containers: NODE_A.containers,
+          runtime: "go",
+        });
+      case "/servicemap/histogram":
+        return json({
+          from_ns: SERVICE_MAP.from_ns,
+          until_ns: SERVICE_MAP.until_ns,
+          step_ns: 60_000_000_000,
+          metric: "connections",
+          points: [1, 2, 4, 3, 2, 1, 0, 2, 5, 4],
+        });
+      case "/profile_types":
+        return json({
+          profile_types: [
+            { name: "cpu", unit: "nanoseconds", total_value: 5, batch_count: 1 },
+            { name: "alloc_space", unit: "bytes", total_value: 4096, batch_count: 1 },
+            { name: "inuse_space", unit: "bytes", total_value: 1024, batch_count: 1 },
+          ],
+        });
+      case "/timeseries":
+        return json({
+          from_ns: SERVICE_MAP.from_ns,
+          until_ns: SERVICE_MAP.until_ns,
+          step_ns: 60_000_000_000,
+          series: [{ service_name: "shop/a", points: [1, 2, 3, 2, 1] }],
+        });
+      case "/top":
+        return json({
+          items: [{ name: "main.main", module: "shop/a", self_value: 3 }],
+          unit: "nanoseconds",
+          total_value: 5,
+        });
+      case "/flamegraph":
+        return json(FLAMEGRAPH);
+      case "/memory/coverage":
+        return json(COVERAGE);
+      case "/memory/processes":
+        return json({
+          workload: "shop/a",
+          pods: 1,
+          omitted: 0,
+          processes: [{ pid: 42, comm: "a", rss_bytes: 32_000_000 }],
+        });
+      default:
+        return json({});
+    }
+  });
+  return captured;
+}
+
+async function openMap(page: Page, nodeId: string) {
+  await page.goto("/");
+  await page.locator('[data-view="servicemap"]').click();
+  const card = page.locator(`[data-testid="map-node"][data-node="${nodeId}"]`);
+  await expect(card).toBeVisible();
+  await card.click();
+  const panel = page.locator('[data-testid="map-panel"]');
+  await expect(panel).toHaveAttribute("data-state", "open");
+  return panel;
+}
+
+test.describe("service map sheet", () => {
+  test("opens as a bottom sheet and the neighbourhood can be folded", async ({ page }) => {
+    await mockApi(page);
+    const panel = await openMap(page, "shop/a");
+
+    const viewport = page.viewportSize();
+    expect(viewport).not.toBeNull();
+    // The sheet slides up; wait until the finite transition has settled before
+    // measuring, otherwise the box is still part-way down the screen.
+    await page.waitForFunction(() => {
+      const el = document.querySelector('[data-testid="map-panel"]');
+      if (!el) return false;
+      return Math.abs(el.getBoundingClientRect().bottom - window.innerHeight) < 1;
+    });
+    const box = await panel.boundingBox();
+    expect(box).not.toBeNull();
+    if (!box || !viewport) return;
+
+    // Full width, pinned to the bottom, and about half the window tall.
+    expect(Math.abs(box.x)).toBeLessThanOrEqual(1);
+    expect(Math.abs(box.width - viewport.width)).toBeLessThanOrEqual(2);
+    expect(Math.abs(box.y + box.height - viewport.height)).toBeLessThanOrEqual(2);
+    expect(box.height / viewport.height).toBeGreaterThan(0.4);
+    expect(box.height / viewport.height).toBeLessThan(0.8);
+
+    // Drag handle and side-by-side panes.
+    await expect(page.locator('[data-testid="map-panel-resize"]')).toBeVisible();
+    await expect(page.locator('[data-testid="map-neighborhood"]')).toBeVisible();
+    await expect(page.locator('[data-testid="map-neighborhood-pane"]')).toBeVisible();
+    await expect(page.locator('[data-testid="map-split-resize"]')).toBeVisible();
+    await expect(page.locator('[data-testid="map-tab-profiling"]')).toBeVisible();
+
+    // Fold and restore.
+    await page.locator('[data-testid="map-neighborhood-toggle"]').click();
+    await expect(page.locator('[data-testid="map-neighborhood-pane"]')).toHaveCount(0);
+    await page.locator('[data-testid="map-neighborhood-toggle"]').click();
+    await expect(page.locator('[data-testid="map-neighborhood-pane"]')).toBeVisible();
+  });
+
+  test("focus keeps only the edges that touch the selected node", async ({ page }) => {
+    await mockApi(page);
+    await openMap(page, "shop/a");
+
+    const edges = page.locator('[data-testid="map-edges"] path[data-from]');
+    await expect(edges).toHaveCount(4);
+
+    await page.locator('[data-testid="map-focus"]').click();
+
+    // `a → b`, `c → a`, and `a → external` remain; the peer-to-peer `c → b`
+    // must be gone.
+    await expect(edges).toHaveCount(3);
+    await expect(
+      page.locator('[data-testid="map-edges"] path[data-from="shop/c"][data-to="shop/b"]'),
+    ).toHaveCount(0);
+  });
+
+  test("the profiling tab draws a sized flamegraph", async ({ page }) => {
+    await mockApi(page);
+    await openMap(page, "shop/a");
+    await page.locator('[data-testid="map-tab-profiling"]').click();
+
+    const canvas = page.locator('[data-testid="map-profile-flamegraph"]');
+    await expect(canvas).toBeVisible();
+    const box = await canvas.boundingBox();
+    expect(box?.height ?? 0).toBeGreaterThanOrEqual(240);
+    await expect(canvas.locator("canvas")).toHaveCount(1);
+  });
+});
+
+test.describe("memory page", () => {
+  test("lists Go workloads and flips the heap switch per row", async ({ page }) => {
+    const captured = await mockApi(page);
+    await page.goto("/");
+    await page.locator('[data-view="memory"]').click();
+
+    // `shop/a` comes from coverage, `shop/c` from the map's runtime label: both
+    // are Go, and both must offer the switch even though only `a` has data.
+    await expect(page.locator('th', { hasText: "Go heap" })).toBeVisible();
+    const toggles = page.locator('[data-testid="memory-goheap-toggle"]');
+    await expect(toggles).toHaveCount(2);
+
+    const rowC = page.locator("tr", { hasText: "shop/c" });
+    await expect(rowC).toContainText("Go");
+    await rowC.locator('[data-testid="memory-goheap-toggle"]').click();
+
+    const put = captured.find(
+      (call) => call.method === "PUT" && call.path === "/profiling/directives",
+    );
+    expect(put?.body).toMatchObject({ workload: "shop/c", enabled: true, kind: "go_heap" });
+  });
+});

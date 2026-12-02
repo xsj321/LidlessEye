@@ -239,7 +239,8 @@ export const api = {
       }`,
       undefined,
       { signal },
-    ),  setProfilingDirective: (
+    ),
+  setProfilingDirective: (
     workload: string,
     enabled: boolean,
     kind: "go_heap" = "go_heap",

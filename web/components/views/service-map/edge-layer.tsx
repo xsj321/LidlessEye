@@ -178,10 +178,12 @@ export interface EdgeLayerProps {
  * which is what made the two halves look glued on), and they are placed at the
  * path's end rather than aimed at a card.
  *
- * This head is a **dart**: the back edge is notched so the line runs *into* the
- * shape instead of butting against a flat base. A plain triangle shows its base
- * as a straight cut across the stroke; a notch has no such edge, and the head
- * reads as the line tapering to a point.
+ * The head is a swept tip rather than a flat dart: its flanks are curves that
+ * leave the tip along the arriving tangent and open into the wings, and its back
+ * is a single curve that notches towards the line. A straight-backed triangle
+ * with a straight joint in front of it read as "a segment plus an arrow"; with
+ * curved flanks and a curved joint the head looks like the stroke itself coming
+ * to a point, which is how a hand-drawn curve ends.
  */
 function arrowHead(path: EdgePath, width: number) {
   // Direction from the point one head-length back, not from the endpoint's
@@ -189,30 +191,52 @@ function arrowHead(path: EdgePath, width: number) {
   // last pixel, while the reader's eye takes the direction of the stretch the
   // head covers. Aiming down the tangent made the head look rotated against
   // its own line wherever the curve was still bending.
-  const back = cubicBack(path, Math.min(12, width * 4 + 2));
+  const length = Math.min(13, width * 5 + 4);
+  const back = cubicBack(path, Math.min(Math.max(10, length), 16));
   const dx = path.p3.x - back.x;
   const dy = path.p3.y - back.y;
   const norm = Math.hypot(dx, dy) || 1;
   const ux = dx / norm;
   const uy = dy / norm;
-  // Longer than it is wide, or it reads as a blob: about 2.2 : 1.
-  const length = Math.min(10, width * 4 + 2);
-  const half = width * 1.4;
-  const notch = length * 0.35;
-  const base = { x: path.p3.x - ux * length, y: path.p3.y - uy * length };
-  const waist = { x: base.x + ux * notch, y: base.y + uy * notch };
   const nx = -uy;
   const ny = ux;
+  // Longer than it is wide, or it reads as a blob.
+  const half = Math.min(9, width * 2 + 2.5);
+  const notch = length * 0.3;
+  const tip = path.p3;
+  const base = { x: tip.x - ux * length, y: tip.y - uy * length };
+  const waist = { x: base.x + ux * notch, y: base.y + uy * notch };
+  const wingLeft = { x: base.x + nx * half, y: base.y + ny * half };
+  const wingRight = { x: base.x - nx * half, y: base.y - ny * half };
+  // Two control points per flank bend the side out of the tip and back into the
+  // wing, so the silhouette is a curve rather than a ruled edge.
+  const flankFromTip = (side: number) => ({
+    x: tip.x - ux * length * 0.3 + nx * side * half * 0.18,
+    y: tip.y - uy * length * 0.3 + ny * side * half * 0.18,
+  });
+  const flankIntoWing = (side: number) => ({
+    x: base.x + ux * length * 0.24 + nx * side * half * 0.42,
+    y: base.y + uy * length * 0.24 + ny * side * half * 0.42,
+  });
+  // The back curves through a point behind the base: the notch swallows the
+  // joint, so there is no straight cut where the head meets the stroke.
+  const notchBack = { x: tip.x - ux * (length - notch), y: tip.y - uy * (length - notch) };
+  // The solid joint follows the curve, not a chord: sample the last stretch of
+  // the real path and stroke it solidly, so a dashed edge cannot orphan the
+  // head and the joint never reads as a straight add-on.
+  const jointDistance = Math.max(12, length);
+  const jointPoints: string[] = [];
+  for (let step = 4; step >= 0; step -= 1) {
+    const point = cubicBack(path, (jointDistance * step) / 4);
+    jointPoints.push(`${point.x.toFixed(2)},${point.y.toFixed(2)}`);
+  }
   return {
-    // The line ends at the notch, inside the dart, and the last control point
-    // moves back with it so the arrival angle survives the trim.
+    // The line ends at the notch, inside the swept head, and the last control
+    // point moves back with it so the arrival angle survives the trim.
     d: `M${path.p0.x},${path.p0.y} C${path.c1.x},${path.c1.y} ${path.c2.x - ux * (length - notch) * 0.5},${path.c2.y - uy * (length - notch) * 0.5} ${waist.x + ux * 0.5},${waist.y + uy * 0.5}`,
-    // From behind the notch to inside the head: a solid joint the dashes of an
-    // external or retransmitting edge cannot break.
-    // Long enough to span a dash gap (4 px on both dashed styles) no matter
-    // where the phase lands, so the head is never orphaned.
-    neck: `M${waist.x - ux * Math.max(12, length)},${waist.y - uy * Math.max(12, length)} L${waist.x + ux},${waist.y + uy}`,
-    head: `M${path.p3.x},${path.p3.y} L${base.x + nx * half},${base.y + ny * half} L${waist.x},${waist.y} L${base.x - nx * half},${base.y - ny * half} Z`,
+    // Solid, curve-following joint from behind the base to the tip.
+    neck: `M${jointPoints.join(" L")}`,
+    head: `M${tip.x},${tip.y} C${flankFromTip(1).x},${flankFromTip(1).y} ${flankIntoWing(1).x},${flankIntoWing(1).y} ${wingLeft.x},${wingLeft.y} Q${notchBack.x},${notchBack.y} ${wingRight.x},${wingRight.y} C${flankIntoWing(-1).x},${flankIntoWing(-1).y} ${flankFromTip(-1).x},${flankFromTip(-1).y} ${tip.x},${tip.y} Z`,
   };
 }
 

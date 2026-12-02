@@ -29,5 +29,9 @@ lidlesseye-data/
 # Scratch space for UI smoke tests and screenshots
 .tmp/
 
+# Playwright artifacts
+web/test-results/
+web/playwright-report/
+
 # WorkBuddy workspace metadata
 .workbuddy/

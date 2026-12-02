@@ -2,20 +2,22 @@
 
 // The panel behind a click.
 //
-// It slides in from the right over the map instead of replacing it: the operator
-// usually wants to keep the topology in view while reading one node, and a
-// modal would hide exactly the context the numbers are about.
+// It slides up from the bottom over the map instead of replacing it: the
+// operator usually wants to keep the topology in view while reading one node,
+// and a modal would hide exactly the context the numbers are about. A bottom
+// sheet keeps the left and right halves of the map readable, which a right
+// drawer did not: on a wide monitor the interesting edge usually ran under it.
 //
-// Layout, top to bottom: what the node is, one hop of its neighbourhood (the
-// same cards and edges as the map, so the jump from "here" to "there" is a
-// click), then the seven tabs. The neighbourhood is the reason the panel is a
-// drawer and not a page: walking the graph one hop at a time is the common
-// path, and every tab re-queries for the node now in focus.
+// Layout, left to right: one hop of the neighbourhood (the same cards and edges
+// as the map, so the jump from "here" to "there" is a click) and then the seven
+// tabs. The neighbourhood is the reason the panel is a sheet and not a page:
+// walking the graph one hop at a time is the common path, and every tab
+// re-queries for the node now in focus.
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { PointerEvent as ReactPointerEvent, KeyboardEvent as ReactKeyboardEvent } from "react";
 import { createPortal } from "react-dom";
-import { Crosshair, GripVertical, X } from "lucide-react";
+import { ChevronLeft, ChevronRight, Crosshair, GripHorizontal, GripVertical, X } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -65,22 +67,50 @@ const TONE_TEXT = {
   muted: "text-muted-foreground",
 };
 
-// The drawer is resized by dragging its left edge. Width is a view preference
+// The sheet is resized by dragging its top edge. Height is a view preference
 // like the histogram fold, so it lives in localStorage rather than the URL and
 // survives a reload without changing what a shared link shows.
-const WIDTH_KEY = "lidlesseye.map.panel.width";
-const DEFAULT_WIDTH = 560;
-const MIN_WIDTH = 360;
-const EDGE_KEEP_FREE = 200;
+const HEIGHT_KEY = "lidlesseye.map.panel.height";
+const DEFAULT_HEIGHT_FRACTION = 0.5;
+const MIN_HEIGHT = 240;
+const HEADER_KEEP_FREE = 160;
 
-function storedWidth(): number {
-  if (typeof window === "undefined") return DEFAULT_WIDTH;
+// The neighbourhood takes a third of the sheet by default: three columns of
+// cards need about that much, and the tabs get the rest for charts. The split
+// is draggable and the pane can be folded away entirely.
+const SPLIT_KEY = "lidlesseye.map.panel.split";
+const DEFAULT_SPLIT = 1 / 3;
+const MIN_SPLIT = 0.18;
+const MAX_SPLIT = 0.62;
+
+function clampedHeight(value: number): number {
+  if (typeof window === "undefined") return 480;
+  const max = Math.max(MIN_HEIGHT, window.innerHeight - HEADER_KEEP_FREE);
+  return Math.round(Math.min(max, Math.max(MIN_HEIGHT, value)));
+}
+
+function storedHeight(): number {
+  if (typeof window === "undefined") return 480;
   try {
-    const value = Number(window.localStorage.getItem(WIDTH_KEY));
-    return Number.isFinite(value) && value > 0 ? value : DEFAULT_WIDTH;
+    const value = Number(window.localStorage.getItem(HEIGHT_KEY));
+    if (Number.isFinite(value) && value > 0) return clampedHeight(value);
   } catch {
-    return DEFAULT_WIDTH;
+    // fall through to the default
   }
+  return clampedHeight(window.innerHeight * DEFAULT_HEIGHT_FRACTION);
+}
+
+function storedSplit(): number {
+  if (typeof window === "undefined") return DEFAULT_SPLIT;
+  try {
+    const value = Number(window.localStorage.getItem(SPLIT_KEY));
+    if (Number.isFinite(value) && value > 0) {
+      return Math.min(MAX_SPLIT, Math.max(MIN_SPLIT, value));
+    }
+  } catch {
+    // fall through to the default
+  }
+  return DEFAULT_SPLIT;
 }
 
 export interface NodePanelProps {
@@ -95,11 +125,11 @@ export interface NodePanelProps {
   focus: boolean;
   onFocusChange: (focus: boolean) => void;
   /**
-   * How much of the window the drawer covers, and whether it is open. The map
-   * centres and fits against the part it can actually be seen in; without
-   * this, a search hit lands under the panel.
+   * How much of the window the sheet covers, and whether it is open. The map
+   * fits and centres against the part it can actually be seen in; without this,
+   * a search hit lands under the sheet.
    */
-  onLayout?: (width: number, open: boolean) => void;
+  onLayout?: (height: number, open: boolean) => void;
 }
 
 export function NodePanel({
@@ -177,127 +207,128 @@ export function NodePanel({
     setPortalRoot(document.body);
   }, []);
 
-  const [width, setWidth] = useState(DEFAULT_WIDTH);
-  const widthRef = useRef(DEFAULT_WIDTH);
-  const dragging = useRef(false);
-  const dragStart = useRef<{ x: number; width: number } | null>(null);
+  const [height, setHeight] = useState(480);
+  const heightRef = useRef(480);
+  const [split, setSplit] = useState(DEFAULT_SPLIT);
+  const splitRef = useRef(DEFAULT_SPLIT);
+  const [collapsed, setCollapsed] = useState(false);
+  // Two independent drags share one "is the sheet mid-drag" flag: the slide
+  // transition has to be off while either edge follows the pointer.
   const [resizing, setResizing] = useState(false);
-  // The neighbourhood has a natural width: three columns of cards, the gap
-  // between them and room for their container rows. Until the operator drags
-  // the edge by hand, the drawer takes that width and the map fits inside it.
-  const [autoWidth, setAutoWidth] = useState(true);
-  const [preferredWidth, setPreferredWidth] = useState(DEFAULT_WIDTH);
-  const onPreferredWidth = useCallback((next: number) => setPreferredWidth(next), []);
+  const drag = useRef<
+    | null
+    | { kind: "height"; startY: number; start: number }
+    | { kind: "split"; startX: number; start: number; left: number; span: number }
+  >(null);
+  const pane = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    const next = storedWidth();
-    widthRef.current = next;
-    setWidth(next);
+    const nextHeight = storedHeight();
+    heightRef.current = nextHeight;
+    setHeight(nextHeight);
+    const nextSplit = storedSplit();
+    splitRef.current = nextSplit;
+    setSplit(nextSplit);
   }, []);
 
-  // Opening a different node is a new question, so it starts from the map's
-  // natural width again. A width the operator dragged to is kept only while
-  // that node stays open.
-  useEffect(() => {
-    if (node) setAutoWidth(true);
-  }, [node?.id]);
-
-  const clampWidth = (value: number) => {
-    if (typeof window === "undefined") return DEFAULT_WIDTH;
-    const min = Math.min(MIN_WIDTH, Math.max(240, window.innerWidth - EDGE_KEEP_FREE));
-    const max = Math.max(min, window.innerWidth - EDGE_KEEP_FREE);
-    return Math.round(Math.min(max, Math.max(min, value)));
+  const applyHeight = (value: number) => {
+    const next = clampedHeight(value);
+    heightRef.current = next;
+    setHeight(next);
   };
 
-  const applyWidth = (value: number) => {
-    const next = clampWidth(value);
-    widthRef.current = next;
-    setWidth(next);
+  const applySplit = (value: number) => {
+    const next = Math.round(Math.min(MAX_SPLIT, Math.max(MIN_SPLIT, value)) * 1000) / 1000;
+    splitRef.current = next;
+    setSplit(next);
   };
-
-  useEffect(() => {
-    if (!open || !autoWidth || preferredWidth <= 0) return;
-    applyWidth(preferredWidth);
-  }, [open, autoWidth, preferredWidth, width]);
-
-  // Focus is a request to look at the map: while it is on, the drawer gives
-  // most of the window back, and it returns to the width it had when the lens
-  // is dropped. A hand-dragged width is restored too — the toggle is a mode,
-  // not a resize.
-  const restoreWidth = useRef<number | null>(null);
-  useEffect(() => {
-    if (!open) {
-      restoreWidth.current = null;
-      return;
-    }
-    if (focus && restoreWidth.current === null) {
-      restoreWidth.current = widthRef.current;
-      setAutoWidth(false);
-      const room = Math.round(window.innerWidth * 0.38);
-      applyWidth(Math.max(MIN_WIDTH, Math.min(widthRef.current, room)));
-    } else if (!focus && restoreWidth.current !== null) {
-      applyWidth(restoreWidth.current);
-      restoreWidth.current = null;
-      setAutoWidth(true);
-    }
-    // Width is read through a ref on purpose: including it would re-run this
-    // effect on every resize and undo the drag.
-  }, [focus, open]);
 
   // Reported once per change rather than per frame: the map only needs the
-  // final width to know which part of itself is visible.
+  // final height to know which part of itself is visible.
   useEffect(() => {
-    onLayout?.(width, open);
-  }, [onLayout, width, open]);
+    onLayout?.(height, open);
+  }, [onLayout, height, open]);
 
-  const persistWidth = () => {
+  const persist = (key: string, value: number) => {
     try {
-      window.localStorage.setItem(WIDTH_KEY, String(widthRef.current));
+      window.localStorage.setItem(key, String(value));
     } catch {
-      // Storage is optional; the in-memory width still applies this session.
+      // Storage is optional; the in-memory size still applies this session.
     }
   };
 
-  const onResizeDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+  // The top edge: dragging up grows the sheet, and the height it was left at
+  // is remembered for the next node.
+  const onHeightDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     event.preventDefault();
-    setAutoWidth(false);
     event.currentTarget.setPointerCapture(event.pointerId);
-    dragging.current = true;
-    dragStart.current = { x: event.clientX, width: widthRef.current };
+    drag.current = { kind: "height", startY: event.clientY, start: heightRef.current };
     setResizing(true);
   };
 
-  const onResizeMove = (event: ReactPointerEvent<HTMLDivElement>) => {
-    if (!dragging.current || !dragStart.current) return;
-    // Dragging left widens the panel: the edge being dragged is on its left.
-    applyWidth(dragStart.current.width + (dragStart.current.x - event.clientX));
+  const onHeightMove = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const current = drag.current;
+    if (current?.kind !== "height") return;
+    applyHeight(current.start + (current.startY - event.clientY));
   };
 
-  const onResizeEnd = (event: ReactPointerEvent<HTMLDivElement>) => {
-    if (!dragging.current) return;
-    dragging.current = false;
-    dragStart.current = null;
+  const onHeightEnd = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (drag.current?.kind !== "height") return;
+    drag.current = null;
     setResizing(false);
     if (event.currentTarget.hasPointerCapture(event.pointerId)) {
       event.currentTarget.releasePointerCapture(event.pointerId);
     }
-    persistWidth();
+    persist(HEIGHT_KEY, heightRef.current);
   };
 
-  const onResizeKey = (event: ReactKeyboardEvent<HTMLDivElement>) => {
-    const step = event.shiftKey ? 64 : 24;
-    if (event.key === "ArrowLeft") {
-      setAutoWidth(false);
-      applyWidth(widthRef.current + step);
-    } else if (event.key === "ArrowRight") {
-      setAutoWidth(false);
-      applyWidth(widthRef.current - step);
-    } else if (event.key === "Home") {
-      setAutoWidth(true);
-      applyWidth(preferredWidth);
-    } else return;
+  const onHeightKey = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    const step = event.shiftKey ? 96 : 32;
+    if (event.key === "ArrowUp") applyHeight(heightRef.current + step);
+    else if (event.key === "ArrowDown") applyHeight(heightRef.current - step);
+    else if (event.key === "Home") applyHeight(storedHeight());
+    else return;
     event.preventDefault();
-    persistWidth();
+    persist(HEIGHT_KEY, heightRef.current);
+  };
+
+  // The divider between the neighbourhood and the tabs: the pane's box is
+  // measured once at grab time, so the split follows the pointer without
+  // re-measuring on every move.
+  const onSplitDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    event.currentTarget.setPointerCapture(event.pointerId);
+    const box = pane.current?.getBoundingClientRect();
+    const left = box?.left ?? 0;
+    const span = box?.width ?? window.innerWidth;
+    drag.current = { kind: "split", startX: event.clientX, start: splitRef.current, left, span };
+    setResizing(true);
+  };
+
+  const onSplitMove = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const current = drag.current;
+    if (current?.kind !== "split") return;
+    applySplit((event.clientX - current.left) / Math.max(1, current.span));
+  };
+
+  const onSplitEnd = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (drag.current?.kind !== "split") return;
+    drag.current = null;
+    setResizing(false);
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
+    persist(SPLIT_KEY, splitRef.current);
+  };
+
+  const onSplitKey = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    const step = event.shiftKey ? 0.08 : 0.03;
+    if (event.key === "ArrowLeft") applySplit(splitRef.current - step);
+    else if (event.key === "ArrowRight") applySplit(splitRef.current + step);
+    else if (event.key === "Home") applySplit(DEFAULT_SPLIT);
+    else return;
+    event.preventDefault();
+    persist(SPLIT_KEY, splitRef.current);
   };
 
   // Focus follows the panel, both ways. Opening moves focus into the drawer so
@@ -366,56 +397,53 @@ export function NodePanel({
       tabIndex={-1}
       data-testid="map-panel"
       data-state={open ? "open" : "closed"}
-      data-width={width}
-      data-auto-width={autoWidth ? "true" : "false"}
-      style={{ width }}
-      // `inert` rather than only `aria-hidden`: the drawer is translated fully
+      data-height={height}
+      data-split={split}
+      data-neighborhood={collapsed ? "closed" : "open"}
+      style={{ height }}
+      // `inert` rather than only `aria-hidden`: the sheet is translated fully
       // off-screen, and without it every button inside it stays in the tab
       // order at a position nobody can see.
       inert={!open}
       className={cn(
-        // `fixed` and the body portal give the drawer the full window height,
+        // `fixed` and the body portal give the sheet the full window width,
         // independent of how far down the page the map card happens to sit.
-        "fixed inset-y-0 right-0 z-40 flex flex-col",
-        "border-l bg-card/95 shadow-[-24px_0_48px_-32px_rgba(0,0,0,0.95)] backdrop-blur-sm",
+        "fixed inset-x-0 bottom-0 z-40 flex flex-col overflow-hidden",
+        "rounded-t-xl border-t bg-card/95 shadow-[0_-24px_48px_-32px_rgba(0,0,0,0.95)] backdrop-blur-sm",
         "outline-none",
-        // Suppress the slide transition while dragging, or the edge lags the
+        // Suppress the slide transition while dragging, or an edge lags the
         // pointer by one animation frame.
         !resizing &&
           "motion-safe:transition-transform motion-safe:duration-300 motion-safe:ease-[cubic-bezier(0.32,0.72,0,1)]",
-        open ? "translate-x-0" : "pointer-events-none translate-x-full",
+        open ? "translate-y-0" : "pointer-events-none translate-y-full",
       )}
     >
       <div
         role="separator"
-        aria-orientation="vertical"
+        aria-orientation="horizontal"
         aria-label={t("Resize node panel")}
-        aria-valuemin={MIN_WIDTH}
-        aria-valuemax={typeof window === "undefined" ? 1280 : Math.max(MIN_WIDTH, window.innerWidth - EDGE_KEEP_FREE)}
-        aria-valuenow={width}
+        aria-valuemin={MIN_HEIGHT}
+        aria-valuemax={typeof window === "undefined" ? 1280 : Math.max(MIN_HEIGHT, window.innerHeight - HEADER_KEEP_FREE)}
+        aria-valuenow={height}
         tabIndex={open ? 0 : -1}
         data-testid="map-panel-resize"
         data-dragging={resizing ? "true" : "false"}
         title={t("Drag to resize · arrow keys to nudge")}
-        onPointerDown={onResizeDown}
-        onPointerMove={onResizeMove}
-        onPointerUp={onResizeEnd}
-        onPointerCancel={onResizeEnd}
-        onKeyDown={onResizeKey}
+        onPointerDown={onHeightDown}
+        onPointerMove={onHeightMove}
+        onPointerUp={onHeightEnd}
+        onPointerCancel={onHeightEnd}
+        onKeyDown={onHeightKey}
         className={cn(
-          "group absolute inset-y-0 -left-1 z-10 flex w-2 cursor-col-resize touch-none items-center justify-center",
+          "group absolute inset-x-0 top-0 z-10 flex h-3 cursor-row-resize touch-none items-center justify-center",
           "outline-none focus-visible:ring-2 focus-visible:ring-ring",
         )}
       >
         <span
           aria-hidden="true"
-          className="pointer-events-none absolute inset-y-0 left-1/2 w-px -translate-x-1/2 bg-border opacity-60 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100"
-        />
-        <span
-          aria-hidden="true"
-          className="pointer-events-none flex h-10 w-4 items-center justify-center rounded-full border bg-card text-muted-foreground opacity-0 shadow-sm transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100"
+          className="pointer-events-none flex h-4 w-11 items-center justify-center rounded-full border bg-card text-muted-foreground opacity-70 shadow-sm transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100"
         >
-          <GripVertical className="h-4 w-3" />
+          <GripHorizontal className="h-3 w-4" />
         </span>
       </div>
       {current ? (
@@ -453,6 +481,18 @@ export function NodePanel({
             {/* Memory profiling is a per-workload decision with a cost the
                 operator should see before it is switched on, so the switch
                 asks first and says what it does. */}
+            <Button
+              variant={collapsed ? "ghost" : "secondary"}
+              size="xs"
+              data-testid="map-neighborhood-toggle"
+              aria-pressed={!collapsed}
+              aria-label={collapsed ? t("Show the neighbourhood") : t("Fold the neighbourhood")}
+              title={collapsed ? t("Show the neighbourhood") : t("Fold the neighbourhood")}
+              onClick={() => setCollapsed((value) => !value)}
+              className="shrink-0"
+            >
+              {collapsed ? <ChevronRight /> : <ChevronLeft />}
+            </Button>
             <Button
               variant={memoryOn ? "secondary" : "ghost"}
               size="xs"
@@ -496,65 +536,110 @@ export function NodePanel({
             </Button>
           </header>
 
-          {/* No rule under the map: the tab rail directly below already draws
-              the boundary, and two rules one hairline apart read as a box
-              inside a box rather than as two regions. */}
-          <div className="px-3 py-2">
-            <Neighborhood
-              node={detailed ?? current}
-              nodes={nodes}
-              edges={edges}
-              windowSec={windowSec}
-              onSelect={onSelect}
-              onPreferredWidth={onPreferredWidth}
-            />
-          </div>
-
-          <Tabs defaultValue="slo" className="flex min-h-0 flex-1 flex-col gap-0">
-            <div className="border-b px-2">
-              <TabsList variant="line" className="h-8 w-full justify-start gap-0">
-                {TABS.map((tab) => (
-                  <TabsTrigger
-                    key={tab.value}
-                    value={tab.value}
-                    data-testid={`map-tab-${tab.value}`}
-                    className="flex-none px-2 text-[11px] data-[state=active]:text-foreground"
+          {/* The sheet is one row: the neighbourhood on the left, the tabs on
+              the right. No rule under the map: the tab rail directly below
+              already draws the boundary, and two rules one hairline apart read
+              as a box inside a box rather than as two regions. */}
+          <div className="flex min-h-0 flex-1">
+            {collapsed ? null : (
+              <div
+                ref={pane}
+                data-testid="map-neighborhood-pane"
+                className="relative flex min-h-0 min-w-0 flex-col border-r"
+                style={{ width: `${Math.round(split * 100)}%` }}
+              >
+                <div className="min-h-0 flex-1 overflow-auto px-3 py-2">
+                  <Neighborhood
+                    node={detailed ?? current}
+                    nodes={nodes}
+                    edges={edges}
+                    windowSec={windowSec}
+                    onSelect={onSelect}
+                  />
+                </div>
+                <div
+                  role="separator"
+                  aria-orientation="vertical"
+                  aria-label={t("Resize neighbourhood")}
+                  aria-valuemin={Math.round(MIN_SPLIT * 100)}
+                  aria-valuemax={Math.round(MAX_SPLIT * 100)}
+                  aria-valuenow={Math.round(split * 100)}
+                  tabIndex={open ? 0 : -1}
+                  data-testid="map-split-resize"
+                  data-dragging={resizing ? "true" : "false"}
+                  title={t("Drag to resize · arrow keys to nudge")}
+                  onPointerDown={onSplitDown}
+                  onPointerMove={onSplitMove}
+                  onPointerUp={onSplitEnd}
+                  onPointerCancel={onSplitEnd}
+                  onKeyDown={onSplitKey}
+                  className={cn(
+                    "group absolute inset-y-0 -right-1 z-10 flex w-2 cursor-col-resize touch-none items-center justify-center",
+                    "outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                  )}
+                >
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-y-0 left-1/2 w-px -translate-x-1/2 bg-border opacity-60 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100"
+                  />
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none flex h-8 w-4 items-center justify-center rounded-full border bg-card text-muted-foreground opacity-0 shadow-sm transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100"
                   >
-                    {t(tab.label)}
-                  </TabsTrigger>
-                ))}
-              </TabsList>
-            </div>
-            <ScrollArea className="min-h-0 flex-1">
-              <div className="p-3">
-                {tabProps ? (
-                  <>
-                    <TabsContent value="slo">
-                      <SloTab {...tabProps} />
-                    </TabsContent>
-                    <TabsContent value="instances">
-                      <InstanceTab {...tabProps} />
-                    </TabsContent>
-                    <TabsContent value="cpu">
-                      <CpuTab {...tabProps} />
-                    </TabsContent>
-                    <TabsContent value="memory">
-                      <MemoryTab {...tabProps} />
-                    </TabsContent>
-                    <TabsContent value="net">
-                      <NetTab {...tabProps} />
-                    </TabsContent>
-                    <TabsContent value="dns">
-                      <DnsTab {...tabProps} />
-                    </TabsContent>
-                    <TabsContent value="profiling">
-                      <ProfilingTab {...tabProps} />
-                    </TabsContent>
-                  </>
-                ) : null}
+                    <GripVertical className="h-4 w-3" />
+                  </span>
+                </div>
               </div>
-            </ScrollArea>
-          </Tabs>
+            )}
+
+            <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+              <Tabs defaultValue="slo" className="flex min-h-0 flex-1 flex-col gap-0">
+                <div className="border-b px-2">
+                  <TabsList variant="line" className="h-8 w-full justify-start gap-0">
+                    {TABS.map((tab) => (
+                      <TabsTrigger
+                        key={tab.value}
+                        value={tab.value}
+                        data-testid={`map-tab-${tab.value}`}
+                        className="flex-none px-2 text-[11px] data-[state=active]:text-foreground"
+                      >
+                        {t(tab.label)}
+                      </TabsTrigger>
+                    ))}
+                  </TabsList>
+                </div>
+                <ScrollArea className="min-h-0 flex-1">
+                  <div className="p-3">
+                    {tabProps ? (
+                      <>
+                        <TabsContent value="slo">
+                          <SloTab {...tabProps} />
+                        </TabsContent>
+                        <TabsContent value="instances">
+                          <InstanceTab {...tabProps} />
+                        </TabsContent>
+                        <TabsContent value="cpu">
+                          <CpuTab {...tabProps} />
+                        </TabsContent>
+                        <TabsContent value="memory">
+                          <MemoryTab {...tabProps} />
+                        </TabsContent>
+                        <TabsContent value="net">
+                          <NetTab {...tabProps} />
+                        </TabsContent>
+                        <TabsContent value="dns">
+                          <DnsTab {...tabProps} />
+                        </TabsContent>
+                        <TabsContent value="profiling">
+                          <ProfilingTab {...tabProps} />
+                        </TabsContent>
+                      </>
+                    ) : null}
+                  </div>
+                </ScrollArea>
+              </Tabs>
+            </div>
+          </div>
           <Separator />
           <footer className="px-3 py-1.5 text-[9.5px] text-muted-foreground/70">
             {t("Window from the toolbar · the same one the flamegraph uses")}

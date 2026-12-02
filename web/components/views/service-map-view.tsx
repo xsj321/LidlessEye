@@ -189,13 +189,13 @@ export function ServiceMapView() {
     setFocus(false);
   }, []);
 
-  // The drawer covers the right-hand part of the map. The canvas needs that
-  // number to centre a search hit or fit a focused drawing where it can be
-  // seen, so the panel reports its width whenever it changes.
-  const [panelWidth, setPanelWidth] = useState(0);
-  const onPanelLayout = useCallback((width: number, open: boolean) => {
-    setPanelWidth((previous) => {
-      const next = open ? width : 0;
+  // The sheet covers the bottom part of the map. The canvas needs that number
+  // to centre a search hit or fit a focused drawing where it can be seen, so
+  // the panel reports its height whenever it changes.
+  const [panelHeight, setPanelHeight] = useState(0);
+  const onPanelLayout = useCallback((height: number, open: boolean) => {
+    setPanelHeight((previous) => {
+      const next = open ? height : 0;
       return previous === next ? previous : next;
     });
   }, []);
@@ -430,7 +430,7 @@ export function ServiceMapView() {
           onFocusChange={setFocus}
           center={center}
           highlight={highlight}
-          insetRight={panelWidth}
+          insetBottom={panelHeight}
         />
       </div>
 
