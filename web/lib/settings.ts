@@ -19,6 +19,16 @@ import { VIEWS } from "./types";
 
 export type Language = "en" | "zh";
 
+/** Colour schemes for flamegraph frames. */
+export type FlamegraphPalette = "cool" | "warm" | "mono" | "vivid";
+
+export const FLAMEGRAPH_PALETTES: ReadonlyArray<{ value: FlamegraphPalette; label: string }> = [
+  { value: "cool", label: "Cool (default)" },
+  { value: "warm", label: "Warm" },
+  { value: "mono", label: "Monochrome" },
+  { value: "vivid", label: "High contrast" },
+];
+
 export interface Settings {
   /** Interface language. A behaviour preference, so it stays out of the URL. */
   language: Language;
@@ -36,6 +46,8 @@ export interface Settings {
   flamegraphMaxNodes: number;
   /** Number of histogram buckets used by the time brush. */
   histogramBuckets: number;
+  /** Colour scheme used to paint flamegraph frames. */
+  flamegraphPalette: FlamegraphPalette;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -51,6 +63,7 @@ export const DEFAULT_SETTINGS: Settings = {
   labelZoom: 0.85,
   flamegraphMaxNodes: 50_000,
   histogramBuckets: 120,
+  flamegraphPalette: "cool",
 };
 
 const STORAGE_KEY = "lidlesseye.settings";
@@ -110,6 +123,11 @@ export function sanitiseSettings(raw: unknown): Settings {
       value.histogramBuckets,
       BUCKET_OPTIONS,
       DEFAULT_SETTINGS.histogramBuckets,
+    ),
+    flamegraphPalette: pick(
+      value.flamegraphPalette,
+      FLAMEGRAPH_PALETTES.map((entry) => entry.value),
+      DEFAULT_SETTINGS.flamegraphPalette,
     ),
   };
 }

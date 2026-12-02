@@ -72,7 +72,7 @@ export function Toolbar() {
     : t("no filters");
 
   return (
-    <div className="border-b bg-card px-3 py-2">
+    <div className="border-b bg-card px-3 py-2" data-testid="toolbar">
       <div className="flex flex-wrap items-end gap-x-4 gap-y-2">
         <Field label={t("Profile")}>
         <Select value={type} onValueChange={(value) => dashboardStore.setType(value)}>

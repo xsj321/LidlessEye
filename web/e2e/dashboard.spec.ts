@@ -23,8 +23,8 @@ const NODE_A = {
   runtime: "go",
   containers: ["app", "istio-proxy"],
   instances: [
-    { name: "a-7d9-1", node: "n1", ready: true },
-    { name: "a-7d9-2", node: "n2", ready: true },
+    { name: "a-7d9-1", uid: "uid-a-1", node: "n1", ready: true },
+    { name: "a-7d9-2", uid: "uid-a-2", node: "n2", ready: true },
   ],
 };
 
@@ -48,7 +48,7 @@ const NODE_C = {
   connections: 6,
   runtime: "go",
   containers: ["app"],
-  instances: [{ name: "c-1", node: "n1", ready: true }],
+  instances: [{ name: "c-1", uid: "uid-c-1", node: "n1", ready: true }],
 };
 
 const NODE_EXT = {
@@ -220,9 +220,14 @@ async function mockApi(page: Page, captured: Captured[] = []): Promise<Captured[
         return json({ workloads: [], directives: [] });
       case "/servicemap":
         return json(SERVICE_MAP);
-      case "/servicemap/history":
+      case "/servicemap/history": {
+        // One answer per node: the panel asks for the neighbours too, and a
+        // daemonset-style workload must come back with every pod.
+        const requested = url.searchParams.get("node") || "shop/a";
+        const which: Record<string, unknown> =
+          requested === "shop/c" ? NODE_C : requested === "shop/b" ? NODE_B : NODE_A;
         return json({
-          node: "shop/a",
+          node: requested,
           from_ns: SERVICE_MAP.from_ns,
           until_ns: SERVICE_MAP.until_ns,
           step_ns: 15_000_000_000,
@@ -231,9 +236,35 @@ async function mockApi(page: Page, captured: Captured[] = []): Promise<Captured[
             { bucket_ns: SERVICE_MAP.from_ns + 15_000_000_000, rx_bytes: 2000, tx_bytes: 900, pods: 2, ready: 2 },
           ],
           edges: [{ bucket_ns: SERVICE_MAP.from_ns, connections: 3, rtt_us: 800, rtt_samples: 3 }],
-          instances: NODE_A.instances,
-          containers: NODE_A.containers,
-          runtime: "go",
+          instances: which.instances ?? [],
+          containers: which.containers ?? [],
+          runtime: which.runtime ?? null,
+        });
+      }
+      case "/series":
+        return json({
+          from_ns: SERVICE_MAP.from_ns,
+          until_ns: SERVICE_MAP.until_ns,
+          series: [
+            {
+              service_name: "shop/a",
+              profile_type: "cpu",
+              labels: { node: "desk-worker-1", k8s_namespace: "shop" },
+              total_value: 5,
+              batch_count: 1,
+              start_ns: SERVICE_MAP.from_ns,
+              end_ns: SERVICE_MAP.until_ns,
+            },
+            {
+              service_name: "shop/c",
+              profile_type: "cpu",
+              labels: { node: "desk-worker-2", k8s_namespace: "shop" },
+              total_value: 5,
+              batch_count: 1,
+              start_ns: SERVICE_MAP.from_ns,
+              end_ns: SERVICE_MAP.until_ns - 600_000_000_000,
+            },
+          ],
         });
       case "/servicemap/histogram":
         return json({
@@ -354,11 +385,62 @@ test.describe("service map sheet", () => {
     await openMap(page, "shop/a");
     await page.locator('[data-testid="map-tab-profiling"]').click();
 
+    // The profile selector must default to a real type instead of "none", and
+    // it has to be clickable even when only one type exists.
+    const select = page.locator('[data-testid="map-profiling-profile-type"]');
+    await expect(select).toBeEnabled();
+    await expect(select).toHaveValue("cpu");
+
+    // Hottest functions and the flamegraph stack vertically: the flamegraph's
+    // top edge is below the ranking's bottom edge.
+    const ranking = page.locator('[data-testid="map-chart-top"]');
     const canvas = page.locator('[data-testid="map-profile-flamegraph"]');
+    await expect(ranking).toBeVisible();
     await expect(canvas).toBeVisible();
-    const box = await canvas.boundingBox();
-    expect(box?.height ?? 0).toBeGreaterThanOrEqual(240);
+    const rankBox = await ranking.boundingBox();
+    const canvasBox = await canvas.boundingBox();
+    expect(rankBox).not.toBeNull();
+    expect(canvasBox).not.toBeNull();
+    if (!rankBox || !canvasBox) return;
+    expect(canvasBox.y).toBeGreaterThanOrEqual(rankBox.y + rankBox.height - 1);
+    expect(canvasBox.height).toBeGreaterThanOrEqual(240);
     await expect(canvas.locator("canvas")).toHaveCount(1);
+  });
+
+  test("the legend spotlights one kind at a time", async ({ page }) => {
+    await mockApi(page);
+    await openMap(page, "shop/a");
+
+    // Every edge is drawn before any spotlight is chosen.
+    const edge = page.locator('[data-testid="map-edges"] path[data-from="shop/c"][data-to="shop/a"]');
+    await expect(edge).toHaveCount(1);
+    expect(Number(await edge.getAttribute("stroke-opacity"))).toBeGreaterThan(0.5);
+
+    const external = page.locator('[data-testid="map-kind-external"]');
+    await external.click();
+    await expect(external).toHaveAttribute("aria-pressed", "true");
+
+    // The workload-only edge steps back; the edge into the external node stays.
+    expect(Number(await edge.getAttribute("stroke-opacity"))).toBeLessThan(0.2);
+    const toExternal = page.locator(
+      '[data-testid="map-edges"] path[data-from="shop/a"][data-to="192.0.2.10"]',
+    );
+    expect(Number(await toExternal.getAttribute("stroke-opacity"))).toBeGreaterThan(0.5);
+
+    await external.click();
+    await expect(external).toHaveAttribute("aria-pressed", "false");
+    expect(Number(await edge.getAttribute("stroke-opacity"))).toBeGreaterThan(0.5);
+  });
+
+  test("the neighbourhood draws one card per pod", async ({ page }) => {
+    await mockApi(page);
+    await openMap(page, "shop/a");
+
+    // `shop/a` has two replicas; each pod gets its own card (and therefore its
+    // own container rows) instead of both being folded into one workload card.
+    await expect(
+      page.locator('[data-testid="map-neighborhood-self"][data-pod-uid]'),
+    ).toHaveCount(2);
   });
 });
 
@@ -382,5 +464,42 @@ test.describe("memory page", () => {
       (call) => call.method === "PUT" && call.path === "/profiling/directives",
     );
     expect(put?.body).toMatchObject({ workload: "shop/c", enabled: true, kind: "go_heap" });
+  });
+
+  test("hides the query chrome, filters rows, and pages the list", async ({ page }) => {
+    await mockApi(page);
+    await page.goto("/");
+    await page.locator('[data-view="memory"]').click();
+
+    // The memory page has its own search and range; the profile/time controls
+    // would only resize the table.
+    await expect(page.locator('[data-testid="toolbar"]')).toHaveCount(0);
+    await expect(page.locator('[data-testid="filter-bar"]')).toHaveCount(0);
+    await expect(page.locator('[data-testid="time-bar"]')).toHaveCount(0);
+
+    const search = page.locator('[data-testid="memory-search"]');
+    await search.fill("shop/c");
+    await expect(page.locator("tr", { hasText: "shop/a" })).toHaveCount(0);
+    await expect(page.locator("tr", { hasText: "shop/c" })).toHaveCount(1);
+
+    // Two rows fit on one page.
+    await expect(page.locator('[data-testid="memory-pager-next"]')).toBeDisabled();
+    await search.fill("");
+    await expect(page.locator("tr", { hasText: "shop/a" })).toHaveCount(1);
+    await expect(page.locator('[data-testid="memory-pager-prev"]')).toBeDisabled();
+  });
+});
+
+test.describe("overview", () => {
+  test("lists the agents that reported in the window", async ({ page }) => {
+    await mockApi(page);
+    await page.goto("/");
+    await page.locator('[data-view="overview"]').click();
+
+    const card = page.locator('[data-testid="overview-agents"]');
+    await expect(card).toBeVisible();
+    await expect(card.locator('[data-testid="overview-agent"]')).toHaveCount(2);
+    await expect(card).toContainText("desk-worker-1");
+    await expect(card).toContainText("live");
   });
 });

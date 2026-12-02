@@ -193,7 +193,8 @@ export function ServiceMapView() {
   // to centre a search hit or fit a focused drawing where it can be seen, so
   // the panel reports its height whenever it changes.
   const [panelHeight, setPanelHeight] = useState(0);
-  const onPanelLayout = useCallback((height: number, open: boolean) => {
+  // Which kind the legend is spotlighting: null means "show the whole graph".
+  const [kindFilter, setKindFilter] = useState<string | null>(null);  const onPanelLayout = useCallback((height: number, open: boolean) => {
     setPanelHeight((previous) => {
       const next = open ? height : 0;
       return previous === next ? previous : next;
@@ -255,18 +256,39 @@ export function ServiceMapView() {
           {workloads} {t("workloads")} · {services} {t("services")} · {map.edges.length}{" "}
           {t("edges")} · {formatCount(totalConnections)} {t("new connections")}
         </span>
-        <span className="flex items-center gap-1">
+        <button
+          type="button"
+          className="flex items-center gap-1 rounded px-1 outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+          aria-pressed={kindFilter === "workload"}
+          data-testid="map-kind-workload"
+          onClick={() => setKindFilter((current) => (current === "workload" ? null : "workload"))}
+          title={t("Spotlight the workloads")}
+        >
           <LegendSwatch kind="workload" />
           {t("workload")}
-        </span>
-        <span className="flex items-center gap-1">
+        </button>
+        <button
+          type="button"
+          className="flex items-center gap-1 rounded px-1 outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+          aria-pressed={kindFilter === "service"}
+          data-testid="map-kind-service"
+          onClick={() => setKindFilter((current) => (current === "service" ? null : "service"))}
+          title={t("Spotlight the ClusterIP services")}
+        >
           <LegendSwatch kind="service" />
           ClusterIP
-        </span>
-        <span className="flex items-center gap-1">
+        </button>
+        <button
+          type="button"
+          className="flex items-center gap-1 rounded px-1 outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+          aria-pressed={kindFilter === "external"}
+          data-testid="map-kind-external"
+          onClick={() => setKindFilter((current) => (current === "external" ? null : "external"))}
+          title={t("Spotlight the external destinations")}
+        >
           <LegendSwatch kind="external" />
           {t("external")}
-        </span>
+        </button>
         {/* A divider, because the swatches before it describe nodes and the
             samples after it describe the lines between them: two different
             questions that would otherwise read as one long row. */}
@@ -430,6 +452,7 @@ export function ServiceMapView() {
           onFocusChange={setFocus}
           center={center}
           highlight={highlight}
+          highlightKind={kindFilter}
           insetBottom={panelHeight}
         />
       </div>

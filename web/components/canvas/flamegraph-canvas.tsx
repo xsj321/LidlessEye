@@ -1,11 +1,12 @@
 "use client";
 
-import { useCallback } from "react";
+import { useCallback, useEffect } from "react";
 import type { ReactNode } from "react";
 
 import { GraphWorkspace } from "@/components/analysis/graph-workspace";
-import { Flamegraph } from "@/lib/canvas/flamegraph";
+import { Flamegraph, setFlamegraphPalette } from "@/lib/canvas/flamegraph";
 import type { RendererFactory } from "@/lib/analysis/renderer";
+import { useSettings } from "@/lib/settings";
 import type { DiffPayload, FlamegraphPayload } from "@/lib/types";
 
 /**
@@ -30,8 +31,19 @@ export function FlamegraphCanvas({
   header?: ReactNode;
 }) {
   const stable = useCallback(createFlamegraph, []);
+  const settings = useSettings();
+  const palette = settings.flamegraphPalette;
+
+  // The renderer reads the palette module-level (it caches per-frame colours),
+  // so it has to be in place before the canvas paints. The shell is keyed on
+  // the palette below, which rebuilds the renderer with a fresh colour cache.
+  useEffect(() => {
+    setFlamegraphPalette(palette);
+  }, [palette]);
+
   return (
     <GraphWorkspace
+      key={palette}
       payload={payload}
       createRenderer={stable}
       fileStem={fileStem}

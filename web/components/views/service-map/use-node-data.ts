@@ -142,6 +142,22 @@ const MAX_ENTRIES = 24;
 
 const baseCache = new Map<string, BaseData>();
 const profileCache = new Map<string, ProfileData>();
+/**
+ * Tops fetched ahead of a type switch.
+ *
+ * Opening the panel already costs a history request; asking for every type's
+ * ranking in the background makes the dropdown feel instant when the reader
+ * goes looking for the heap type that actually has data.
+ */
+const prefetchedTops = new Map<string, TopPayload | null>();
+/**
+ * Flamegraphs are the one expensive query in the panel, and the relative
+ * window moves with every auto-refresh tick. Caching the last answer for a
+ * minute means a 30 s refresh no longer recomputes (and re-layouts) the same
+ * graph; the window only advances the data by one bucket anyway.
+ */
+const FLAMEGRAPH_TTL_MS = 60_000;
+const flameCache = new Map<string, { at: number; payload: FlamegraphPayload | null }>();
 
 function cachePut<T>(cache: Map<string, T>, key: string, value: T) {
   if (cache.size >= MAX_ENTRIES) {
@@ -260,6 +276,22 @@ export function useNodeData(
             ? current
             : defaultProfileType(value.units),
         );
+        // Warm every other ranking so switching the dropdown does not start
+        // from a spinner. The flamegraph stays on demand — it is the expensive
+        // one, and the tabs above it are what people scan.
+        for (const unit of value.units) {
+          const profileKey = `${key}|${unit.name}`;
+          if (profileCache.has(profileKey) || prefetchedTops.has(profileKey)) continue;
+          api
+            .top(
+              { ...params, profile_type: unit.name, selector, limit: 12 },
+              signal,
+            )
+            .then((top) => {
+              if (!signal.aborted) prefetchedTops.set(profileKey, top);
+            })
+            .catch(() => undefined);
+        }
       })
       .catch((err: unknown) => {
         if (signal.aborted) return;
@@ -297,16 +329,25 @@ export function useNodeData(
     setProfileData(null);
 
     const load = async (): Promise<ProfileData> => {
+      const cachedFlame = flameCache.get(profileKey);
+      const freshFlame =
+        cachedFlame && Date.now() - cachedFlame.at < FLAMEGRAPH_TTL_MS
+          ? Promise.resolve(cachedFlame.payload)
+          : api
+              .flamegraph(
+                { ...params, max_nodes: settingsStore.getSnapshot().flamegraphMaxNodes },
+                signal,
+              )
+              .then((result) => {
+                const payload = result.total ? result : null;
+                flameCache.set(profileKey, { at: Date.now(), payload });
+                return payload;
+              })
+              .catch(() => null);
       const [profile, top, flamegraph] = await Promise.all([
         api.timeseries(params, signal),
         api.top({ ...params, limit: 12 }, signal).catch(() => null),
-        api
-          .flamegraph(
-            { ...params, max_nodes: settingsStore.getSnapshot().flamegraphMaxNodes },
-            signal,
-          )
-          .then((result) => (result.total ? result : null))
-          .catch(() => null),
+        freshFlame,
       ]);
       return { profile, top, flamegraph };
     };
@@ -327,15 +368,28 @@ export function useNodeData(
     return () => controller.abort();
   }, [key, node, selector, profileType, window.from, window.until]);
 
+  // A node whose window has no rows in `profile_types` still supports the CPU
+  // question: offer that rather than a disabled "none" selector.
+  const units: ProfileUnit[] = base
+    ? base.units.length
+      ? base.units
+      : selector
+        ? CPU_TYPES.map((name) => ({ name, unit: "nanoseconds" }))
+        : []
+    : [];
+  const top =
+    profileData?.top ??
+    (profileType ? prefetchedTops.get(`${key}|${profileType}`) ?? null : null);
+
   return {
     history: base?.history ?? null,
     dnsHistory: base?.dnsHistory ?? null,
     instances: base?.instances ?? [],
     containers: base?.containers ?? [],
     profileType,
-    units: base?.units ?? [],
+    units,
     profile: profileData?.profile ?? null,
-    top: profileData?.top ?? null,
+    top,
     flamegraph: profileData?.flamegraph ?? null,
     loading: baseLoading || Boolean(profileType && profileLoading),
     profileLoading,

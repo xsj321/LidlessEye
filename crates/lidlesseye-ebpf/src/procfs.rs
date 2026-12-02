@@ -135,9 +135,6 @@ pub fn kubernetes_labels(cgroup: &str) -> BTreeMap<String, String> {
             break;
         }
     }
-    if cgroup.contains("/kubepods") || cgroup.contains("kubepods-") {
-        labels.insert("k8s_container".to_string(), "true".to_string());
-    }
     labels
 }
 
@@ -308,11 +305,9 @@ mod tests {
         assert_eq!(parse_pod_uid(cg), None);
         let labels = kubernetes_labels(cg);
         assert!(!labels.contains_key("k8s_pod_uid"));
-        // It is still a container, which is what the other labels say.
-        assert_eq!(
-            labels.get("k8s_container").map(String::as_str),
-            Some("true")
-        );
+        // Container-ness is carried by the QoS class, not by a constant marker
+        // label: `k8s_container=true` added a series dimension with one value.
+        assert!(!labels.contains_key("k8s_container"));
         assert_eq!(
             labels.get("k8s_qos_class").map(String::as_str),
             Some("burstable")

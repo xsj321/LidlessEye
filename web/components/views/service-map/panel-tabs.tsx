@@ -95,7 +95,9 @@ function ProfileSelect({
       <span>{label}</span>
       <select
         value={current}
-        disabled={options.length < 2}
+        // A single option is still worth rendering as a selector: disabling it
+        // made the tab look broken when the node had exactly one profile type.
+        disabled={options.length === 0}
         aria-label={label}
         data-testid={testId}
         onChange={(event) => onChange(event.target.value)}
@@ -1144,55 +1146,55 @@ export function ProfilingTab({ node, data }: TabProps) {
         />
       </StatRow>
 
-      <div className="grid gap-3 xl:grid-cols-2">
-        <Section title="Hottest functions" hint={data.profileType ?? "selected profile"}>
-          {items.length ? (
-            <RankingChart
-              items={items}
-              format={(value) => formatValue(value, unit)}
-              color="#f2a65a"
-              height={Math.min(320, Math.max(120, items.length * 22))}
-              limit={12}
-              description={`Top 12 functions by exclusive ${data.profileType ?? "profile"} value, in ${unit}.`}
-              testId="map-chart-top"
-            />
-          ) : (
-            <Missing
-              icon={<Flame className="size-4" />}
-              title="No stacks matched this node"
-              hint="The map and the profiles are joined by labels; if the agent could not resolve a pod to a workload, this tab stays empty while the flamegraph may still have data."
-            />
-          )}
-        </Section>
+      {/* One section per row: side by side, the ranking squeezed the flamegraph
+          to half the sheet and its internal zoom then clipped the graph. Each
+          now gets the full width, and the flamegraph box is tall enough that a
+          normal graph is readable without scrolling. */}
+      <Section title="Hottest functions" hint={data.profileType ?? "selected profile"}>
+        {items.length ? (
+          <RankingChart
+            items={items}
+            format={(value) => formatValue(value, unit)}
+            color="#f2a65a"
+            height={Math.min(320, Math.max(120, items.length * 22))}
+            limit={12}
+            description={`Top 12 functions by exclusive ${data.profileType ?? "profile"} value, in ${unit}.`}
+            testId="map-chart-top"
+          />
+        ) : (
+          <Missing
+            icon={<Flame className="size-4" />}
+            title="No stacks matched this node"
+            hint="The map and the profiles are joined by labels; if the agent could not resolve a pod to a workload, this tab stays empty while the flamegraph may still have data."
+          />
+        )}
+      </Section>
 
-        <Section
-          title="Flamegraph"
-          hint={filters ? `this node only · ${data.profileType ?? "no type"}` : "no profiles behind this node"}
-        >
-          {data.loading ? (
-            <Skeleton className="h-48 w-full rounded-md" data-testid="map-profile-flamegraph-loading" />
-          ) : data.flamegraph ? (
-            // The same canvas the full Flamegraph view uses, so search, zoom and
-            // the hover tooltip behave identically — only the selector is scoped
-            // to this node. It sits beside the ranking instead of below it: the
-            // drawer is a bottom sheet, and a section stacked underneath the
-            // ranking fell past the fold every time. The box has a height of its
-            // own because the canvas sizes to its scroll container.
-            <div
-              data-testid="map-profile-flamegraph"
-              className="h-[240px] w-full overflow-hidden rounded-md border"
-            >
-              <FlamegraphCanvas payload={data.flamegraph} />
-            </div>
-          ) : (
-            <Missing
-              icon={<Flame className="size-4" />}
-              title="No stacks for this node in the window"
-              hint="The flamegraph asks for the same profile type and selector as the ranking beside it. Widen the range or check that the agent resolved this workload's labels."
-            />
-          )}
-        </Section>
-      </div>
+      <Section
+        title="Flamegraph"
+        hint={filters ? `this node only · ${data.profileType ?? "no type"}` : "no profiles behind this node"}
+      >
+        {data.loading ? (
+          <Skeleton className="h-48 w-full rounded-md" data-testid="map-profile-flamegraph-loading" />
+        ) : data.flamegraph ? (
+          // The same canvas the full Flamegraph view uses, so search, zoom and
+          // the hover tooltip behave identically — only the selector is scoped
+          // to this node. The box has a height of its own because the canvas
+          // sizes to its scroll container.
+          <div
+            data-testid="map-profile-flamegraph"
+            className="h-[320px] w-full overflow-hidden rounded-md border"
+          >
+            <FlamegraphCanvas payload={data.flamegraph} />
+          </div>
+        ) : (
+          <Missing
+            icon={<Flame className="size-4" />}
+            title="No stacks for this node in the window"
+            hint="The flamegraph asks for the same profile type and selector as the ranking beside it. Widen the range or check that the agent resolved this workload's labels."
+          />
+        )}
+      </Section>
 
       {filters ? (
         <div className="flex flex-col gap-2">

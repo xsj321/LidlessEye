@@ -131,9 +131,12 @@ export function Dashboard() {
           </div>
         </header>
 
-        <Toolbar />
-        <FilterBar />
-        <TimeBar />
+        {/* The Memory page has its own toolbar, search and time controls, and
+            the service map draws its own legend. Rendering the global filter
+            strip there crowded out the table for no use. */}
+        {state.view !== "memory" ? <Toolbar /> : null}
+        {state.view !== "memory" && state.view !== "servicemap" ? <FilterBar /> : null}
+        {state.view !== "memory" ? <TimeBar /> : null}
         <Banner />
 
         <main

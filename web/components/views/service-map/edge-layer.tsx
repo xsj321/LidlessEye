@@ -156,6 +156,12 @@ export interface EdgeLayerProps {
   hoveredEdge?: string | null;
   /** Node under the pointer; its hops brighten even when no line is hovered. */
   hoveredNode?: string | null;
+  /**
+   * Kind to keep in the foreground. Lines that touch no node of this kind fade
+   * to a hint, which is the "workloads only" / "external only" reading of a
+   * dense map without hiding the rest of the topology.
+   */
+  highlightKind?: string | null;
   onHoverEdge?: (key: string | null) => void;
   /**
    * World rectangle currently on screen. Labels are placed only for edges
@@ -281,6 +287,7 @@ export function EdgeLayer({
   kinds,
   hoveredEdge,
   hoveredNode,
+  highlightKind,
   onHoverEdge,
   labelArea,
   width,
@@ -394,6 +401,11 @@ export function EdgeLayer({
         const emphasis = Boolean(lit || (selected && touched && !warn));
         const width = muted ? 1.2 : edgeWidth(rate, edge.tx_bytes ?? 0, emphasis);
         const alpha = muted ? 0.62 : !context ? 0.16 : touched ? (emphasis ? 1 : 0.9) : 0.4;
+        const offKind =
+          highlightKind != null &&
+          kinds?.get(edge.client) !== highlightKind &&
+          kinds?.get(edge.server) !== highlightKind;
+        const finalAlpha = offKind ? Math.min(alpha, 0.12) : alpha;
         const head = undirected ? null : arrowHead(path, width);
         return (
           <g key={key}>
@@ -426,7 +438,7 @@ export function EdgeLayer({
               // a fat line competes with the card it points at. The floor is
               // thick enough to see at fit zoom on a dark surface.
               strokeWidth={width}
-              strokeOpacity={alpha}
+              strokeOpacity={finalAlpha}
               // Butt, not round: the stroke stops at the head's base, and a
               // round cap would bulge out past it and read as a second shape.
               strokeLinecap="butt"
@@ -449,7 +461,7 @@ export function EdgeLayer({
                 fill="none"
                 stroke={stroke}
                 strokeWidth={width}
-                strokeOpacity={alpha}
+                strokeOpacity={finalAlpha}
                 strokeLinecap="butt"
                 style={{ transition: "opacity 150ms ease, stroke 150ms ease" }}
               />
@@ -459,7 +471,7 @@ export function EdgeLayer({
                 d={head.head}
                 data-head={key}
                 fill={stroke}
-                fillOpacity={alpha}
+                fillOpacity={finalAlpha}
                 stroke="none"
                 style={{ transition: "fill-opacity 150ms ease, fill 150ms ease" }}
               />

@@ -230,6 +230,7 @@ export function FilterBar() {
     <div
       className="flex flex-wrap items-center gap-2 border-b px-3 py-1.5"
       id="filters"
+      data-testid="filter-bar"
       data-selector={selector}
     >
       {/* Without a label this row reads as debris under the query bar; naming

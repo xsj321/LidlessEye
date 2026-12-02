@@ -14,7 +14,7 @@
 // walking the graph one hop at a time is the common path, and every tab
 // re-queries for the node now in focus.
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { PointerEvent as ReactPointerEvent, KeyboardEvent as ReactKeyboardEvent } from "react";
 import { createPortal } from "react-dom";
 import { ChevronLeft, ChevronRight, Crosshair, GripHorizontal, GripVertical, X } from "lucide-react";
@@ -35,7 +35,8 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useT } from "@/lib/i18n";
 import { api } from "@/lib/api";
 import { KIND, healthTone, nodeLabel } from "@/lib/servicemap-graph";
-import type { ServiceMapEdge, ServiceMapNode } from "@/lib/types";
+import { iso } from "@/lib/time";
+import type { ServiceInstance, ServiceMapEdge, ServiceMapNode } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 import { Neighborhood } from "./neighborhood";
@@ -375,6 +376,61 @@ export function NodePanel({
         : current
     : null;
 
+  // The map payload carries counts, not pod names, so the neighbourhood used to
+  // draw every workload as one card. Fetch one hop's details and hand the
+  // drawing a node map that knows its pods; a daemonset with eleven pods then
+  // shows eleven cards, which is the point of opening its neighbourhood.
+  const neighbourIds = useMemo(() => {
+    if (!current) return [];
+    const ids = new Set<string>();
+    for (const edge of edges) {
+      if (edge.server === current.id) ids.add(edge.client);
+      if (edge.client === current.id) ids.add(edge.server);
+    }
+    return [...ids].filter((id) => nodes.has(id));
+  }, [current, edges, nodes]);
+
+  const [neighbourDetail, setNeighbourDetail] = useState<
+    Record<string, { instances: ServiceInstance[]; containers: string[] }>
+  >({});
+
+  useEffect(() => {
+    if (!current || !open) return;
+    const controller = new AbortController();
+    const params = { from: iso(range.from), until: iso(range.until), buckets: 72 };
+    for (const id of neighbourIds) {
+      if (neighbourDetail[id]) continue;
+      api
+        .serviceMapHistory({ ...params, node: id }, controller.signal)
+        .then((payload) => {
+          const instances = payload.instances ?? [];
+          if (controller.signal.aborted || instances.length === 0) return;
+          setNeighbourDetail((previous) => ({
+            ...previous,
+            [id]: { instances, containers: payload.containers ?? [] },
+          }));
+        })
+        .catch(() => undefined);
+    }
+    return () => controller.abort();
+  }, [current, open, neighbourIds, neighbourDetail, range.from, range.until]);
+
+  const nodesWithDetail = useMemo(() => {
+    const merged = new Map(nodes);
+    if (current && detailed) {
+      merged.set(current.id, {
+        ...(nodes.get(current.id) ?? detailed),
+        instances: detailed.instances ?? [],
+        containers: detailed.containers ?? [],
+      });
+    }
+    for (const [id, extra] of Object.entries(neighbourDetail)) {
+      const base = merged.get(id);
+      if (base) merged.set(id, { ...base, ...extra });
+    }
+    return merged;
+  }, [nodes, current, detailed, neighbourDetail]);
+
   const tabProps: TabProps | null = current
     ? { node: detailed ?? current, data, inbound, outbound, windowSec, nodes, onSelect }
     : null;
@@ -481,18 +537,23 @@ export function NodePanel({
             {/* Memory profiling is a per-workload decision with a cost the
                 operator should see before it is switched on, so the switch
                 asks first and says what it does. */}
-            <Button
-              variant={collapsed ? "ghost" : "secondary"}
-              size="xs"
-              data-testid="map-neighborhood-toggle"
-              aria-pressed={!collapsed}
-              aria-label={collapsed ? t("Show the neighbourhood") : t("Fold the neighbourhood")}
-              title={collapsed ? t("Show the neighbourhood") : t("Fold the neighbourhood")}
-              onClick={() => setCollapsed((value) => !value)}
-              className="shrink-0"
-            >
-              {collapsed ? <ChevronRight /> : <ChevronLeft />}
-            </Button>
+            {/* The folding control lives next to the thing it folds; when the
+                pane is hidden the only affordance left is this header button,
+                so it appears exactly then. */}
+            {collapsed ? (
+              <Button
+                variant="ghost"
+                size="xs"
+                data-testid="map-neighborhood-toggle"
+                aria-pressed={false}
+                aria-label={t("Show the neighbourhood")}
+                title={t("Show the neighbourhood")}
+                onClick={() => setCollapsed(false)}
+                className="shrink-0"
+              >
+                <ChevronRight />
+              </Button>
+            ) : null}
             <Button
               variant={memoryOn ? "secondary" : "ghost"}
               size="xs"
@@ -548,10 +609,27 @@ export function NodePanel({
                 className="relative flex min-h-0 min-w-0 flex-col border-r"
                 style={{ width: `${Math.round(split * 100)}%` }}
               >
+                <div className="flex items-center justify-between border-b px-3 py-1">
+                  <span className="text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
+                    {t("Neighbours")}
+                  </span>
+                  <Button
+                    variant="ghost"
+                    size="xs"
+                    data-testid="map-neighborhood-toggle"
+                    aria-pressed={true}
+                    aria-label={t("Fold the neighbourhood")}
+                    title={t("Fold the neighbourhood")}
+                    onClick={() => setCollapsed(true)}
+                    className="h-6 w-6 p-0"
+                  >
+                    <ChevronLeft />
+                  </Button>
+                </div>
                 <div className="min-h-0 flex-1 overflow-auto px-3 py-2">
                   <Neighborhood
                     node={detailed ?? current}
-                    nodes={nodes}
+                    nodes={nodesWithDetail}
                     edges={edges}
                     windowSec={windowSec}
                     onSelect={onSelect}

@@ -37,6 +37,38 @@ const ZOOM_MS = 260;
 // name, which is what makes the same frame recognisable across two views.
 const HUES = [190, 200, 210, 220, 232, 245, 258, 270, 285, 300];
 
+/** Colour schemes offered in Settings; `cool` is the historical look. */
+export type FlamegraphPalette = "cool" | "warm" | "mono" | "vivid";
+
+const PALETTE_HUES: Record<FlamegraphPalette, readonly number[]> = {
+  // Cool hues have to stay cool — a warm frame would read as a diff finding.
+  cool: HUES,
+  // Warm hues for readers who separate "trunk" from "leaves" by temperature.
+  warm: [8, 18, 28, 38, 48, 58, 68, 78, 88, 98],
+  // A single desaturated hue: the height and the label carry the meaning.
+  mono: [220],
+  // Wider hue wheel and stronger saturation: adjacent frames never blend.
+  vivid: [0, 35, 70, 105, 140, 175, 210, 245, 280, 315],
+};
+
+const PALETTE_SATURATION: Record<FlamegraphPalette, number> = {
+  cool: 62,
+  warm: 58,
+  mono: 12,
+  vivid: 78,
+};
+
+let activePalette: FlamegraphPalette = "cool";
+
+/** Choose the palette used by every renderer created afterwards. */
+export function setFlamegraphPalette(palette: FlamegraphPalette): void {
+  activePalette = palette;
+}
+
+export function getFlamegraphPalette(): FlamegraphPalette {
+  return activePalette;
+}
+
 const easeOutCubic = (t: number) => 1 - (1 - t) ** 3;
 const easeInOutCubic = (t: number) =>
   t < 0.5 ? 4 * t ** 3 : 1 - (-2 * t + 2) ** 3 / 2;
@@ -62,18 +94,17 @@ function hashString(text: string): number {
 
 function frameColor(name: string, depth: number): string {
   const hash = hashString(name);
-  // Cool hues have to stay cool — a warm frame would read as a diff finding —
-  // but 34–48 % lightness on a near-black canvas left the fills as smudges
-  // barely separated from the grooves between rows. 48–58 % keeps the labels
-  // legible while giving each frame an edge; the hue still derives from the
-  // name, so the same function keeps the same colour across views.
-  const hue = HUES[hash % HUES.length] + (depth % 3) * 1.5;
+  // The hue still derives from the name, so the same function keeps the same
+  // colour across views (and the diff view keeps its red/green convention).
+  const hues = PALETTE_HUES[activePalette];
+  const spread = activePalette === "mono" ? 0 : (depth % 3) * 1.5;
+  const hue = hues[hash % hues.length] + spread;
   // Measured, not guessed: with the label ink at rgba(12, 10, 8, 0.92) the
   // old 48–58 % band bottoms out at 2.26:1 on the blue end, which fails the
   // WCAG AA 4.5:1 floor for text. 66–76 % measures 5.02:1 in the worst case
   // (hue 245) and still keeps cool hues apart from the warm diff colours.
-  const light = 66 + ((hash >> 8) % 11);
-  return `hsl(${hue} 62% ${light}%)`;
+  const light = activePalette === "mono" ? 58 + ((hash >> 8) % 9) : 66 + ((hash >> 8) % 11);
+  return `hsl(${hue} ${PALETTE_SATURATION[activePalette]}% ${light}%)`;
 }
 
 export interface Crumb {

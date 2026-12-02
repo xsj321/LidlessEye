@@ -6,6 +6,46 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html): the
 `0.x` series may still change the HTTP surface between minor versions, and the
 Rust API follows the same rule.
 
+## [0.4.42] - 2026-12-02
+
+### Added
+
+- The service map legend is a spotlight: clicking Workloads, ClusterIP or
+  External keeps that kind at full strength and fades everything else, which
+  makes one layer of a crowded map readable without filtering it away.
+- The Overview page lists the agents that reported in the selected window, with
+  a live/stale badge measured against the newest row (not the wall clock), so a
+  node that went silent after a rollout stands out.
+- The Memory page has its own search box and pagination, and no longer draws the
+  profile selector, the time bar or the filter bar: those only resized the table
+  they were sitting above.
+- Settings gained a Flamegraph palette (Cool, Warm, Monochrome, High contrast),
+  applied to the canvas and the exported SVG.
+- Entering the service map preloads each profile type's ranking, so switching
+  the Profiling tab's selector does not start from a spinner.
+
+### Changed
+
+- Hottest functions and the flamegraph in the upstream/downstream sheet stack in
+  their own full-width rows instead of sharing a row; the flamegraph keeps a
+  fixed 320 px height so its canvas can lay itself out.
+- The Profiling tab's selector defaults to the node's CPU type and stays
+  clickable when a node has exactly one profile type, instead of showing a
+  disabled "none".
+- The upstream/downstream drawing may scale down to 22 % before clipping, and
+  the sheet asks the server for every neighbour's pod list, so a daemonset draws
+  one card per pod.
+- The Neighbours fold button now sits in the Neighbours pane header, next to the
+  drawing it folds.
+- Flamegraphs are cached for a minute: an auto-refresh tick no longer recomputes
+  the same graph just because the relative window moved by a few seconds.
+
+### Fixed
+
+- `k8s_container` is no longer emitted. Its only value was `true`, so it added a
+  constant dimension to every container series without telling anyone anything
+  a `k8s_pod_uid` or a QoS class did not already say.
+
 ## [0.4.41] - 2026-12-02
 
 ### Added

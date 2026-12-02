@@ -36,6 +36,25 @@ export function OverviewView() {
   const { stats, types, series } = overview;
   const store = stats.store ?? {};
 
+  // One row per node that reported anything in the window. The agent stamps
+  // every profile with its hostname, so the label map is the fleet list; a node
+  // that fell silent is exactly what an operator needs to see after a rollout.
+  const agents = new Map<string, { last: number; series: number }>();
+  let newest = 0;
+  for (const row of series) {
+    newest = Math.max(newest, row.end_ns ?? 0);
+    const name = row.labels?.node;
+    if (!name) continue;
+    const current = agents.get(name) ?? { last: 0, series: 0 };
+    agents.set(name, {
+      last: Math.max(current.last, row.end_ns ?? 0),
+      series: current.series + 1,
+    });
+  }
+  const agentRows = [...agents.entries()]
+    .map(([name, value]) => ({ name, ...value }))
+    .sort((a, b) => b.last - a.last);
+
   const cards: Array<{ k: string; v: string; s: string }> = [
     {
       k: "Uptime",
@@ -102,6 +121,50 @@ export function OverviewView() {
               </CardContent>
             </Card>
           ))}
+        </div>
+      ) : null}
+
+      {agentRows.length ? (
+        <div className="rounded-lg border" data-testid="overview-agents">
+          <div className="flex items-center gap-2 border-b px-3 py-2">
+            <h2 className="text-xs font-medium">Agents</h2>
+            <span className="flex-1" />
+            <span className="text-[11px] text-faint">
+              {agentRows.length} node{agentRows.length === 1 ? "" : "s"} reported in this range
+            </span>
+          </div>
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>Node</TableHead>
+                <TableHead>Status</TableHead>
+                <TableHead>Series</TableHead>
+                <TableHead className="text-right">Last report</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {agentRows.map((agent) => {
+                // "Live" is relative to the newest row in the range, not to the
+                // wall clock: looking at yesterday's window must not label a
+                // healthy fleet as silent.
+                const live = newest - agent.last < 120_000_000_000;
+                return (
+                  <TableRow key={agent.name} data-testid="overview-agent">
+                    <TableCell className="font-mono text-xs">{agent.name}</TableCell>
+                    <TableCell>
+                      <Badge variant={live ? "secondary" : "outline"} className="text-[10px]">
+                        {live ? "live" : "stale"}
+                      </Badge>
+                    </TableCell>
+                    <TableCell className="font-mono text-xs">{formatCount(agent.series)}</TableCell>
+                    <TableCell className="text-right text-[11px] whitespace-nowrap text-muted-foreground">
+                      {formatRelative(agent.last)}
+                    </TableCell>
+                  </TableRow>
+                );
+              })}
+            </TableBody>
+          </Table>
         </div>
       ) : null}
 

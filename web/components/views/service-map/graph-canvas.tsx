@@ -102,6 +102,8 @@ export interface ServiceGraphProps {
    * centring have to aim at the part that can be seen.
    */
   insetBottom?: number;
+  /** Kind kept in the foreground: the rest of the map steps back. */
+  highlightKind?: string | null;
   testId?: string;
 }
 
@@ -126,6 +128,7 @@ export function ServiceGraph({
   center,
   highlight,
   insetBottom = 0,
+  highlightKind = null,
   testId,
 }: ServiceGraphProps) {
   const { edgeLabels, labelZoom } = useSettings();
@@ -498,6 +501,7 @@ export function ServiceGraph({
           kinds={kinds}
           hoveredEdge={hoverEdge}
           hoveredNode={hoverNode}
+          highlightKind={highlightKind}
           onHoverEdge={setHoverEdge}
           labelArea={labelArea}
           testId="map-edges"
@@ -520,7 +524,7 @@ export function ServiceGraph({
               cpuMax={cpuMax}
               windowSec={windowSec}
               selected={node.id === selected}
-              dimmed={!incident}
+              dimmed={!incident || (highlightKind ? node.kind !== highlightKind : false)}
               hovered={node.id === hoverNode}
               matched={highlight ? highlight.has(node.id) : false}
               onHover={setHoverNode}

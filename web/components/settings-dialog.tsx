@@ -34,6 +34,7 @@ import { RANGES } from "@/lib/time";
 import { dashboardStore } from "@/lib/store";
 import {
   BUCKET_OPTIONS,
+  FLAMEGRAPH_PALETTES,
   MAX_AUTO_REFRESH_MS,
   MAX_NODES_OPTIONS,
   MIN_AUTO_REFRESH_MS,
@@ -308,6 +309,25 @@ export function SettingsDialog({ collapsed = false }: { collapsed?: boolean }) {
               format={(value) => String(value)}
               onChange={(value) => update({ histogramBuckets: value })}
             />
+          </Row>
+          <Row label={t("Flamegraph palette")}>
+            <Select
+              value={settings.flamegraphPalette}
+              onValueChange={(value) =>
+                update({ flamegraphPalette: value as Settings["flamegraphPalette"] })
+              }
+            >
+              <SelectTrigger id="settings-palette" className="h-7 w-40 text-xs">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {FLAMEGRAPH_PALETTES.map((entry) => (
+                  <SelectItem key={entry.value} value={entry.value}>
+                    {t(entry.label)}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
           </Row>
         </div>
 

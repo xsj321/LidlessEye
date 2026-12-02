@@ -4,6 +4,7 @@ import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
 import { Coffee, Cpu, Boxes, RefreshCw } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import {
   Table,
@@ -195,6 +196,24 @@ export function MemoryView() {
     return [...base, ...missing, ...goMissing];
   }, [data, directives, mapNodes]);
 
+  // The list is a directory, not a feeding chart: with a hundred workloads the
+  // interesting row is found by typing part of its name. Pagination keeps the
+  // table to a height an operator can scan without scrolling past headers.
+  const [query, setQuery] = useState("");
+  const [page, setPage] = useState(0);
+  const filtered = useMemo(() => {
+    const needle = query.trim().toLowerCase();
+    if (!needle) return rows;
+    return rows.filter((row) => row.workload.toLowerCase().includes(needle));
+  }, [rows, query]);
+  const pageSize = 25;
+  const pageCount = Math.max(1, Math.ceil(filtered.length / pageSize));
+  const current = Math.min(page, pageCount - 1);
+  const visible = filtered.slice(current * pageSize, (current + 1) * pageSize);
+  useEffect(() => {
+    setPage(0);
+  }, [query]);
+
   const toggleGoHeap = useCallback(
     async (row: MemoryCoverageRow, enabled: boolean) => {
       setToggling(row.workload);
@@ -278,7 +297,48 @@ export function MemoryView() {
           : ""}
       </p>
 
-      <h3 className="text-xs font-medium text-muted-foreground">Profiles (L1)</h3>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="text-xs font-medium text-muted-foreground">Profiles (L1)</h3>
+        <div className="flex items-center gap-2">
+          <Input
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            placeholder="Filter workloads…"
+            aria-label="Filter workloads"
+            data-testid="memory-search"
+            className="h-7 w-52 text-xs"
+          />
+          <span className="whitespace-nowrap font-mono text-[11px] text-muted-foreground">
+            {filtered.length === 0
+              ? "0"
+              : `${current * pageSize + 1}–${Math.min(
+                  filtered.length,
+                  (current + 1) * pageSize,
+                )}`}{" "}
+            / {filtered.length}
+          </span>
+          <Button
+            variant="outline"
+            size="xs"
+            onClick={() => setPage(Math.max(0, current - 1))}
+            disabled={current === 0}
+            aria-label="Previous page"
+            data-testid="memory-pager-prev"
+          >
+            Prev
+          </Button>
+          <Button
+            variant="outline"
+            size="xs"
+            onClick={() => setPage(Math.min(pageCount - 1, current + 1))}
+            disabled={current >= pageCount - 1}
+            aria-label="Next page"
+            data-testid="memory-pager-next"
+          >
+            Next
+          </Button>
+        </div>
+      </div>
       <Table>
         <TableHeader>
           <TableRow>
@@ -301,7 +361,7 @@ export function MemoryView() {
           </TableRow>
         </TableHeader>
         <TableBody>
-          {rows.map((row) => (
+          {visible.map((row) => (
             <Fragment key={row.workload}>
               <TableRow
                 data-testid="memory-row"
@@ -404,12 +464,12 @@ export function MemoryView() {
               ) : null}
             </Fragment>
           ))}
-          {!rows.length && !loading ? (
+          {!visible.length && !loading ? (
             <TableRow>
               <TableCell colSpan={14} className="text-xs text-muted-foreground">
-                No workload reports memory in this window. Switch the Go heap on
-                for a Go workload with the switch above, or from the service map,
-                and its heap will show up here.
+                {query.trim()
+                  ? `No workload matches “${query.trim()}”.`
+                  : "No workload reports memory in this window. Switch the Go heap on for a Go workload with the switch above, or from the service map, and its heap will show up here."}
               </TableCell>
             </TableRow>
           ) : null}

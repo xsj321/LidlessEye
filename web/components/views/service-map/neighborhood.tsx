@@ -57,7 +57,7 @@ const SIZE = {
   maxCard: 300,
 };
 
-const ZOOM = { min: 0.5, max: 2.4, step: 1.22 };
+const ZOOM = { min: 0.22, max: 2.4, step: 1.22 };
 /** Width reserved outside a column for the arcs between two of its cards. */
 const ARC_ROOM = 72;
 /** The first lane's bow, and the gap between lanes. */
