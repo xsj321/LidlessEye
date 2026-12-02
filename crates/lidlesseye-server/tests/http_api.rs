@@ -73,6 +73,19 @@ async fn call(
     (status, value)
 }
 
+/// `GET` helper returning the raw body, for streamed responses.
+async fn get_raw(app: &Router, uri: &str) -> (StatusCode, Vec<u8>) {
+    let request = Request::builder()
+        .method("GET")
+        .uri(uri)
+        .body(Body::empty())
+        .unwrap();
+    let response = app.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    (status, bytes.to_vec())
+}
+
 async fn call_as(
     app: &Router,
     method: &str,
@@ -1405,6 +1418,42 @@ async fn one_invalid_report_does_not_reject_the_upload() {
     .await;
     assert_eq!(status, StatusCode::OK, "{graph}");
     assert_eq!(graph["total"], 1_000_000_000i64);
+}
+
+/// The streamed flamegraph is the single-shot tree, one `meta` line and then
+/// `nodes` batches; reassembling the batches must give the same node count.
+#[tokio::test]
+async fn the_streamed_flamegraph_reassembles_the_same_tree() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = router(dir.path()).await;
+
+    let (status, body) = call(
+        &app,
+        "POST",
+        "/ingest",
+        Some(json!({ "reports": [report("checkout", "cpu", 1_000_000_000)] })),
+        &[],
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let (status, bytes) = get_raw(&app, "/api/v1/flamegraph/stream?from=now-1h&type=cpu").await;
+    assert_eq!(status, StatusCode::OK);
+    let text = String::from_utf8(bytes).expect("the stream is UTF-8 JSON lines");
+    let mut lines = text.lines();
+    let meta: Value = serde_json::from_str(lines.next().expect("a meta line")).unwrap();
+    assert_eq!(meta["meta"]["total"], 1_000_000_000i64);
+    assert_eq!(meta["meta"]["unit"], "nanoseconds");
+
+    let mut names = 0usize;
+    let mut levels = 0usize;
+    for line in lines {
+        let event: Value = serde_json::from_str(line).unwrap();
+        names += event["nodes"]["names"].as_array().unwrap().len();
+        levels += event["nodes"]["levels"].as_array().unwrap().len();
+    }
+    assert_eq!(names, levels);
+    assert_eq!(names, meta["meta"]["count"].as_u64().unwrap() as usize);
 }
 
 /// An upload with nothing usable in it is still a client error.

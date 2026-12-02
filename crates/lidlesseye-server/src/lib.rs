@@ -1203,6 +1203,7 @@ fn build_router(state: AppState) -> Router {
         .route("/api/v1/labels", get(api::label_names))
         .route("/api/v1/label/{name}/values", get(api::label_values))
         .route("/api/v1/flamegraph", get(api::flamegraph))
+        .route("/api/v1/flamegraph/stream", get(api::flamegraph_stream))
         .route("/api/v1/diff", get(api::diff))
         .route("/api/v1/top", get(api::top))
         .route("/api/v1/timeseries", get(api::timeseries))

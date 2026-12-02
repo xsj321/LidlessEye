@@ -24,6 +24,7 @@ lidlesseye-core = { workspace = true }
 axum = { workspace = true }
 bytes = { workspace = true }
 flate2 = { workspace = true }
+futures = { workspace = true }
 http = { workspace = true }
 http-body-util = { workspace = true }
 parking_lot = { workspace = true }

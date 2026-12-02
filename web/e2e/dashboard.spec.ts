@@ -490,6 +490,47 @@ test.describe("memory page", () => {
   });
 });
 
+test.describe("flamegraph streaming", () => {
+  test("ranges wider than an hour read the streamed graph", async ({ page }) => {
+    await mockApi(page);
+    // Registered after the catch-all, so it wins for the streamed path.
+    let streamed = 0;
+    await page.route("**/api/v1/flamegraph/stream**", async (route) => {
+      streamed += 1;
+      const body = [
+        JSON.stringify({
+          meta: { total: 5, unit: "nanoseconds", samples: 2, truncated: false, count: 3 },
+        }),
+        JSON.stringify({
+          nodes: {
+            names: ["root", "main", "work"],
+            levels: [-1, 0, 0],
+            values: [5, 3, 2],
+            sample_counts: [2, 1, 1],
+          },
+        }),
+        "",
+      ].join("\n");
+      await route.fulfill({
+        status: 200,
+        headers: { "content-type": "application/x-ndjson" },
+        body,
+      });
+    });
+
+    await page.goto("/");
+    await page.locator('[data-view="flamegraph"]').click();
+    await expect(page.locator("canvas.fg-canvas")).toBeVisible();
+
+    await page.locator('[data-testid="relative-range"]').click();
+    await page.locator('[data-range="6h"]').click();
+
+    // The six-hour window must go through the streamed endpoint, not one body.
+    await expect.poll(() => streamed).toBeGreaterThan(0);
+    await expect(page.locator("canvas.fg-canvas")).toBeVisible();
+  });
+});
+
 test.describe("overview", () => {
   test("lists the agents that reported in the window", async ({ page }) => {
     await mockApi(page);

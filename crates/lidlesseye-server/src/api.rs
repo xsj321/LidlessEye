@@ -6,12 +6,14 @@ use std::sync::atomic::Ordering;
 use std::time::Instant;
 
 use axum::Json;
+use axum::body::Body;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use bytes::Bytes;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::convert::Infallible;
 
 use lidlesseye_core::folded::FoldedOptions;
 use lidlesseye_core::model::{Report, Unit};
@@ -422,6 +424,91 @@ pub async fn flamegraph(
         .into_response());
     }
     Ok(Json(result).into_response())
+}
+
+/// `GET /api/v1/flamegraph/stream`
+///
+/// The same tree as [`flamegraph`], written as newline-delimited JSON: one
+/// `meta` line, then `nodes` batches. A wide range produces tens of megabytes
+/// of JSON, and building that as one `String` doubled the peak memory of the
+/// largest object a query already holds. Here each batch is serialised only
+/// when the body is polled, so exactly one chunk exists at a time, and the
+/// dashboard can start drawing the prefix while the rest is still arriving.
+pub async fn flamegraph_stream(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    params: Params,
+) -> Result<Response, ApiError> {
+    let caller = state.authorize(&headers)?;
+    let now = now_ns();
+    let (from, until) = params.range(now)?;
+    let profile_type = params.profile_type();
+    let (allocator, allocator_self) = allocator_filter(&params)?;
+    let opts = QueryOptions::new(profile_type.clone(), from, until, params.selector()?)
+        .with_max_nodes(params.usize_param("max_nodes", 1024))
+        .with_group_by(params.group_by())
+        .with_allocator(allocator, allocator_self);
+
+    let tree = match maybe_store(&state, &caller).await {
+        None => Flamegraph::empty(profile_type.unit()),
+        Some(store) => {
+            let _slot = state.read_slot().await?;
+            let started = Instant::now();
+            let result = state
+                .query_guard(store.clone())
+                .run(move || lidlesseye_core::flamegraph(&store, &opts))
+                .await
+                .map_err(ApiError::from)?;
+            state.record_query(&caller.tenant, started);
+            result
+        }
+    };
+
+    // Nodes per `nodes` line. Small enough that the browser can repaint
+    // between lines, large enough that a 50k-node tree is ~25 frames.
+    const CHUNK: usize = 2048;
+    let meta = format!(
+        "{}\n",
+        json!({
+            "meta": {
+                "total": tree.total,
+                "unit": tree.unit,
+                "samples": tree.samples,
+                "truncated": tree.truncated,
+                "count": tree.names.len(),
+            }
+        })
+    );
+    let body = futures::stream::unfold(
+        (tree, 0usize, Some(Bytes::from(meta))),
+        |(tree, pos, pending)| async move {
+            if let Some(bytes) = pending {
+                return Some((Ok::<_, Infallible>(bytes), (tree, pos, None)));
+            }
+            if pos >= tree.names.len() {
+                return None;
+            }
+            let end = (pos + CHUNK).min(tree.names.len());
+            let line = format!(
+                "{}\n",
+                json!({
+                    "nodes": {
+                        "names": &tree.names[pos..end],
+                        "levels": &tree.levels[pos..end],
+                        "values": &tree.values[pos..end],
+                        "sample_counts": &tree.sample_counts[pos..end],
+                    }
+                })
+            );
+            Some((Ok::<_, Infallible>(Bytes::from(line)), (tree, end, None)))
+        },
+    );
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "application/x-ndjson")
+        .header(header::CACHE_CONTROL, "no-store")
+        .body(Body::from_stream(body))
+        .map_err(|err| ApiError::internal(format!("stream response: {err}")))
 }
 
 /// `GET /api/v1/diff`

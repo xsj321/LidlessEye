@@ -117,6 +117,12 @@ pub async fn layer(State(state): State<AppState>, req: Request, next: Next) -> R
         return next.run(req).await;
     }
     let path = req.uri().path().to_string();
+    // A streamed answer is produced chunk by chunk on purpose; buffering it
+    // here would put the whole body back in one allocation, exactly what the
+    // stream exists to avoid.
+    if path.ends_with("/stream") {
+        return next.run(req).await;
+    }
     if !PREFIXES.iter().any(|prefix| path.starts_with(prefix)) {
         return next.run(req).await;
     }

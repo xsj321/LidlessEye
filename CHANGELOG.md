@@ -6,6 +6,23 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html): the
 `0.x` series may still change the HTTP surface between minor versions, and the
 Rust API follows the same rule.
 
+## [0.4.45] - 2026-12-02
+
+### Added
+
+- Flamegraphs for windows wider than an hour are streamed as
+  newline-delimited `meta` + `nodes` batches over
+  `GET /api/v1/flamegraph/stream`, instead of the server building the whole
+  response as one JSON string. Peak memory is now one chunk plus the query
+  tree, and the canvas can draw nodes while the rest is still being written.
+  The dashboard chooses the streamed route past one hour and keeps the
+  single-body endpoint for narrower windows.
+
+### Changed
+
+- The response cache bypasses `/stream` paths: buffering a streamed body would
+  restore exactly the memory cost the endpoint exists to remove.
+
 ## [0.4.44] - 2026-12-02
 
 ### Fixed

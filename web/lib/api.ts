@@ -114,6 +114,30 @@ function buildQuery(params: QueryParams | undefined): string {
   return query ? `?${query}` : "";
 }
 
+/** Range of a query in milliseconds, or null when the bounds are relative. */
+function spanMs(params: QueryParams): number | null {
+  const parse = (value: QueryParams[string]): number | null => {
+    if (value === undefined || value === null) return null;
+    const ms = typeof value === "number" ? value : Date.parse(String(value));
+    return Number.isFinite(ms) ? ms : null;
+  };
+  const from = parse(params.from);
+  const until = parse(params.until);
+  if (from === null || until === null) return null;
+  return until - from;
+}
+
+/**
+ * Wide ranges stream their flamegraph instead of fetching one large body.
+ *
+ * One hour is the point where the JSON for a busy service stops being a page
+ * asset and starts being the largest object the server builds for a query.
+ * The streamed form arrives as newline-delimited `meta` + `nodes` lines, so
+ * the server serialises one chunk at a time and the canvas can draw what has
+ * arrived while the rest is still being written.
+ */
+const STREAM_MIN_SPAN_MS = 60 * 60 * 1000;
+
 async function request<T>(
   path: string,
   params?: QueryParams,
@@ -178,6 +202,97 @@ async function request<T>(
   return (await response.json()) as T;
 }
 
+/** Decode the newline-delimited `meta` + `nodes` stream into one payload. */
+async function readFlamegraphStream(response: Response): Promise<FlamegraphPayload> {
+  if (!response.body) {
+    throw new ApiError("the server sent no body for the flamegraph stream", 0);
+  }
+  const payload: FlamegraphPayload = {
+    names: [],
+    levels: [],
+    values: [],
+    sample_counts: [],
+    total: 0,
+    unit: "",
+    samples: 0,
+    truncated: false,
+  };
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  const consume = (line: string): void => {
+    if (!line.trim()) return;
+    const event = JSON.parse(line) as {
+      meta?: { total?: number; unit?: string; samples?: number; truncated?: boolean };
+      nodes?: {
+        names?: string[];
+        levels?: number[];
+        values?: number[];
+        sample_counts?: number[];
+      };
+    };
+    if (event.meta) {
+      if (typeof event.meta.total === "number") payload.total = event.meta.total;
+      if (typeof event.meta.unit === "string") payload.unit = event.meta.unit;
+      if (typeof event.meta.samples === "number") payload.samples = event.meta.samples;
+      payload.truncated = event.meta.truncated ?? false;
+    }
+    const nodes = event.nodes;
+    if (!nodes) return;
+    if (nodes.names) payload.names!.push(...nodes.names);
+    if (nodes.levels) payload.levels.push(...nodes.levels);
+    if (nodes.values) payload.values!.push(...nodes.values);
+    if (nodes.sample_counts) payload.sample_counts!.push(...nodes.sample_counts);
+  };
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    let newline = buffer.indexOf("\n");
+    while (newline >= 0) {
+      consume(buffer.slice(0, newline));
+      buffer = buffer.slice(newline + 1);
+      newline = buffer.indexOf("\n");
+    }
+  }
+  buffer += decoder.decode();
+  consume(buffer);
+  return payload;
+}
+
+async function streamFlamegraph(
+  params: QueryParams,
+  signal?: AbortSignal,
+): Promise<FlamegraphPayload> {
+  const headers = new Headers();
+  const token = getToken();
+  if (token) headers.set("Authorization", `Bearer ${token}`);
+  const tenant = getTenant();
+  if (tenant) headers.set("X-Tenant-Id", tenant);
+  headers.set("X-Client-Id", CLIENT_ID);
+  let response: Response;
+  try {
+    response = await fetch(`/api/v1/flamegraph/stream${buildQuery(params)}`, {
+      headers,
+      signal,
+    });
+  } catch (err) {
+    if (err instanceof Error && err.name === "AbortError") throw err;
+    throw new ApiError(`Network error: ${(err as Error).message}`, 0);
+  }
+  if (!response.ok) {
+    let message = `${response.status} ${response.statusText}`;
+    try {
+      const body = (await response.json()) as { error?: string };
+      if (body?.error) message = body.error;
+    } catch {
+      /* not JSON: keep the status line */
+    }
+    throw new ApiError(message, response.status);
+  }
+  return readFlamegraphStream(response);
+}
+
 // Every query accepts an optional AbortSignal. When the user switches view or
 // moves the time window, the store aborts the previous controller so the
 // browser drops the in-flight request and the server can interrupt its query.
@@ -198,8 +313,15 @@ export const api = {
 
   // 50k nodes is the server-side ceiling (`QueryOptions::with_max_nodes`); the
   // canvas is happy with that, and it keeps the response in the low megabytes.
-  flamegraph: (params: QueryParams, signal?: AbortSignal) =>
-    request<FlamegraphPayload>("/api/v1/flamegraph", { max_nodes: 50000, ...params }, { signal }),
+  // Past an hour the body is streamed instead of built as one string.
+  flamegraph: (params: QueryParams, signal?: AbortSignal) => {
+    const merged = { max_nodes: 50000, ...params };
+    const span = spanMs(merged);
+    if (span !== null && span > STREAM_MIN_SPAN_MS) {
+      return streamFlamegraph(merged, signal);
+    }
+    return request<FlamegraphPayload>("/api/v1/flamegraph", merged, { signal });
+  },
   diff: (params: QueryParams, signal?: AbortSignal) =>
     request<DiffPayload>("/api/v1/diff", { max_nodes: 50000, ...params }, { signal }),
   top: (params: QueryParams, signal?: AbortSignal) =>
