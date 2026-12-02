@@ -6,6 +6,21 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html): the
 `0.x` series may still change the HTTP surface between minor versions, and the
 Rust API follows the same rule.
 
+## [0.4.49] - 2026-12-03
+
+### Fixed
+
+- A hop is drawn only when both of its endpoints were actually laid out. A
+  peer whose card is skipped (its node left the window) no longer keeps an
+  anchor, so the curve cannot stop in empty space beside the column — the
+  "line with no destination" seen on `otel-demo/currency`.
+
+### Changed
+
+- The layout no longer creates card boxes or container anchors for a slot whose
+  node is missing, and the hops/arcs layers drop any edge whose anchor is not in
+  the layout. Cards, ports and lines now share exactly one slot set.
+
 ## [0.4.48] - 2026-12-03
 
 ### Changed

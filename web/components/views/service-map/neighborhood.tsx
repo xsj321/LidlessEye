@@ -538,6 +538,10 @@ export function Neighborhood({
 
     const cards = new Map<string, Box>();
     for (const slot of selfSlots) {
+      // A slot whose node disappeared must not leave a card box behind: the
+      // anchors are built from these boxes, and an edge that ends on a box
+      // nobody renders is a line that stops in empty space.
+      if (!nodes.get(slot.id)) continue;
       cards.set(slot.key, {
         x: xOf(selfColumn),
         y: selfY.get(slot.key) ?? 0,
@@ -581,7 +585,10 @@ export function Neighborhood({
             h: heightOf(slot.key),
           };
         })
-        .filter((item): item is { slot: Slot; wanted: number; h: number } => item != null)
+        .filter(
+          (item): item is { slot: Slot; wanted: number; h: number } =>
+            item != null && nodes.get(item.slot.id) != null,
+        )
         .sort((a, b) => a.wanted - b.wanted);
 
       let bottom = Number.NEGATIVE_INFINITY;
@@ -607,6 +614,10 @@ export function Neighborhood({
     const anchors = new Map<string, Box>();
     const rowNames = new Map<string, string>();
     for (const slot of slots) {
+      // No card, no anchors: an edge is only allowed to point at something on
+      // screen. The render loop also skips a slot whose node is missing, so
+      // both halves of the drawing keep the same set of slots.
+      if (!nodes.get(slot.id)) continue;
       const card = cards.get(slot.key);
       if (!card) continue;
       // Fallback for traffic the agent could not attribute to a container:
@@ -723,19 +734,24 @@ export function Neighborhood({
         const peer = slotKeyOf(group.id, side, podUidOf(edge, fromPeer ? "client" : "server"));
         const self = slotKeyOf(node.id, "self", podUidOf(edge, fromPeer ? "server" : "client"));
         if (!layout.cards.has(peer) || !layout.cards.has(self)) continue;
-        out.push(
-          ...foldByPorts(
-            [edge],
-            () => endpoint(fromPeer ? peer : self, edge.client_container, "out"),
-            () => endpoint(fromPeer ? self : peer, edge.server_container, "in"),
-          ),
+        const folded = foldByPorts(
+          [edge],
+          () => endpoint(fromPeer ? peer : self, edge.client_container, "out"),
+          () => endpoint(fromPeer ? self : peer, edge.server_container, "in"),
         );
+        // A hop may only be drawn when both anchors exist. `containers` can
+        // carry a name the card does not have a row for, and the endpoint
+        // fallback would then point at a card header that was never laid out —
+        // the line would stop in empty space.
+        for (const hop of folded) {
+          if (layout.anchors.has(hop.client) && layout.anchors.has(hop.server)) out.push(hop);
+        }
       }
     };
     for (const group of upGroups) emit(group, true);
     for (const group of downGroups) emit(group, false);
     return out;
-  }, [upGroups, downGroups, layout.cards, endpoint, foldByPorts, slotKeyOf, node.id]);
+  }, [upGroups, downGroups, layout.cards, layout.anchors, endpoint, foldByPorts, slotKeyOf, node.id]);
 
   // Arcs between two peers on the same side.
   //
@@ -797,12 +813,13 @@ export function Neighborhood({
         (edge) => endpoint(entry.server, edge.server_container, anchorSide),
       );
       for (const edge of folded) {
+        if (!layout.anchors.has(edge.client) || !layout.anchors.has(edge.server)) continue;
         depths.set(edgeKey(edge), ARC_DEPTH + rank * ARC_STEP);
         out.push(edge);
       }
     }
     return { edges: out, depths, hidden: ranked.length - drawn.length };
-  }, [edges, node.id, slotsOf, slotKeyOf, endpoint, foldByPorts]);
+  }, [edges, node.id, slotsOf, slotKeyOf, endpoint, foldByPorts, layout.anchors]);
 
   /** Callers bow left, callees bow right: away from the selected workload. */
   const bowSide = useCallback(

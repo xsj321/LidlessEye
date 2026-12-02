@@ -443,6 +443,73 @@ test.describe("service map sheet", () => {
     ).toHaveCount(2);
   });
 
+  test("a hop to a peer that has no card is not drawn", async ({ page }) => {
+    // A peer can be present in the edge list but not renderable (no node in the
+    // window). Its slot has no card, so the layout must not invent an anchor for
+    // it: the curve would otherwise stop in empty space, which is what a
+    // "line without a destination" is.
+    await mockApi(page);
+    await page.route(/\/api\/v1\/servicemap\?/, (route) =>
+      route.fulfill({
+        contentType: "application/json",
+        body: JSON.stringify({
+          ...SERVICE_MAP,
+          edges: [
+            ...SERVICE_MAP.edges,
+            {
+              client: "shop/a",
+              server: "shop/ghost",
+              protocol: "tcp",
+              client_container: "app",
+              server_container: "ghost",
+              connections: 9,
+              tx_bytes: 100,
+              rx_bytes: 100,
+            },
+          ],
+        }),
+      }),
+    );
+    await openMap(page, "shop/a");
+    await expect(
+      page.locator('[data-testid="map-neighborhood-edges"] path[data-from]').first(),
+    ).toBeAttached();
+
+    const stray = await page.evaluate(() => {
+      const rects = [
+        ...document.querySelectorAll(
+          '[data-testid="map-neighborhood-self"], [data-testid="map-neighborhood-peer"]',
+        ),
+      ].map((el) => el.getBoundingClientRect());
+      const ports = [...document.querySelectorAll("[data-container-port]")].map((el) => {
+        const rect = el.getBoundingClientRect();
+        return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
+      });
+      const inside = (p: { x: number; y: number }) =>
+        rects.some((r) => p.x >= r.x - 2 && p.x <= r.right + 2 && p.y >= r.y - 2 && p.y <= r.bottom + 2) ||
+        ports.some((port) => Math.hypot(port.x - p.x, port.y - p.y) < 2);
+      return [
+        ...document.querySelectorAll<SVGPathElement>(
+          '[data-testid="map-neighborhood-edges"] path[data-from]',
+        ),
+      ].flatMap((path) => {
+        const matrix = path.getScreenCTM();
+        if (!matrix) return [];
+        return ["data-start", "data-end"].flatMap((attribute) => {
+          const [x, y] = (path.getAttribute(attribute) ?? "").split(",").map(Number);
+          if (!Number.isFinite(x) || !Number.isFinite(y)) return [];
+          const p = { x: matrix.a * x + matrix.c * y + matrix.e, y: matrix.b * x + matrix.d * y + matrix.f };
+          return inside(p)
+            ? []
+            : [{ from: path.getAttribute("data-from"), to: path.getAttribute("data-to"), attribute }];
+        });
+      });
+    });
+
+    expect(stray).toEqual([]);
+    await expect(page.locator('[data-testid="map-neighborhood-edges"] path[data-to*="ghost"]')).toHaveCount(0);
+  });
+
   test("the neighbourhood draws every hop from container to container", async ({ page }) => {
     await mockApi(page);
     await openMap(page, "shop/a");

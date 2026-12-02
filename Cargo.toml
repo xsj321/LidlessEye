@@ -10,7 +10,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.4.48"
+version = "0.4.49"
 edition = "2024"
 rust-version = "1.98"
 license = "Apache-2.0"
@@ -22,11 +22,11 @@ keywords = ["profiling", "ebpf", "flamegraph", "observability", "duckdb"]
 categories = ["development-tools::profiling", "development-tools::debugging", "web-programming::http-server"]
 
 [workspace.dependencies]
-lidlesseye-core = { path = "crates/lidlesseye-core", version = "0.4.48" }
-lidlesseye-ebpf = { path = "crates/lidlesseye-ebpf", version = "0.4.48" }
-lidlesseye-server = { path = "crates/lidlesseye-server", version = "0.4.48" }
-lidlesseye-servicemap = { path = "crates/lidlesseye-servicemap", version = "0.4.48" }
-lidlesseye-mcp = { path = "crates/lidlesseye-mcp", version = "0.4.48" }
+lidlesseye-core = { path = "crates/lidlesseye-core", version = "0.4.49" }
+lidlesseye-ebpf = { path = "crates/lidlesseye-ebpf", version = "0.4.49" }
+lidlesseye-server = { path = "crates/lidlesseye-server", version = "0.4.49" }
+lidlesseye-servicemap = { path = "crates/lidlesseye-servicemap", version = "0.4.49" }
+lidlesseye-mcp = { path = "crates/lidlesseye-mcp", version = "0.4.49" }
 
 anyhow = "1.0.104"
 bincode = "1.3.3"
