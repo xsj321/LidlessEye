@@ -6,6 +6,37 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html): the
 `0.x` series may still change the HTTP surface between minor versions, and the
 Rust API follows the same rule.
 
+## [0.4.40] - 2026-12-02
+
+### Added
+
+- The Memory page lists Go workloads from the service map even before their
+  first heap profile arrives, and every row has its own Go heap switch, so a
+  reader can be turned on without opening the service map first.
+- A Playwright suite (`web/e2e`) drives the dashboard against fixture API
+  responses and runs as its own CI job: the drawer layout, the focus lens, the
+  Profiling tab's flamegraph, and the Go heap switch are covered.
+
+### Changed
+
+- The node drawer slides up from the bottom instead of the side. It opens at
+  half the viewport and resizes from its top edge, keeping the neighbourhood on
+  a resizable, collapsible left third with the detail tabs beside it, so both
+  halves of the map stay readable.
+- The Profiling tab shows the flamegraph next to the hottest functions inside a
+  fixed-height frame, instead of pushing it below the fold.
+- The Allocator controls are gone from the toolbar and the flamegraph page: the
+  native allocator reader was removed in 0.4.4 and the UI kept offering it.
+
+### Fixed
+
+- In focus mode the lens kept peer-to-peer edges, so lines crossed the middle
+  of the drawing and disappeared under cards, reading as arrows to nowhere.
+  Only edges incident to the selected node are drawn now.
+- Edge arrows were a straight neck plus a flat dart. The head follows the curve
+  and the neck is sampled from the same path, so a hop reads as one curved
+  arrow.
+
 ## [0.4.39] - 2026-12-01
 
 ### Fixed
