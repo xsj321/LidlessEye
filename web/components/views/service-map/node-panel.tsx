@@ -398,20 +398,30 @@ export function NodePanel({
     if (!current || !open) return;
     const controller = new AbortController();
     const params = { from: iso(range.from), until: iso(range.until), buckets: 72 };
-    for (const id of neighbourIds) {
-      if (neighbourDetail[id]) continue;
-      api
-        .serviceMapHistory({ ...params, node: id }, controller.signal)
-        .then((payload) => {
+    const missing = neighbourIds.filter((id) => !neighbourDetail[id]);
+    if (missing.length === 0) return;
+    // One at a time. The drawer is narrow and the map already keeps the
+    // clicked node's history in flight; a burst of parallel node queries only
+    // makes the server interrupt its own answers.
+    void (async () => {
+      for (const id of missing) {
+        if (controller.signal.aborted) return;
+        try {
+          const payload = await api.serviceMapHistory(
+            { ...params, node: id },
+            controller.signal,
+          );
           const instances = payload.instances ?? [];
-          if (controller.signal.aborted || instances.length === 0) return;
+          if (controller.signal.aborted || instances.length === 0) continue;
           setNeighbourDetail((previous) => ({
             ...previous,
             [id]: { instances, containers: payload.containers ?? [] },
           }));
-        })
-        .catch(() => undefined);
-    }
+        } catch {
+          // Superseded or gone; the next open tries again.
+        }
+      }
+    })();
     return () => controller.abort();
   }, [current, open, neighbourIds, neighbourDetail, range.from, range.until]);
 

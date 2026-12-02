@@ -14,6 +14,9 @@
 //! dashboard legitimately loads the map, the histogram and the flamegraph at
 //! once — cancelling those against each other is the bug that made
 //! `INTERRUPT Error: Interrupted!` show up in a panel that had done nothing.
+//! Routes whose answer is about one object add that object to the key (see
+//! [`identity`]): a panel fetching six neighbours must not have those six
+//! cancel one another.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -94,6 +97,46 @@ pub fn shared() -> Shared {
 /// `X-Client-Id` gets no slot and therefore no supersede: an API integration
 /// that issues concurrent queries on one tenant must not have them cancelled by
 /// each other, and only our own dashboard identifies itself.
+/// The query parameters that name a sub-panel of a route.
+///
+/// `/servicemap/history` answers about one node, but the panel behind a click
+/// asks for the selected node and all of its neighbours at once. Sharing the
+/// panel with the bare path made those answers cancel each other: every node
+/// that lost that race came back `499`, so the neighbour cards and the
+/// profile selector stayed empty. The window (`from`/`until`) is deliberately
+/// not part of the identity, so dragging the time axis still supersedes the
+/// previous answer for the same node.
+fn identity(path: &str, query: Option<&str>) -> String {
+    let wanted: &[&str] = if path.ends_with("/servicemap/history") {
+        &["node", "protocol"]
+    } else if path.ends_with("/memory/processes") {
+        &["workload"]
+    } else {
+        &[]
+    };
+    if wanted.is_empty() {
+        return String::new();
+    }
+    let Some(query) = query else {
+        return String::new();
+    };
+    let mut parts = Vec::new();
+    for pair in query.split('&') {
+        let (key, value) = match pair.split_once('=') {
+            Some((key, value)) => (key, value),
+            None => (pair, ""),
+        };
+        if wanted.contains(&key) {
+            parts.push(format!("{key}={value}"));
+        }
+    }
+    if parts.is_empty() {
+        String::new()
+    } else {
+        format!("?{}", parts.join("&"))
+    }
+}
+
 pub async fn layer(
     request: axum::extract::Request,
     next: axum::middleware::Next,
@@ -102,7 +145,13 @@ pub async fn layer(
         .headers()
         .get("x-client-id")
         .and_then(|value| value.to_str().ok())
-        .map(|client| format!("{client}|{}", request.uri().path()));
+        .map(|client| {
+            format!(
+                "{client}|{}{}",
+                request.uri().path(),
+                identity(request.uri().path(), request.uri().query())
+            )
+        });
     match slot {
         Some(slot) => SLOT.scope(slot, next.run(request)).await,
         None => next.run(request).await,
@@ -133,5 +182,38 @@ mod tests {
         registry.register("tab:histogram", 2);
         registry.register("tab:flamegraph", 3);
         assert_eq!(registry.len(), 3);
+    }
+
+    #[test]
+    fn a_node_is_its_own_panel_and_the_window_is_not() {
+        let path = "/api/v1/servicemap/history";
+        // Two neighbours of one panel are two panels.
+        assert_eq!(
+            identity(path, Some("from=a&until=b&node=default%2Fkubernetes")),
+            "?node=default%2Fkubernetes"
+        );
+        assert_ne!(
+            identity(path, Some("node=default%2Fkubernetes")),
+            identity(path, Some("node=lidlesseye%2Flidlesseye-agent"))
+        );
+        // Dragging the time axis keeps the identity, so the older answer is
+        // still superseded for the same node.
+        assert_eq!(
+            identity(
+                path,
+                Some("from=later&until=later&node=default%2Fkubernetes")
+            ),
+            "?node=default%2Fkubernetes"
+        );
+        assert_eq!(
+            identity(path, Some("node=default%2Fkubernetes&protocol=dns")),
+            "?node=default%2Fkubernetes&protocol=dns"
+        );
+        // Other routes keep the plain path identity.
+        assert_eq!(identity("/api/v1/timeseries", Some("node=x")), "");
+        assert_eq!(
+            identity("/api/v1/memory/processes", Some("workload=a%2Fb&limit=8")),
+            "?workload=a%2Fb"
+        );
     }
 }

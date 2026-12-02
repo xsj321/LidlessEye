@@ -6,6 +6,19 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html): the
 `0.x` series may still change the HTTP surface between minor versions, and the
 Rust API follows the same rule.
 
+## [0.4.43] - 2026-12-02
+
+### Fixed
+
+- The upstream/downstream panel no longer loses its own answers. Requests for
+  `/servicemap/history` are keyed per node (and protocol) in the query-supersede
+  registry, so fetching the selected node together with its neighbours does not
+  make those answers cancel one another. That cancellation left neighbour cards
+  without pod counts and the Profiling selector stuck at "none".
+  `/memory/processes` is keyed per workload for the same reason.
+- The panel now asks for neighbour histories one at a time instead of all at
+  once, which kept six expensive queries in flight for one narrow drawer.
+
 ## [0.4.42] - 2026-12-02
 
 ### Added
