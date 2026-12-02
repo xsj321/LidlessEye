@@ -137,6 +137,21 @@ function defaultProfileType(units: ProfileUnit[]): string | null {
   return units[0]?.name ?? null;
 }
 
+/**
+ * The types the selector should offer.
+ *
+ * A service node is joined to profiles by `service_name`, so profiling a
+ * cluster service normally shows no rows: the requests were served by a
+ * workload whose label is different. That used to leave the selector at
+ * "none", disabled, and the tab unable to ask the one question it can always
+ * answer — CPU. Offer the CPU types whenever a selector exists, so the tab
+ * opens on `cpu` instead of an empty dropdown.
+ */
+function unitsFor(units: ProfileUnit[], selector: string): ProfileUnit[] {
+  if (units.length) return units;
+  return selector ? CPU_TYPES.map((name) => ({ name, unit: "nanoseconds" })) : [];
+}
+
 const BUCKETS = 72;
 const MAX_ENTRIES = 24;
 
@@ -213,7 +228,7 @@ export function useNodeData(
       setProfileTypeState((current) =>
         current && cached.units.some((unit) => unit.name === current)
           ? current
-          : defaultProfileType(cached.units),
+          : defaultProfileType(unitsFor(cached.units, selector)),
       );
       return;
     }
@@ -271,15 +286,16 @@ export function useNodeData(
         cachePut(baseCache, key, value);
         if (signal.aborted) return;
         setBase(value);
+        const offered = unitsFor(value.units, selector);
         setProfileTypeState((current) =>
-          current && value.units.some((unit) => unit.name === current)
+          current && offered.some((unit) => unit.name === current)
             ? current
-            : defaultProfileType(value.units),
+            : defaultProfileType(offered),
         );
         // Warm every other ranking so switching the dropdown does not start
         // from a spinner. The flamegraph stays on demand — it is the expensive
         // one, and the tabs above it are what people scan.
-        for (const unit of value.units) {
+        for (const unit of offered) {
           const profileKey = `${key}|${unit.name}`;
           if (profileCache.has(profileKey) || prefetchedTops.has(profileKey)) continue;
           api
@@ -370,13 +386,7 @@ export function useNodeData(
 
   // A node whose window has no rows in `profile_types` still supports the CPU
   // question: offer that rather than a disabled "none" selector.
-  const units: ProfileUnit[] = base
-    ? base.units.length
-      ? base.units
-      : selector
-        ? CPU_TYPES.map((name) => ({ name, unit: "nanoseconds" }))
-        : []
-    : [];
+  const units: ProfileUnit[] = base ? unitsFor(base.units, selector) : [];
   const top =
     profileData?.top ??
     (profileType ? prefetchedTops.get(`${key}|${profileType}`) ?? null : null);

@@ -111,6 +111,10 @@ fn identity(path: &str, query: Option<&str>) -> String {
         &["node", "protocol"]
     } else if path.ends_with("/memory/processes") {
         &["workload"]
+    } else if path.ends_with("/top") {
+        // The panel warms one ranking per profile type; those are separate
+        // answers, not reloads of the same panel.
+        &["profile_type"]
     } else {
         &[]
     };
@@ -214,6 +218,11 @@ mod tests {
         assert_eq!(
             identity("/api/v1/memory/processes", Some("workload=a%2Fb&limit=8")),
             "?workload=a%2Fb"
+        );
+        // The prefetch loop asks for one ranking per type at once.
+        assert_eq!(
+            identity("/api/v1/top", Some("profile_type=alloc_space&limit=12")),
+            "?profile_type=alloc_space"
         );
     }
 }

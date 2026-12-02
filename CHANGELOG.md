@@ -6,6 +6,19 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html): the
 `0.x` series may still change the HTTP surface between minor versions, and the
 Rust API follows the same rule.
 
+## [0.4.44] - 2026-12-02
+
+### Fixed
+
+- The Profiling tab no longer opens on a dead "none" selector. A node whose
+  window has no `profile_types` rows (a ClusterIP service is joined to profiles
+  by `service_name`, which normally has no rows behind it) still offers the CPU
+  types, and the tab asks for `cpu` straight away instead of waiting for a
+  selection that never happened.
+- Warming the ranking of every profile type is its own supersede panel now
+  (`/top` is keyed by `profile_type`), so the four prefetches no longer cancel
+  three of themselves.
+
 ## [0.4.43] - 2026-12-02
 
 ### Fixed
