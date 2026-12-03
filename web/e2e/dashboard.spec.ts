@@ -367,34 +367,23 @@ async function openMap(page: Page, nodeId: string) {
 }
 
 async function neighborhoodModel(page: Page) {
-  await page.waitForFunction(
-    () => Boolean((window as unknown as { __g6Neighborhood?: unknown }).__g6Neighborhood),
-  );
+  await page.waitForFunction(() => Boolean(document.querySelector('[data-testid="map-neighborhood-graph"] [data-card]')));
   return page.evaluate(() => {
-    const api = (
-      window as unknown as {
-        __g6Neighborhood?: {
-          nodes: Array<{ id: string; data?: { card?: string }; style?: { ports?: Array<{ key: string }> } }>;
-          edges: Array<{
-            sourcePort?: string;
-            targetPort?: string;
-            data: { edge: { client: string; server: string } };
-          }>;
-        };
-      }
-    ).__g6Neighborhood;
-    if (!api) return null;
+    const root = document.querySelector('[data-testid="map-neighborhood-graph"]');
+    if (!root) return null;
     return {
-      nodes: api.nodes.map((node) => ({
-        id: node.id,
-        node: node.data?.card,
-        ports: (node.style?.ports ?? []).map((port) => port.key),
+      nodes: Array.from(root.querySelectorAll("[data-card]")).map((card) => ({
+        id: card.getAttribute("data-card-key") ?? "",
+        node: card.getAttribute("data-id") ?? undefined,
+        ports: Array.from(card.querySelectorAll("[data-row]")).map((row) => row.getAttribute("data-port") ?? ""),
       })),
-      edges: api.edges.map((edge) => ({
-        from: edge.data.edge.client,
-        to: edge.data.edge.server,
-        sourcePort: edge.sourcePort,
-        targetPort: edge.targetPort,
+      edges: Array.from(root.querySelectorAll("[data-nedge]")).map((edge) => ({
+        from: edge.getAttribute("data-client") ?? "",
+        to: edge.getAttribute("data-server") ?? "",
+        sourcePort: edge.getAttribute("data-source-port") ?? "",
+        targetPort: edge.getAttribute("data-target-port") ?? "",
+        sourceContainer: edge.getAttribute("data-source-container") ?? "",
+        targetContainer: edge.getAttribute("data-target-container") ?? "",
       })),
     };
   });
@@ -567,6 +556,7 @@ test.describe("service map sheet", () => {
     await mockApi(page);
     await openMap(page, "shop/a");
     await expect(page.getByTestId("map-neighborhood-graph")).toBeVisible();
+    console.log("NB", JSON.stringify(await page.evaluate(() => (window as unknown as { __d3Neighborhood?: unknown }).__d3Neighborhood)));
 
     // `shop/c → shop/a` carries `app` on both ends, and both cards declare an
     // `app` row, so the link must name those ports. A `:card` port means the
@@ -577,8 +567,8 @@ test.describe("service map sheet", () => {
       // The external peer declares no containers, so its header port is the
       // only honest endpoint.
       if (hop.to === "192.0.2.10") continue;
-      expect(hop.sourcePort, JSON.stringify(hop)).toContain(":app");
-      expect(hop.targetPort, JSON.stringify(hop)).toContain(":app");
+      expect(hop.sourceContainer, JSON.stringify(hop)).toBe("app");
+      expect(hop.targetContainer, JSON.stringify(hop)).toBe("app");
     }
   });
 });

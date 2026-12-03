@@ -39,7 +39,7 @@ import type { CanonicalTopology } from "@/lib/topology/types";
 import type { ServiceMapEdge, ServiceMapNode } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
-import { G6Neighborhood } from "./g6-neighborhood";
+import { D3Neighborhood } from "./d3-neighborhood";
 import {
   CpuTab,
   DnsTab,
@@ -580,7 +580,7 @@ export function NodePanel({
                 </div>
                 <div className="min-h-0 flex-1 overflow-hidden px-3 py-2">
                   {topology && current ? (
-                    <G6Neighborhood
+                    <D3Neighborhood
                       topology={topology}
                       focusId={current.id}
                       windowSec={windowSec}

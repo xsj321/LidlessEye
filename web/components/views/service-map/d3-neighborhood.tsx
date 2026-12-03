@@ -1,0 +1,433 @@
+"use client";
+
+import { useEffect, useMemo, useRef } from "react";
+import { select, zoom as d3Zoom, zoomIdentity, type ZoomTransform } from "d3";
+
+import type { CanonicalTopology, TopologyNode } from "@/lib/topology/types";
+import { projectNeighbor } from "@/lib/topology/projections";
+
+const CARD = { width: 300, header: 35, row: 24, pad: 10, gap: 18 };
+const COLUMN_GAP = 130;
+const PAD = 26;
+
+type Row = { key: string; label: string; nodeId: string; inKey: string; outKey: string };
+type Card = {
+  key: string;
+  title: string;
+  meta: string;
+  rows: Row[];
+  side: "callers" | "self" | "callees";
+  originalId: string;
+  node: TopologyNode;
+  x: number;
+  y: number;
+  h: number;
+};
+
+function heightOf(rows: Row[]): number {
+  return CARD.header + rows.length * CARD.row + CARD.pad * 2;
+}
+
+function ancestor(topology: CanonicalTopology, nodeId: string | undefined, type: string): TopologyNode | null {
+  let current = nodeId ? topology.nodes.get(nodeId) ?? null : null;
+  while (current) {
+    if (current.type === type) return current;
+    current = current.parentId ? topology.nodes.get(current.parentId) ?? null : null;
+  }
+  return null;
+}
+
+function containerRows(topology: CanonicalTopology, pod: TopologyNode, side: "in" | "out"): Row[] {
+  const rows: Row[] = [];
+  for (const childId of topology.childrenByParent.get(pod.id) ?? []) {
+    const child = topology.nodes.get(childId);
+    if (child?.type !== "container") continue;
+    rows.push({ key: `${pod.id}::${child.id}`, label: child.name, nodeId: child.id, inKey: `${pod.id}::${child.id}:in`, outKey: `${pod.id}::${child.id}:out` });
+  }
+  rows.sort((a, b) => a.label.localeCompare(b.label));
+  return rows;
+}
+
+export type D3NeighborhoodProps = {
+  topology: CanonicalTopology;
+  focusId: string;
+  windowSec: number;
+  onSelect?: (id: string) => void;
+  onPreferredWidth?: (width: number) => void;
+};
+
+export function D3Neighborhood({ topology, focusId, windowSec, onSelect, onPreferredWidth }: D3NeighborhoodProps) {
+  const hostRef = useRef<HTMLDivElement | null>(null);
+  const svgRef = useRef<SVGSVGElement | null>(null);
+  const worldRef = useRef<SVGGElement | null>(null);
+  const zoomRef = useRef<ReturnType<typeof d3Zoom<SVGSVGElement, unknown>> | null>(null);
+  const transformRef = useRef<ZoomTransform>(zoomIdentity);
+  const fittedRef = useRef(false);
+
+  const view = useMemo(() => buildCards(topology, focusId), [topology, focusId]);
+
+  // Zoom and pan.
+  useEffect(() => {
+    const svg = svgRef.current;
+    const world = worldRef.current;
+    if (!svg || !world) return;
+    const behaviour = d3Zoom<SVGSVGElement, unknown>()
+      .scaleExtent([0.3, 2.2])
+      .on("zoom", (event) => {
+        transformRef.current = event.transform;
+        select(world).attr("transform", event.transform.toString());
+      });
+    zoomRef.current = behaviour;
+    const selection = select(svg);
+    selection.call(behaviour).on("dblclick.zoom", null);
+    return () => {
+      selection.on(".zoom", null);
+    };
+  }, []);
+
+  // Render cards and edges; fit whenever the projection changes.
+  useEffect(() => {
+    const svg = svgRef.current;
+    if (!svg) return;
+    const fitted = () => fit();
+    fitted();
+    fittedRef.current = true;
+
+    if (onPreferredWidth) onPreferredWidth(Math.min(view.width + 40, 640));
+    window.__d3Neighborhood = {
+      nodes: view.cards.map((card) => ({ id: card.key, card: card.originalId, ports: card.rows.map((row) => row.key) })),
+      skipped: view.skipped,
+      rowIds: view.rowIds,
+      edges: view.links.map((link) => ({
+        from: link.client,
+        to: link.server,
+        sourcePort: link.sourcePort,
+        targetPort: link.targetPort,
+      })),
+    };
+  }, [view, onPreferredWidth]);
+
+  // Interactions.
+  useEffect(() => {
+    const svg = svgRef.current;
+    if (!svg) return;
+    const root = select(svg);
+    root.selectAll<SVGGElement, Card>("g[data-card]").on("click", (event, card) => {
+      event.stopPropagation();
+      onSelect?.(card.originalId);
+    });
+    root.selectAll<SVGGElement, Row>("g[data-row]").on("click", (event, row) => {
+      event.stopPropagation();
+      const node = topology.nodes.get(row.nodeId);
+      if (node) onSelect?.(node.originalId);
+    });
+    root.on("mouseover", (event) => {
+      const card = (event.target as Element).closest?.("g[data-card]") as SVGGElement | null;
+      if (!card) return;
+      const key = card.getAttribute("data-card-key") ?? "";
+      root.selectAll<SVGGElement, Card>("g[data-card]").attr("opacity", (other) => (other.key === key ? 1 : 0.55));
+    });
+    root.on("mouseout", (event) => {
+      if ((event.relatedTarget as Element | null)?.closest?.("g[data-card]")) return;
+      root.selectAll("g[data-card]").attr("opacity", 1);
+    });
+  });
+
+  function fit() {
+    const svg = svgRef.current;
+    const behaviour = zoomRef.current;
+    if (!svg || !behaviour || view.width === 0) return;
+    const rect = svg.getBoundingClientRect();
+    const width = Math.max(240, rect.width);
+    const height = Math.max(200, rect.height);
+    const k = Math.min((width - PAD * 2) / view.width, (height - PAD * 2) / Math.max(1, view.height), 1.15);
+    const scale = Math.max(0.3, k);
+    const tx = (width - scale * view.width) / 2;
+    const ty = (height - scale * view.height) / 2;
+    select(svg).call(behaviour.transform, zoomIdentity.translate(tx, ty).scale(scale));
+  }
+
+  return (
+    <div className="relative flex h-full min-h-0 w-full flex-col" data-testid="map-neighborhood">
+      <div className="flex items-center justify-between px-3 py-1.5 text-[10px] font-medium uppercase tracking-[0.14em] text-muted-foreground">
+        <span>callers</span>
+        <span>
+          self · {windowSec}s
+        </span>
+        <span>callees</span>
+      </div>
+      <div ref={hostRef} className="relative min-h-0 flex-1" data-testid="map-neighborhood-graph">
+        <svg ref={svgRef} className="h-full w-full select-none" role="img" aria-label="neighbourhood">
+          <g ref={worldRef}>
+            <NeighborhoodContent view={view} />
+          </g>
+        </svg>
+      </div>
+    </div>
+  );
+}
+
+type View = ReturnType<typeof buildCards>;
+
+function NeighborhoodContent({ view }: { view: View }) {
+  return (
+    <>
+      {view.links.map((link) => {
+        const from = view.portPoint(link.sourcePort);
+        const to = view.portPoint(link.targetPort);
+        if (!from || !to) return null;
+        const dx = Math.max(36, Math.abs(to[0] - from[0]) * 0.5);
+        return (
+          <g key={`${link.sourcePort}=>${link.targetPort}`} data-nedge="" data-client={link.client} data-server={link.server} data-source-port={link.sourcePort} data-target-port={link.targetPort} data-source-container={link.clientContainer} data-target-container={link.serverContainer} opacity={link.unresolved ? 0.55 : 1}>
+            <path
+              d={`M${from[0]},${from[1]} C${from[0] + dx},${from[1]} ${to[0] - dx},${to[1]} ${to[0]},${to[1]}`}
+              fill="none"
+              stroke={link.unresolved ? "#5b6472" : "#4d5b6d"}
+              strokeWidth={Math.min(2.6, 0.9 + Math.log2(1 + (link.connections ?? 0)) * 0.25)}
+              strokeDasharray={link.unresolved ? "4 3" : undefined}
+              markerEnd="url(#nb-arrow)"
+            />
+          </g>
+        );
+      })}
+      {view.cards.map((card) => (
+        <g key={card.key} data-card="" data-card-key={card.key} data-card-kind={card.side} data-id={card.originalId} transform={`translate(${card.x},${card.y})`}>
+          <rect width={CARD.width} height={card.h} rx={10} fill={card.side === "self" ? "#1c232d" : "#171d26"} stroke={card.side === "self" ? "#3a4656" : "#2a323d"} />
+          <rect x={0} y={10} width={3} height={card.h - 20} rx={1.5} fill={card.side === "self" ? "#f2a65a" : card.side === "callers" ? "#7aa2f7" : "#8fce9a"} />
+          <text x={12} y={21} fill="#e7eaf0" fontSize={12} fontWeight={600}>
+            {truncate(card.title, 34)}
+          </text>
+          <text x={12} y={21} fill="transparent" fontSize={1}>
+            {card.meta}
+          </text>
+          {card.rows.map((row, index) => {
+            const y = CARD.header + CARD.pad + index * CARD.row;
+            return (
+              <g key={row.key} data-row="" data-port={row.key} data-container={row.label}>
+                <rect x={8} y={y - 11} width={CARD.width - 16} height={CARD.row - 3} rx={4} fill="transparent" />
+                <text x={16} y={y + 5} fill="#c6cedb" fontSize={10.5}>
+                  {truncate(row.label, 36)}
+                </text>
+                <circle cx={0} cy={y} r={3.2} fill="#94a3b8" stroke="#0f172a" strokeWidth={1} />
+                <circle cx={CARD.width} cy={y} r={3.2} fill="#94a3b8" stroke="#0f172a" strokeWidth={1} />
+              </g>
+            );
+          })}
+        </g>
+      ))}
+      <defs>
+        <marker id="nb-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M0,0 L10,5 L0,10 z" fill="#4d5b6d" />
+        </marker>
+      </defs>
+    </>
+  );
+}
+
+function buildCards(topology: CanonicalTopology, focusId: string) {
+  const focus =
+    topology.nodes.get(focusId) ??
+    [...topology.nodes.values()].find((node) => node.originalId === focusId) ??
+    null;
+  const cards: Card[] = [];
+  const ports = new Map<string, [number, number]>();
+
+  if (!focus) {
+    return { cards, links: [], width: 0, height: 0, portPoint: () => null };
+  }
+
+  const pods = [...(topology.childrenByParent.get(focus.id) ?? [])]
+    .map((id) => topology.nodes.get(id))
+    .filter((node): node is TopologyNode => node?.type === "pod");
+  const selfCards: Array<{ node: TopologyNode; rows: Row[] }> =
+    pods.length > 0
+      ? pods.map((pod) => ({ node: pod, rows: containerRows(topology, pod, "out") }))
+      : [{ node: focus, rows: containerRows(topology, focus, "out") }];
+  // Endpoints the agent could not tie to a pod resolve to a container whose
+  // parent is the workload itself. They still belong to this workload's card,
+  // so give them a row and a pair of ports.
+  if (selfCards.length > 0) {
+    const known = new Set(selfCards.flatMap((card) => card.rows.map((row) => row.nodeId)));
+    for (const childId of topology.childrenByParent.get(focus.id) ?? []) {
+      const child = topology.nodes.get(childId);
+      if (child?.type !== "container" || known.has(child.id)) continue;
+      const target = selfCards[0];
+      target.rows.push({
+        key: `${focus.id}::${child.id}`,
+        label: child.name,
+        nodeId: child.id,
+        inKey: `${focus.id}::${child.id}:in`,
+        outKey: `${focus.id}::${child.id}:out`,
+      });
+    }
+  }
+
+  const projection = projectNeighbor(topology, focus.id);
+  const callers = projection?.callers ?? [];
+  const callees = projection?.callees ?? [];
+
+  const left = buildColumn(topology, callers, "callers");
+  const center = selfCards.map(({ node, rows }) => makeCard(node, rows, "self", focus));
+  const right = buildColumn(topology, callees, "callees");
+
+  const maxCenter = center.reduce((sum, card) => sum + card.h, 0) + (center.length - 1) * CARD.gap;
+  const maxLeft = left.reduce((sum, card) => sum + card.h, 0) + (left.length - 1) * CARD.gap;
+  const maxRight = right.reduce((sum, card) => sum + card.h, 0) + (right.length - 1) * CARD.gap;
+  const tallest = Math.max(maxCenter, maxLeft, maxRight, 80);
+  const height = tallest;
+
+  const centreColumnX = CARD.width + COLUMN_GAP;
+  const rightColumnX = centreColumnX + CARD.width + COLUMN_GAP;
+  const centreTop = (tallest - maxCenter) / 2;
+  const topLeft = (tallest - maxLeft) / 2;
+  const topRight = (tallest - maxRight) / 2;
+
+  cards.push(...left.map((card, index) => ({ ...card, x: 0, y: topLeft + offsetY(left, index) })));
+  cards.push(...center.map((card, index) => ({ ...card, x: centreColumnX, y: centreTop + offsetY(center, index) })));
+  cards.push(...right.map((card, index) => ({ ...card, x: rightColumnX, y: topRight + offsetY(right, index) })));
+
+  for (const card of cards) {
+    for (const row of card.rows) {
+      const y = card.y + CARD.header + CARD.pad + card.rows.indexOf(row) * CARD.row;
+      ports.set(row.inKey, [card.x, y]);
+      ports.set(row.outKey, [card.x + CARD.width, y]);
+    }
+    const headerY = card.y + 18;
+    ports.set(`${card.key}:cardIn`, [card.x, headerY]);
+    ports.set(`${card.key}:cardOut`, [card.x + CARD.width, headerY]);
+  }
+
+  const cardByOriginal = new Map(cards.map((card) => [card.originalId, card]));
+  const rowFor = new Map(cards.flatMap((card) => card.rows.map((row) => [row.nodeId, { card, row }] as const)));
+  const cardForNode = (nodeId: string): Card | null => {
+    let node = topology.nodes.get(nodeId) ?? null;
+    while (node) {
+      const card = cardByOriginal.get(node.originalId);
+      if (card) return card;
+      node = node.parentId ? topology.nodes.get(node.parentId) ?? null : null;
+    }
+    return null;
+  };
+
+  const links: Link[] = [];
+  const skipped: Array<[string, string]> = [];
+  for (const edge of projection?.edges ?? []) {
+    const from = rowFor.get(edge.sourceId);
+    const to = rowFor.get(edge.targetId);
+    const fromCard = from?.card ?? cardForNode(edge.sourceId);
+    const toCard = to?.card ?? cardForNode(edge.targetId);
+    if (!fromCard || !toCard) {
+      skipped.push([edge.sourceId, edge.targetId]);
+      continue;
+    }
+    const sourcePort = from?.row.outKey ?? `${fromCard.key}:cardOut`;
+    const targetPort = to?.row.inKey ?? `${toCard.key}:cardIn`;
+    if (!ports.has(sourcePort) || !ports.has(targetPort)) {
+      skipped.push([edge.sourceId, edge.targetId]);
+      continue;
+    }
+    links.push({
+      client: fromCard.originalId,
+      server: toCard.originalId,
+      clientContainer: from?.row.label ?? edge.metadata?.clientContainer,
+      serverContainer: to?.row.label ?? edge.metadata?.serverContainer,
+      sourcePort,
+      targetPort,
+      unresolved: Boolean(edge.metadata?.unresolved || !from || !to),
+      connections: edge.metrics?.connections ?? 0,
+    });
+  }
+
+  const width = rightColumnX + CARD.width;
+  return {
+    cards,
+    links,
+    width,
+    height,
+    skipped,
+    rowIds: cards.flatMap((card) => card.rows.map((row) => row.nodeId)),
+    portPoint: (key: string) => ports.get(key) ?? null,
+    cardByOriginal,
+  };
+}
+
+type Link = {
+  client: string;
+  server: string;
+  clientContainer?: string;
+  serverContainer?: string;
+  sourcePort: string;
+  targetPort: string;
+  unresolved: boolean;
+  connections: number;
+};
+
+function neighbourOf(topology: CanonicalTopology, node: TopologyNode, direction: "incoming" | "outgoing"): TopologyNode[] {
+  const incident = direction === "incoming" ? topology.incomingByNode.get(node.id) : topology.outgoingByNode.get(node.id);
+  const out: TopologyNode[] = [];
+  for (const edgeId of incident ?? []) {
+    const edge = topology.edges.get(edgeId);
+    if (!edge) continue;
+    const otherId = direction === "incoming" ? edge.sourceId : edge.targetId;
+    const other = topology.nodes.get(otherId);
+    if (other) out.push(other);
+  }
+  return out;
+}
+
+function buildColumn(topology: CanonicalTopology, nodes: TopologyNode[], side: "callers" | "callees"): Card[] {
+  const byCard = new Map<string, { node: TopologyNode; rows: Row[] }>();
+  for (const node of nodes) {
+    if (node.type === "unknown") continue;
+    const pod = ancestor(topology, node.id, "pod") ?? node;
+    const key = pod.id;
+    const entry = byCard.get(key) ?? { node: pod, rows: [] };
+    if (node.type === "container" && !entry.rows.some((row) => row.nodeId === node.id)) {
+      entry.rows.push({ key: `${pod.id}::${node.id}`, label: node.name, nodeId: node.id, inKey: `${pod.id}::${node.id}:in`, outKey: `${pod.id}::${node.id}:out` });
+    }
+    byCard.set(key, entry);
+  }
+  return [...byCard.values()].map(({ node, rows }) => makeCard(node, rows, side, node));
+}
+
+function makeCard(node: TopologyNode, rows: Row[], side: "callers" | "self" | "callees", focus: TopologyNode): Card {
+  const title =
+    side === "self" && node.type === "pod"
+      ? node.name
+      : node.name || node.originalId;
+  const meta = node.type === "pod" ? "pod" : node.type;
+  return {
+    key: `${side}:${node.id}`,
+    title,
+    meta,
+    rows,
+    side,
+    originalId: side === "self" ? focus.originalId : node.originalId,
+    node,
+    x: 0,
+    y: 0,
+    h: heightOf(rows),
+  };
+}
+
+function offsetY(cards: Card[], index: number): number {
+  let offset = 0;
+  for (let i = 0; i < index; i += 1) offset += cards[i].h + CARD.gap;
+  return offset;
+}
+
+function truncate(text: string, max: number): string {
+  if (text.length <= max) return text;
+  return `${text.slice(0, max - 1)}...`;
+}
+
+declare global {
+  interface Window {
+    __d3Neighborhood?: {
+      nodes: Array<{ id: string; card: string; ports: string[] }>;
+      skipped?: Array<[string, string]>;
+      rowIds?: string[];
+      edges: Array<{ from: string; to: string; sourcePort: string; targetPort: string }>;
+    };
+  }
+}
