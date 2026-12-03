@@ -27,6 +27,15 @@ export type G6MapProps = {
   testId?: string;
 };
 
+/** Test/automation handle; `graph` tracks the live instance after remounts. */
+type MapHandle = {
+  nodes: unknown[];
+  edges: unknown[];
+  fitted: boolean;
+  screenOf(id: string): number[];
+  readonly graph: Graph | null;
+};
+
 export const CARD = { width: 232, header: 44, row: 26, pad: 12 };
 const PORT = { r: 3.5 };
 const HEADER_PORT_Y = CARD.header / 2;
@@ -98,6 +107,7 @@ export function G6ServiceMap({
   const graph = useRef<Graph | null>(null);
   const fit = useRef<(() => Promise<void>) | null>(null);
   const lastStructure = useRef<string | null>(null);
+  const exposedRef = useRef<MapHandle | null>(null);
   const pendingMetric = useRef<{
     nodes: Array<{ id: string; style: { labelText?: string; opacity?: number } }>;
     edges: Array<{ id: string; style: { stroke?: string; lineWidth?: number; opacity?: number } }>;
@@ -259,6 +269,31 @@ export function G6ServiceMap({
     // below resets the viewport and re-runs layout, so a 1 s refresh would make
     // the map unreadable. Compare the structural shape (identity, ports, rows,
     // lens) and, when it matches, push just the changing styles once per frame.
+    const exposed = (() => {
+      const existing = exposedRef.current;
+      if (existing) {
+        existing.nodes = gNodes;
+        existing.edges = gEdges;
+        return existing;
+      }
+      const handle = {
+        nodes: gNodes,
+        edges: gEdges,
+        fitted: false,
+        screenOf: (id: string) => {
+          const current = graph.current;
+          if (!current) return [0, 0];
+          return current.getViewportByCanvas(current.getElementPosition(id));
+        },
+      } as unknown as MapHandle;
+      Object.defineProperty(handle, "graph", {
+        enumerable: true,
+        get: () => graph.current,
+      });
+      exposedRef.current = handle;
+      (window as unknown as { __g6Map?: unknown }).__g6Map = handle;
+      return handle;
+    })();
     const structure = JSON.stringify({
       nodes: gNodes.map((node) => [
         node.id,
@@ -300,22 +335,8 @@ export function G6ServiceMap({
       return;
     }
     lastStructure.current = structure;
-
+    exposed.fitted = false;
     instance.setData({ nodes: gNodes, edges: gEdges });
-    // `fitted` flips once the delayed fit below has moved the canvas into place.
-    // Tests wait for it instead of racing the 140 ms settle, and the UI's own
-    // centring code can do the same.
-    const exposed = {
-      nodes: gNodes,
-      edges: gEdges,
-      graph: instance,
-      fitted: false,
-      screenOf: (id: string) => {
-        const canvas = instance.getElementPosition(id);
-        return instance.getViewportByCanvas(canvas);
-      },
-    };
-    (window as unknown as { __g6Map?: unknown }).__g6Map = exposed;
     const runFit = async () => {
       const el = host.current;
       if (!el) return;

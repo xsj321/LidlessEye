@@ -6,6 +6,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html): the
 `0.x` series may still change the HTTP surface between minor versions, and the
 Rust API follows the same rule.
 
+## [0.4.55] - 2026-12-03
+
+### Fixed
+
+- The map's automation handle tracks the live G6 instance after a remount, so
+  `window.__g6Map.graph` no longer points at a destroyed graph.
+- A metrics-only refresh leaves the "view is fitted" flag alone; automation no
+  longer waits on a flag that only a structural refresh sets.
+
 ## [0.4.54] - 2026-12-03
 
 ### Added
