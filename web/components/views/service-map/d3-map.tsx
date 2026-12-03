@@ -149,19 +149,32 @@ function metaText(node: ServiceMapNode): string {
   return `${namespace}${pods}`;
 }
 
-function edgePath(from: Box, to: Box): string {
+function edgePath(from: Box, to: Box, lane = 0): string {
   const sx = from.x + from.w;
   const sy = from.y + from.h / 2;
   const tx = to.x;
   const ty = to.y + to.h / 2;
   if (tx <= sx) {
     // Backward hop: bow below the cards so it never crosses the column.
-    const drop = Math.max(70, Math.abs(ty - sy) * 0.4);
+    const drop = Math.max(70, Math.abs(ty - sy) * 0.4) + lane * 5;
     const lift = Math.max(40, (tx - sx) * 0.5);
     return `M${sx},${sy} C${sx + lift},${sy + drop} ${tx - lift},${ty + drop} ${tx},${ty}`;
   }
-  const dx = Math.max(40, (tx - sx) * 0.48);
-  return `M${sx},${sy} C${sx + dx},${sy} ${tx - dx},${ty} ${tx},${ty}`;
+  // Forward hops take the gutter between the two columns: out, down a free
+  // lane, then into the target card from its left edge. Lanes keep parallel
+  // edges apart instead of stacking them on one curve.
+  const laneX = Math.min(sx + 30 + Math.min(lane, 18) * 4, tx - 24);
+  const r = Math.min(10, Math.abs(ty - sy) / 2, laneX - sx);
+  if (r < 2) return `M${sx},${sy} L${laneX},${sy} L${laneX},${ty} L${tx},${ty}`;
+  const dir = ty >= sy ? 1 : -1;
+  return [
+    `M${sx},${sy}`,
+    `L${laneX - r},${sy}`,
+    `Q${laneX},${sy} ${laneX},${sy + dir * r}`,
+    `L${laneX},${ty - dir * r}`,
+    `Q${laneX},${ty} ${laneX + r},${ty}`,
+    `L${tx},${ty}`,
+  ].join(" ");
 }
 
 export type D3MapProps = {
@@ -216,6 +229,30 @@ export function D3Map(props: D3MapProps) {
   const lastCenterRef = useRef(0);
 
   const boxes = useMemo(() => layoutNodes(shown.nodes, shown.edges), [shown]);
+
+  // Every forward hop picks the gutter after its source column and a lane
+  // inside it, so parallel edges stay parallel instead of collapsing into one
+  // bundle that crosses cards.
+  const lanes = useMemo(() => {
+    const assigned = new Map<ServiceMapEdge, number>();
+    const counters = new Map<number, number>();
+    const xs = [...boxes.values()].map((box) => box.x);
+    const minX = xs.length ? Math.min(...xs) : 0;
+    const column = (id: string) => {
+      const box = boxes.get(id);
+      return box ? Math.round((box.x - minX) / (CARD.width + CARD.gapX)) : -1;
+    };
+    for (const edge of shown.edges) {
+      const source = column(edge.client);
+      const target = column(edge.server);
+      if (source < 0 || target < 0) continue;
+      const key = source === target ? -1 - source : source;
+      const lane = counters.get(key) ?? 0;
+      assigned.set(edge, lane);
+      counters.set(key, lane + 1);
+    }
+    return assigned;
+  }, [boxes, shown.edges]);
 
   // Zoom + pan, once per mount.
   useEffect(() => {
@@ -323,7 +360,7 @@ export function D3Map(props: D3MapProps) {
       group.style("display", null);
       group
         .select<SVGPathElement>("path")
-        .attr("d", edgePath(from, to))
+        .attr("d", edgePath(from, to, lanes.get(edge) ?? 0))
         .attr("stroke-width", edgeWidth(edge))
         .attr("stroke-dasharray", edge.retransmits && edge.retransmits > 0 ? "5 4" : null);
     });

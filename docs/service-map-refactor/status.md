@@ -23,3 +23,7 @@
 3. 10k 缩放 ≥ 50 FPS：Canvas 边层 / 视口裁剪。
 4. peer↔peer 弧线；边标签 LOD。
 5. 30 分钟稳定性 + 稠密/稀疏截图。
+- 边路由：列间槽道 + lane 分道，回边绕行（消除穿卡）— 已完成
+- 邻居视图列折叠 / 紧凑卡 — 未完成
+- 10k 缩放 Canvas 边层 — 未完成
+- 服务端内存：OTel demo 下 2Gi 会 OOMKilled，本地 limit 提到 4Gi
