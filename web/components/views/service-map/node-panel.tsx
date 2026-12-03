@@ -35,8 +35,8 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useT } from "@/lib/i18n";
 import { api } from "@/lib/api";
 import { KIND, healthTone, nodeLabel } from "@/lib/servicemap-graph";
-import { iso } from "@/lib/time";
-import type { ServiceInstance, ServiceMapEdge, ServiceMapNode } from "@/lib/types";
+import type { CanonicalTopology } from "@/lib/topology/types";
+import type { ServiceMapEdge, ServiceMapNode } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 import { G6Neighborhood } from "./g6-neighborhood";
@@ -118,6 +118,8 @@ export interface NodePanelProps {
   node: ServiceMapNode | null;
   nodes: Map<string, ServiceMapNode>;
   edges: ServiceMapEdge[];
+  /** Canonical topology for the current window; the neighbourhood renders it. */
+  topology?: CanonicalTopology | null;
   /** Query window, shared with the map and the flamegraph. */
   range: { from: number; until: number };
   onSelect: (id: string) => void;
@@ -137,6 +139,7 @@ export function NodePanel({
   node,
   nodes,
   edges,
+  topology = null,
   range,
   onSelect,
   onClose,
@@ -376,70 +379,9 @@ export function NodePanel({
         : current
     : null;
 
-  // The map payload carries counts, not pod names, so the neighbourhood used to
-  // draw every workload as one card. Fetch one hop's details and hand the
-  // drawing a node map that knows its pods; a daemonset with eleven pods then
-  // shows eleven cards, which is the point of opening its neighbourhood.
-  const neighbourIds = useMemo(() => {
-    if (!current) return [];
-    const ids = new Set<string>();
-    for (const edge of edges) {
-      if (edge.server === current.id) ids.add(edge.client);
-      if (edge.client === current.id) ids.add(edge.server);
-    }
-    return [...ids].filter((id) => nodes.has(id));
-  }, [current, edges, nodes]);
-
-  const [neighbourDetail, setNeighbourDetail] = useState<
-    Record<string, { instances: ServiceInstance[]; containers: string[] }>
-  >({});
-
-  useEffect(() => {
-    if (!current || !open) return;
-    const controller = new AbortController();
-    const params = { from: iso(range.from), until: iso(range.until), buckets: 72 };
-    const missing = neighbourIds.filter((id) => !neighbourDetail[id]);
-    if (missing.length === 0) return;
-    // One at a time. The drawer is narrow and the map already keeps the
-    // clicked node's history in flight; a burst of parallel node queries only
-    // makes the server interrupt its own answers.
-    void (async () => {
-      for (const id of missing) {
-        if (controller.signal.aborted) return;
-        try {
-          const payload = await api.serviceMapHistory(
-            { ...params, node: id },
-            controller.signal,
-          );
-          const instances = payload.instances ?? [];
-          if (controller.signal.aborted || instances.length === 0) continue;
-          setNeighbourDetail((previous) => ({
-            ...previous,
-            [id]: { instances, containers: payload.containers ?? [] },
-          }));
-        } catch {
-          // Superseded or gone; the next open tries again.
-        }
-      }
-    })();
-    return () => controller.abort();
-  }, [current, open, neighbourIds, neighbourDetail, range.from, range.until]);
-
-  const nodesWithDetail = useMemo(() => {
-    const merged = new Map(nodes);
-    if (current && detailed) {
-      merged.set(current.id, {
-        ...(nodes.get(current.id) ?? detailed),
-        instances: detailed.instances ?? [],
-        containers: detailed.containers ?? [],
-      });
-    }
-    for (const [id, extra] of Object.entries(neighbourDetail)) {
-      const base = merged.get(id);
-      if (base) merged.set(id, { ...base, ...extra });
-    }
-    return merged;
-  }, [nodes, current, detailed, neighbourDetail]);
+  // The neighbourhood renders the canonical topology directly: pods and
+  // containers already come from the map payload, so there is no per-neighbour
+  // history fetch and no second identity space to keep in sync.
 
   const tabProps: TabProps | null = current
     ? { node: detailed ?? current, data, inbound, outbound, windowSec, nodes, onSelect }
@@ -637,13 +579,14 @@ export function NodePanel({
                   </Button>
                 </div>
                 <div className="min-h-0 flex-1 overflow-hidden px-3 py-2">
-                  <G6Neighborhood
-                    node={detailed ?? current}
-                    nodes={nodesWithDetail}
-                    edges={edges}
-                    windowSec={windowSec}
-                    onSelect={onSelect}
-                  />
+                  {topology && current ? (
+                    <G6Neighborhood
+                      topology={topology}
+                      focusId={current.id}
+                      windowSec={windowSec}
+                      onSelect={onSelect}
+                    />
+                  ) : null}
                 </div>
                 <div
                   role="separator"

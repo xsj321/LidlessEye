@@ -476,6 +476,7 @@ export function ServiceMapView() {
         node={selectedNode}
         nodes={byId}
         edges={map.edges}
+        topology={topology.current?.current ?? null}
         range={range}
         onSelect={onSelectRequired}
         onClose={close}

@@ -314,8 +314,16 @@ async function mockApi(page: Page, captured: Captured[] = []): Promise<Captured[
 }
 
 async function clickMapCard(page: Page, nodeId: string) {
+  // `screenOf` is available as soon as the data is set, but the map settles its
+  // zoom one frame later. Clicking the pre-fit coordinate can miss the card, so
+  // wait until the map reports that the view is final.
   await page.waitForFunction(
-    (id) => Boolean((window as unknown as { __g6Map?: { screenOf?: (id: string) => unknown } }).__g6Map?.screenOf?.(id)),
+    (id) => {
+      const api = (window as unknown as {
+        __g6Map?: { screenOf?: (id: string) => unknown; fitted?: boolean };
+      }).__g6Map;
+      return Boolean(api?.fitted && api.screenOf?.(id));
+    },
     nodeId,
   );
   const point = await page.evaluate((id) => {

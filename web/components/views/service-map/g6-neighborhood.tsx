@@ -1,24 +1,24 @@
 "use client";
 
 /**
- * AntV G6 neighbourhood.
+ * AntV G6 neighbourhood over the canonical topology.
  *
- * The old drawing was a hand-rolled SVG with a parallel anchor map, which made
- * every geometry change a chance for a line to end somewhere a card was not
- * drawn. Here every card row is a G6 port and every hop names its source and
- * target port, so a curve can only start and end on a container row. Peer arcs
- * bow outside their column and draw above the cards.
+ * Cards are pods; each row is a container, and each row is a G6 port. Hops are
+ * `container:<pod>:<name>` nodes in the canonical graph, so a link resolves to
+ * the very row it starts from and enters. When the agent knows the workload but
+ * not the replica (a ClusterIP hop), the hop lands on the first replica card and
+ * is drawn dashed instead of inventing a container.
  */
 
 import { useCallback, useEffect, useMemo, useRef } from "react";
 import { Graph, type NodePortStyleProps } from "@antv/g6";
-import type { ServiceInstance, ServiceMapEdge, ServiceMapNode } from "@/lib/types";
-import { CARD, cardData, cardHeight, KIND_FILL, KIND_STROKE, portsFor } from "./g6-map";
+import { projectNeighbor, type NeighborView } from "@/lib/topology/projections";
+import type { CanonicalTopology, TopologyNode } from "@/lib/topology/types";
+import { CARD, cardHeight, KIND_FILL, KIND_STROKE, portsFor } from "./g6-map";
 
 export interface G6NeighborhoodProps {
-  node: ServiceMapNode;
-  nodes: Map<string, ServiceMapNode>;
-  edges: ServiceMapEdge[];
+  topology: CanonicalTopology;
+  focusId: string;
   windowSec: number;
   onSelect: (id: string) => void;
   onPreferredWidth?: (width: number) => void;
@@ -28,8 +28,7 @@ type Column = 0 | 1 | 2;
 
 type Card = {
   key: string;
-  nodeId: string;
-  node: ServiceMapNode;
+  cardNodeId: string;
   title: string;
   meta: string;
   rows: string[];
@@ -43,17 +42,34 @@ const ROW_GAP = 28;
 const ARC_DEPTH = 44;
 const ARC_STEP = 18;
 
-function columnOf(id: string, selfId: string, up: Set<string>, down: Set<string>): Column {
-  if (id === selfId) return 1;
-  if (up.has(id)) return 0;
-  if (down.has(id)) return 2;
-  return 1;
+function containersOf(topology: CanonicalTopology, nodeId: string): string[] {
+  const out: string[] = [];
+  for (const childId of topology.childrenByParent.get(nodeId) ?? []) {
+    const child = topology.nodes.get(childId);
+    if (child?.type === "container") out.push(child.name);
+  }
+  return out;
+}
+
+function workloadOriginal(topology: CanonicalTopology, node: TopologyNode): string {
+  let current: TopologyNode | undefined = node;
+  const seen = new Set<string>();
+  while (current && current.type !== "workload" && current.parentId && !seen.has(current.id)) {
+    seen.add(current.id);
+    current = topology.nodes.get(current.parentId);
+  }
+  return current?.type === "workload" ? current.originalId : node.originalId;
+}
+
+function kindOf(node: TopologyNode): string {
+  if (node.type === "external_host") return "external";
+  if (node.type === "workload" || node.type === "service") return node.type;
+  return "workload";
 }
 
 export function G6Neighborhood({
-  node,
-  nodes,
-  edges,
+  topology,
+  focusId,
   windowSec,
   onSelect,
   onPreferredWidth,
@@ -61,57 +77,166 @@ export function G6Neighborhood({
   const host = useRef<HTMLDivElement | null>(null);
   const graph = useRef<Graph | null>(null);
 
-  const { cards, links } = useMemo(() => {
-    const inbound = edges.filter((edge) => edge.server === node.id);
-    const outbound = edges.filter((edge) => edge.client === node.id);
-    const up = new Set(inbound.map((edge) => edge.client));
-    const down = new Set(outbound.map((edge) => edge.server));
+  const view: NeighborView | null = useMemo(
+    () => projectNeighbor(topology, focusId),
+    [topology, focusId],
+  );
 
+  const { cards, links } = useMemo(() => {
     const cards: Card[] = [];
-    const addCards = (peer: ServiceMapNode, column: Column) => {
-      const declared = peer.containers ?? [];
-      const traffic = new Set<string>();
-      for (const edge of edges) {
-        if (edge.client === peer.id && edge.client_container) traffic.add(edge.client_container);
-        if (edge.server === peer.id && edge.server_container) traffic.add(edge.server_container);
-      }
-      const rows = [...new Set([...declared, ...traffic])];
-      const instances: ServiceInstance[] = peer.instances ?? [];
-      const pods = instances.length > 0 ? instances : [{ uid: "", name: peer.id }];
-      pods.forEach((pod, index) => {
-        const data = cardData(peer, edges);
-        const height = cardHeight(rows);
-        cards.push({
-          key: `${peer.id}::${pod.uid || index}`,
-          nodeId: peer.id,
-          node: peer,
-          title: pod.name || data.title,
-          meta: [peer.kind, peer.ready != null ? `${peer.ready}/${peer.pods ?? 0}` : null, peer.runtime]
-            .filter(Boolean)
-            .join(" · "),
-          rows,
-          height,
-          column,
-          y: 0,
-        });
+    if (!view) return { cards, links: [] };
+
+    // Self: one card per replica; a workload without reported replicas keeps
+    // one workload card so its containers are still visible.
+    const selfCards: Card[] = [];
+    for (const childId of topology.childrenByParent.get(view.focus.id) ?? []) {
+      const pod = topology.nodes.get(childId);
+      if (!pod || pod.type !== "pod") continue;
+      const rows = containersOf(topology, pod.id);
+      const height = cardHeight(rows);
+      selfCards.push({
+        key: `card:${pod.id}`,
+        cardNodeId: workloadOriginal(topology, pod),
+        title: pod.name,
+        meta: [pod.health, "pod"].filter(Boolean).join(" · "),
+        rows,
+        height,
+        column: 1,
+        y: 0,
       });
+    }
+    if (selfCards.length === 0) {
+      const rows = containersOf(topology, view.focus.id);
+      selfCards.push({
+        key: `card:${view.focus.id}`,
+        cardNodeId: view.focus.originalId,
+        title: view.focus.name,
+        meta: [view.focus.health, "workload"].filter(Boolean).join(" · "),
+        rows,
+        height: cardHeight(rows),
+        column: 1,
+        y: 0,
+      });
+    }
+    cards.push(...selfCards);
+
+    const cardsById = new Map<string, Card>(selfCards.map((card) => [card.key, card]));
+    const podCards = new Map<string, string>();
+    for (const card of selfCards) {
+      const canonical = card.key.slice("card:".length);
+      podCards.set(canonical, card.key);
+    }
+
+    /** Resolve a canonical endpoint to the card that can host its row. */
+    const cardFor = (node: TopologyNode): Card | null => {
+      // A hop that names the focus workload but no replica belongs on the
+      // focus's cards, not on a third workload card beside its pods.
+      if (node.type === "workload" && node.id === view.focus.id && selfCards[0]) {
+        return selfCards[0];
+      }
+      if (node.type === "container") {
+        const parent = node.parentId ? topology.nodes.get(node.parentId) : undefined;
+        if (parent?.type === "pod") {
+          const existing = cardsById.get(`card:${parent.id}`);
+          if (existing) return existing;
+          const rows = [
+            ...new Set([...containersOf(topology, parent.id), node.name]),
+          ];
+          const card: Card = {
+            key: `card:${parent.id}`,
+            cardNodeId: workloadOriginal(topology, parent),
+            title: parent.name,
+            meta: [parent.health, "pod"].filter(Boolean).join(" · "),
+            rows,
+            height: cardHeight(rows),
+            column: 2,
+            y: 0,
+          };
+          cards.push(card);
+          cardsById.set(card.key, card);
+          podCards.set(parent.id, card.key);
+          return card;
+        }
+        // The agent named a container but not its replica: keep the hop on the
+        // focus workload's first card when this is the focus, otherwise on a
+        // workload card that carries the named rows. The link is drawn dashed.
+        if (parent?.type === "workload") {
+          const fallback = selfCards[0];
+          if (fallback && fallback.cardNodeId === workloadOriginal(topology, parent)) {
+            if (!fallback.rows.includes(node.name)) fallback.rows.push(node.name);
+            fallback.height = cardHeight(fallback.rows);
+            return fallback;
+          }
+          const key = `card:${parent.id}`;
+          const existing = cardsById.get(key);
+          if (existing) {
+            if (!existing.rows.includes(node.name)) existing.rows.push(node.name);
+            existing.height = cardHeight(existing.rows);
+            return existing;
+          }
+          const rows = [...new Set([...containersOf(topology, parent.id), node.name])];
+          const card: Card = {
+            key,
+            cardNodeId: parent.originalId,
+            title: parent.name,
+            meta: [parent.health, "workload"].filter(Boolean).join(" · "),
+            rows,
+            height: cardHeight(rows),
+            column: 2,
+            y: 0,
+          };
+          cards.push(card);
+          cardsById.set(key, card);
+          return card;
+        }
+        return null;
+      }
+      if (node.type === "unknown") return null;
+      const existing = cardsById.get(`card:${node.id}`);
+      if (existing) return existing;
+      const rows = node.type === "workload" ? containersOf(topology, node.id) : [];
+      const card: Card = {
+        key: `card:${node.id}`,
+        cardNodeId: workloadOriginal(topology, node),
+        title: node.name,
+        meta: [node.health, kindOf(node)].filter(Boolean).join(" · "),
+        rows,
+        height: cardHeight(rows),
+        column: 2,
+        y: 0,
+      };
+      cards.push(card);
+      cardsById.set(card.key, card);
+      return card;
     };
 
-    addCards(node, 1);
-    up.forEach((id) => {
-      const peer = nodes.get(id);
-      if (peer) addCards(peer, 0);
-    });
-    down.forEach((id) => {
-      const peer = nodes.get(id);
-      if (peer) addCards(peer, 2);
-    });
+    // Callers first (left column), then callees (right column).
+    for (const node of view.callers) {
+      const card = cardFor(node);
+      if (card && !cardsById.has(card.key)) {
+        cardsById.set(card.key, card);
+      }
+      if (card) card.column = 0;
+    }
+    for (const node of view.callees) {
+      const card = cardFor(node);
+      if (!card) continue;
+      const existing = cardsById.get(card.key);
+      if (!existing) {
+        cards.push(card);
+        cardsById.set(card.key, card);
+      }
+      const placed = cardsById.get(card.key) ?? card;
+      if (placed.column !== 1) placed.column = 2;
+    }
 
     // Stack each column and centre it vertically.
     const columnHeight = (column: Column) =>
-      cards.filter((card) => card.column === column).reduce((sum, card) => sum + card.height + ROW_GAP, 0);
+      cards
+        .filter((card) => card.column === column)
+        .reduce((sum, card) => sum + card.height + ROW_GAP, 0);
     const totals = [0, 1, 2].map((column) => columnHeight(column as Column));
-    const tallest = Math.max(...totals);
+    const tallest = Math.max(1, ...totals);
     [0, 1, 2].forEach((column) => {
       let cursor = (tallest - totals[column]) / 2;
       cards
@@ -122,26 +247,21 @@ export function G6Neighborhood({
         });
     });
 
-    const firstCard = new Map<string, Card>();
-    cards.forEach((card) => {
-      if (!firstCard.has(card.nodeId)) firstCard.set(card.nodeId, card);
-    });
-
     type Link = {
       id: string;
       source: string;
       target: string;
       sourcePort: string;
       targetPort: string;
-      peerArc: boolean;
+      peer: boolean;
       depth: number;
-      edge: ServiceMapEdge;
+      client: string;
+      server: string;
+      protocol: string;
+      connections: number;
+      unresolved: boolean;
     };
-    const links: Link[] = [];
-    // A container name that the card does not declare cannot be a port. A card
-    // with exactly one row still has a single container, so fall back to it:
-    // otherwise a hop whose server container the agent could not name would
-    // land on the card border and the line would end above the row.
+
     const portOf = (card: Card, container: string | undefined, side: "in" | "out") => {
       const name =
         container && card.rows.includes(container)
@@ -152,32 +272,86 @@ export function G6Neighborhood({
       return `${side}:${name ?? "card"}`;
     };
 
-    for (const edge of edges) {
-      const clientCard = firstCard.get(edge.client);
-      const serverCard = firstCard.get(edge.server);
-      if (!clientCard || !serverCard) continue;
-      const touchesSelf = edge.client === node.id || edge.server === node.id;
-      if (!touchesSelf) {
-        if (columnOf(edge.client, node.id, up, down) !== columnOf(edge.server, node.id, up, down)) continue;
-      }
+    const links: Link[] = [];
+    const ensureRow = (card: Card, name: string | undefined) => {
+      if (!name || card.rows.includes(name)) return;
+      // A service endpoint hides its accepting pod, so the hop is the only
+      // place the container name exists. Keep it as a row rather than falling
+      // back to the card port: the user asked for container → container.
+      card.rows.push(name);
+      card.height = cardHeight(card.rows);
+    };
+    const addLink = (
+      edge: NeighborView["edges"][number],
+      peer: boolean,
+    ) => {
+      const clientNode = topology.nodes.get(edge.sourceId);
+      const serverNode = topology.nodes.get(edge.targetId);
+      if (!clientNode || !serverNode) return;
+      const sourceCard = cardFor(clientNode);
+      const targetCard = cardFor(serverNode);
+      if (!sourceCard || !targetCard) return;
+      ensureRow(sourceCard, edge.metadata?.clientContainer);
+      ensureRow(targetCard, edge.metadata?.serverContainer);
+      const unresolved =
+        edge.metadata?.unresolved === true ||
+        !clientNode.parentId ||
+        !serverNode.parentId;
       links.push({
-        id: `${edge.client}->${edge.server}:${edge.protocol}:${links.length}`,
-        source: clientCard.key,
-        target: serverCard.key,
-        sourcePort: portOf(clientCard, edge.client_container, "out"),
-        targetPort: portOf(serverCard, edge.server_container, "in"),
-        peerArc: !touchesSelf,
+        id: `${edge.id}:${links.length}`,
+        source: sourceCard.key,
+        target: targetCard.key,
+        sourcePort: portOf(
+          sourceCard,
+          clientNode.type === "container" ? clientNode.name : undefined,
+          "out",
+        ),
+        targetPort: portOf(
+          targetCard,
+          serverNode.type === "container" ? serverNode.name : undefined,
+          "in",
+        ),
+        peer,
         depth: 0,
-        edge,
+        client: clientNode.originalId,
+        server: serverNode.originalId,
+        protocol: edge.protocol ?? "tcp",
+        connections: edge.metrics?.connections ?? 0,
+        unresolved,
       });
-    }
+    };
+
+    for (const edge of view.edges) addLink(edge, false);
     let arcIndex = 0;
-    for (const link of links) {
-      if (link.peerArc) link.depth = ARC_DEPTH + arcIndex++ * ARC_STEP;
+    for (const edge of view.peerEdges) {
+      const before = links.length;
+      addLink(edge, true);
+      if (links.length > before) {
+        links[links.length - 1].depth = ARC_DEPTH + arcIndex++ * ARC_STEP;
+      }
     }
 
+    // Rows added while resolving links (a container only the hop names) change
+    // card heights, so stack the columns once more before handing them to G6.
+    const stackedHeight = (column: Column) =>
+      cards
+        .filter((card) => card.column === column)
+        .reduce((sum, card) => sum + card.height + ROW_GAP, 0);
+    const columnTotals = [0, 1, 2].map((column) => stackedHeight(column as Column));
+    const tallestColumn = Math.max(1, ...columnTotals);
+    [0, 1, 2].forEach((column) => {
+      let cursor = (tallestColumn - columnTotals[column]) / 2;
+      cards
+        .filter((card) => card.column === column)
+        .forEach((card) => {
+          card.y = cursor;
+          cursor += card.height + ROW_GAP;
+        });
+    });
+
     return { cards, links };
-  }, [node, nodes, edges]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [view, topology]);
 
   useEffect(() => {
     onPreferredWidth?.(3 * CARD.width + 2 * COLUMN_GAP + 96);
@@ -207,12 +381,7 @@ export function G6Neighborhood({
       },
       edge: {
         type: "cubic",
-        style: {
-          stroke: "#64748b",
-          lineWidth: 1.1,
-          endArrow: true,
-          endArrowType: "triangle",
-        },
+        style: { stroke: "#64748b", lineWidth: 1.1, endArrow: true, endArrowType: "triangle" },
       },
     });
     graph.current = instance;
@@ -220,7 +389,7 @@ export function G6Neighborhood({
     instance.on("node:click", (event: unknown) => {
       const id = (event as { target?: { id?: string } }).target?.id;
       const card = cards.find((item) => item.key === id);
-      if (card) onSelect(card.nodeId);
+      if (card) onSelect(card.cardNodeId);
     });
     return () => {
       instance.destroy();
@@ -237,55 +406,74 @@ export function G6Neighborhood({
       1: CARD.width + COLUMN_GAP,
       2: 2 * (CARD.width + COLUMN_GAP),
     };
+    const kind = (card: Card) => {
+      const node = [...topology.nodes.values()].find(
+        (candidate) => workloadOriginal(topology, candidate) === card.cardNodeId,
+      );
+      return node ? kindOf(node) : "workload";
+    };
 
-    const gNodes = cards.map((card) => ({
-      id: card.key,
-      style: {
-        x: columnX[card.column],
-        y: card.y + card.height / 2,
-        size: [CARD.width, card.height] as [number, number],
-        fill: KIND_FILL[card.node.kind ?? "workload"] ?? KIND_FILL.workload,
-        stroke: card.nodeId === node.id ? "#f59e0b" : KIND_STROKE[card.node.kind ?? "workload"],
-        lineWidth: card.nodeId === node.id ? 2 : 1,
-        ports: portsFor(card.rows, card.height),
-        labelText: [card.title, card.meta, ...card.rows].join("\n"),
-      },
-      data: { card: card.nodeId },
-    }));
+    const gNodes = cards.map((card) => {
+      const fillKind = kind(card);
+      return {
+        id: card.key,
+        style: {
+          x: columnX[card.column],
+          y: card.y + card.height / 2,
+          size: [CARD.width, card.height] as [number, number],
+          fill: KIND_FILL[fillKind] ?? KIND_FILL.workload,
+          stroke: card.cardNodeId === view?.focus.originalId ? "#f59e0b" : KIND_STROKE[fillKind],
+          lineWidth: card.cardNodeId === view?.focus.originalId ? 2 : 1,
+          ports: portsFor(card.rows, card.height) as NodePortStyleProps[],
+          labelText: [card.title, card.meta, ...card.rows].join("\n"),
+        },
+        data: { card: card.cardNodeId },
+      };
+    });
 
     const byKey = new Map(cards.map((card) => [card.key, card]));
-    const gEdges = links.map((link) => {
-      const source = byKey.get(link.source);
-      const target = byKey.get(link.target);
-      if (!source || !target) return null;
-      const style: Record<string, unknown> = {
-        stroke: "#64748b",
-        lineWidth: 1 + Math.min(2.4, Math.log2(1 + link.edge.connections) * 0.35),
-        opacity: 0.9,
-        endArrow: true,
-        zIndex: 10,
-      };
-      if (link.peerArc && source.column === 0) {
-        style.controlPoints = [
-          [columnX[0] - link.depth, source.y + source.height / 2],
-          [columnX[0] - link.depth, target.y + target.height / 2],
-        ];
-      } else if (link.peerArc) {
-        style.controlPoints = [
-          [columnX[2] + CARD.width + link.depth, source.y + source.height / 2],
-          [columnX[2] + CARD.width + link.depth, target.y + target.height / 2],
-        ];
-      }
-      return {
-        id: link.id,
-        source: link.source,
-        target: link.target,
-        sourcePort: link.sourcePort,
-        targetPort: link.targetPort,
-        style,
-        data: { edge: link.edge },
-      };
-    }).filter(Boolean);
+    const gEdges = links
+      .map((link) => {
+        const source = byKey.get(link.source);
+        const target = byKey.get(link.target);
+        if (!source || !target) return null;
+        const style: Record<string, unknown> = {
+          stroke: "#64748b",
+          lineWidth: 1 + Math.min(2.4, Math.log2(1 + link.connections) * 0.35),
+          opacity: link.unresolved ? 0.55 : 0.9,
+          lineDash: link.unresolved ? [4, 3] : undefined,
+          endArrow: true,
+          zIndex: 10,
+        };
+        if (link.peer && source.column === 0) {
+          style.controlPoints = [
+            [columnX[0] - link.depth, source.y + source.height / 2],
+            [columnX[0] - link.depth, target.y + target.height / 2],
+          ];
+        } else if (link.peer) {
+          style.controlPoints = [
+            [columnX[2] + CARD.width + link.depth, source.y + source.height / 2],
+            [columnX[2] + CARD.width + link.depth, target.y + target.height / 2],
+          ];
+        }
+        return {
+          id: link.id,
+          source: link.source,
+          target: link.target,
+          sourcePort: link.sourcePort,
+          targetPort: link.targetPort,
+          style,
+          data: {
+            edge: {
+              client: link.client,
+              server: link.server,
+              protocol: link.protocol,
+              unresolved: link.unresolved,
+            },
+          },
+        };
+      })
+      .filter(Boolean);
 
     instance.setData({ nodes: gNodes, edges: gEdges as never });
     (window as unknown as { __g6Neighborhood?: unknown }).__g6Neighborhood = {
@@ -293,18 +481,23 @@ export function G6Neighborhood({
       edges: gEdges,
       graph: instance,
     };
-    void (async () => {
-      await instance.fitView();
-    })();
+    void instance.fitView();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [cards, links]);
 
   const zoom = useCallback((factor: number) => {
     const instance = graph.current;
     if (!instance) return;
-    const current = instance.getZoom();
-    void instance.zoomTo(current * factor);
+    void instance.zoomTo(instance.getZoom() * factor);
   }, []);
+
+  if (!view) {
+    return (
+      <div className="p-4 text-xs text-muted-foreground" data-testid="map-neighborhood">
+        This node is not a workload; container hops need a workload focus.
+      </div>
+    );
+  }
 
   return (
     <div className="flex h-full min-h-0 flex-col" data-testid="map-neighborhood">

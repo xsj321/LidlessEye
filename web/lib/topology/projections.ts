@@ -39,6 +39,8 @@ export interface NeighborView {
   callers: TopologyNode[];
   callees: TopologyNode[];
   edges: TopologyEdge[];
+  /** Caller↔caller or callee↔callee hops, drawn as arcs outside the columns. */
+  peerEdges: TopologyEdge[];
   /** Edges whose width could not be resolved to a container on both ends. */
   unresolvedEdgeIds: string[];
 }
@@ -154,10 +156,22 @@ function descendants(topology: CanonicalTopology, root: string): Set<string> {
  */
 export function projectNeighbor(
   topology: CanonicalTopology,
-  focusId: string,
+  requestedId: string,
 ): NeighborView | null {
-  const focus = topology.nodes.get(focusId);
+  // Callers hold the map payload's id ("shop/a"), the topology holds canonical
+  // ids ("workload:shop/a"); accept either so the panel can keep using the
+  // selected node it already has.
+  let focus = topology.nodes.get(requestedId);
+  if (!focus) {
+    for (const node of topology.nodes.values()) {
+      if (node.originalId === requestedId) {
+        focus = node;
+        break;
+      }
+    }
+  }
   if (!focus || focus.type !== "workload") return null;
+  const focusId = focus.id;
 
   const selfIds = descendants(topology, focusId);
   const selfNodes = [...selfIds]
@@ -196,6 +210,13 @@ export function projectNeighbor(
       .filter((node): node is TopologyNode => node != null)
       .sort((a, b) => a.name.localeCompare(b.name));
 
+  const peerEdges: TopologyEdge[] = [];
+  for (const edge of topology.edges.values()) {
+    const fromCaller = callerIds.has(edge.sourceId) && callerIds.has(edge.targetId);
+    const fromCallee = calleeIds.has(edge.sourceId) && calleeIds.has(edge.targetId);
+    if (fromCaller || fromCallee) peerEdges.push(edge);
+  }
+
   return {
     focus,
     selfNodes,
@@ -203,6 +224,7 @@ export function projectNeighbor(
     callers: pick(callerIds),
     callees: pick(calleeIds),
     edges,
+    peerEdges,
     unresolvedEdgeIds: edges.filter((e) => e.metadata?.unresolved).map((e) => e.id),
   };
 }
