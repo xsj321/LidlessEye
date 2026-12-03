@@ -28,13 +28,18 @@ supplied edges (1 in 5 DNS). After canonical merging: **50 987 nodes /
 | `projectMain` | 18.2 |
 | `projectNeighbor` (busiest workload, 33 hops) | 11.4 |
 | `buildTopology` rebuild on next window | 202.4 |
-| `diffTopology` | 107.5 |
+| `diffTopology` (before optimisation) | 107.5 |
+| `diffTopology` (after replacing `JSON.stringify` with field compares) | 46.4 |
 
-The refresh path (`buildTopology` + `diffTopology`) costs **≈310 ms**, above the
-brief's P95 ≤100 ms update target. Projections are within budget. The current
-diff serialises every node's metrics with `JSON.stringify`; that is the first
-optimisation to try (numeric comparison / version stamps), followed by moving
-the rebuild into a worker and sending only the diff to the renderer.
+The first run measured `diffTopology` at 107.5 ms because it serialised every
+node's metric object. Replacing that with explicit numeric field comparisons cut
+it to 46.4 ms on the same payload (11.3 k metric edges compared). The refresh
+path (`buildTopology` + `diffTopology`) is now **≈265–317 ms** (rebuild varies
+202–271 ms between runs on this host), still above the brief's P95 ≤100 ms
+update target. Projections are within budget. The remaining cost is the full
+rebuild of the window payload; an incremental ingest that patches the previous
+topology from a delta would be needed to reach the target, and that is not
+implemented.
 
 ## 2. Renderer frame pacing (G6 v5)
 

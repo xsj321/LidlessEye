@@ -4,10 +4,35 @@
 // update (metrics) and what needs node/edge scaffolding (structure). A metrics
 // refresh must never appear as a structural change.
 
-import type { CanonicalTopology, TopologyUpdate } from "./types";
+import type { CanonicalTopology, TopologyEdge, TopologyNode, TopologyUpdate } from "./types";
 
-function metricsSignature(value: unknown): string {
-  return JSON.stringify(value ?? null);
+function sameNodeMetrics(
+  a: TopologyNode["metrics"] | undefined,
+  b: TopologyNode["metrics"] | undefined,
+): boolean {
+  return (
+    a?.connections === b?.connections &&
+    a?.retransmits === b?.retransmits &&
+    a?.rxBytes === b?.rxBytes &&
+    a?.txBytes === b?.txBytes &&
+    a?.cpuNs === b?.cpuNs &&
+    a?.pods === b?.pods &&
+    a?.ready === b?.ready
+  );
+}
+
+function sameEdgeMetrics(
+  a: TopologyEdge["metrics"] | undefined,
+  b: TopologyEdge["metrics"] | undefined,
+): boolean {
+  return (
+    a?.connections === b?.connections &&
+    a?.retransmits === b?.retransmits &&
+    a?.txBytes === b?.txBytes &&
+    a?.rxBytes === b?.rxBytes &&
+    a?.rttUs === b?.rttUs &&
+    a?.rttSamples === b?.rttSamples
+  );
 }
 
 export function diffTopology(
@@ -27,7 +52,7 @@ export function diffTopology(
     }
     if ((before.parentId ?? "") !== (node.parentId ?? "")) reparented.push(id);
     if (
-      metricsSignature(before.metrics) !== metricsSignature(node.metrics) ||
+      !sameNodeMetrics(before.metrics, node.metrics) ||
       before.health !== node.health ||
       before.name !== node.name
     ) {
@@ -49,7 +74,7 @@ export function diffTopology(
       continue;
     }
     if (
-      metricsSignature(before.metrics) !== metricsSignature(edge.metrics) ||
+      !sameEdgeMetrics(before.metrics, edge.metrics) ||
       before.active !== edge.active
     ) {
       changedEdges.push(id);
