@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   pointer,
   select,
@@ -115,25 +115,33 @@ function layoutNodes(nodes: ServiceMapNode[], edges: ServiceMapEdge[]): Map<stri
   }
 
   const largest = Math.max(1, ...sortedLevels.map((level) => (columns.get(level) ?? []).length));
-  // Pack cards into short blocks ordered by layer instead of one block per
-  // layer: a deep mesh used to become a 12-column strip that fit() shrank to
-  // ~30%, where nothing is readable. Six rows keeps a 24-workload graph inside
-  // four blocks and at a legible scale.
+  // Layered left-to-right flow, but each layer wraps into six-row blocks so a
+  // 24-workload graph stays legible. A layer with more than six nodes takes
+  // extra columns; the next layer starts after the widest of them.
   const ROWS_PER_BLOCK = 6;
-  const rows = Math.min(largest, ROWS_PER_BLOCK);
-  const totalHeight = (rows - 1) * (CARD.height + CARD.gapY);
+  const gapY = CARD.height + CARD.gapY;
   const blockWidth = CARD.width + CARD.gapX;
-  const ordered: ServiceMapNode[] = [];
-  for (const column of sortedLevels) ordered.push(...(columns.get(column) ?? []));
-  ordered.forEach((node, index) => {
-    const block = Math.floor(index / ROWS_PER_BLOCK);
-    const rowIndex = index % ROWS_PER_BLOCK;
-    const blockRows = Math.min(ROWS_PER_BLOCK, ordered.length - block * ROWS_PER_BLOCK);
-    const height = (blockRows - 1) * (CARD.height + CARD.gapY);
-    const x = block * blockWidth;
-    const y = (totalHeight - height) / 2 + rowIndex * (CARD.height + CARD.gapY);
-    boxes.set(node.id, { x, y, w: CARD.width, h: CARD.height });
-  });
+  const maxRows = Math.min(largest, ROWS_PER_BLOCK);
+  const totalHeight = (maxRows - 1) * gapY;
+  let x = 0;
+  for (const level of sortedLevels) {
+    const levelNodes = columns.get(level) ?? [];
+    if (levelNodes.length === 0) continue;
+    const chunks = Math.ceil(levelNodes.length / ROWS_PER_BLOCK);
+    levelNodes.forEach((node, index) => {
+      const chunk = Math.floor(index / ROWS_PER_BLOCK);
+      const rowIndex = index % ROWS_PER_BLOCK;
+      const chunkRows = Math.min(ROWS_PER_BLOCK, levelNodes.length - chunk * ROWS_PER_BLOCK);
+      const height = (chunkRows - 1) * gapY;
+      boxes.set(node.id, {
+        x: x + chunk * blockWidth,
+        y: (totalHeight - height) / 2 + rowIndex * gapY,
+        w: CARD.width,
+        h: CARD.height,
+      });
+    });
+    x += chunks * blockWidth;
+  }
   return boxes;
 }
 
@@ -227,6 +235,9 @@ export function D3Map(props: D3MapProps) {
   const structureRef = useRef("");
   const hoverRef = useRef<string | null>(null);
   const lastCenterRef = useRef(0);
+  // Hovering an edge shows its numbers in a floating pill: edges are too thin
+  // at the overview scale to carry inline labels without becoming noise.
+  const [edgeTip, setEdgeTip] = useState<{ x: number; y: number; lines: string[] } | null>(null);
 
   const boxes = useMemo(() => layoutNodes(shown.nodes, shown.edges), [shown]);
 
@@ -274,6 +285,30 @@ export function D3Map(props: D3MapProps) {
     zoomRef.current = behaviour;
     const selection = select(svg);
     selection.call(behaviour).on("dblclick.zoom", null);
+
+    // Delegated hover: the pointer may cross a dashed gap or a lane corner,
+    // so resolve the edge from the event target instead of per-group enter.
+    const onMove = (event: MouseEvent) => {
+      const target = event.target as Element | null;
+      const group = target?.closest?.("[data-edge]");
+      const host = hostRef.current;
+      if (!group || !host) {
+        setEdgeTip(null);
+        return;
+      }
+      const rect = host.getBoundingClientRect();
+      const datum = select(group).datum() as ServiceMapEdge;
+      setEdgeTip({
+        x: event.clientX - rect.left + 12,
+        y: event.clientY - rect.top + 12,
+        lines: [
+          `${datum.client} → ${datum.server}`,
+          `${datum.protocol} · ${datum.connections} conn · ${(datum.tx_bytes ?? 0) + (datum.rx_bytes ?? 0)} B`,
+          datum.rtt_us ? `rtt ${datum.rtt_us} µs · ${datum.rtt_samples ?? 0} samples` : "rtt —",
+        ],
+      });
+    };
+    svg.addEventListener("mousemove", onMove);
     // Wheel zoom is previewed as a compositor-only transform and committed
     // once the gesture settles. Re-transform of thousands of SVG cards every
     // wheel tick is what capped zoom at ~30 FPS; the preview keeps it at the
@@ -301,6 +336,7 @@ export function D3Map(props: D3MapProps) {
     svg.addEventListener("wheel", onWheel, { passive: false });
     return () => {
       selection.on(".zoom", null);
+      svg.removeEventListener("mousemove", onMove);
       svg.removeEventListener("wheel", onWheel);
       if (timer) clearTimeout(timer);
     };
@@ -581,9 +617,12 @@ export function D3Map(props: D3MapProps) {
     const spanX = Math.max(1, maxX - minX);
     const spanY = Math.max(1, maxY - minY);
     const scale = Math.min((width - PAD * 2) / spanX, (height - PAD * 2) / spanY, 1.35);
-    const k = Math.max(0.08, scale);
-    const tx = (width - k * (minX + maxX)) / 2;
-    const ty = (height - k * (minY + maxY)) / 2;
+    // Below ~0.72 card text is unreadable, so a wide layered graph opens at a
+    // readable scale showing its left edge and lets the reader pan, instead of
+    // shrinking everything into a thumbnail.
+    const k = Math.max(0.72, Math.min(scale, 1.35));
+    const tx = scale < 0.72 ? PAD : (width - k * (minX + maxX)) / 2;
+    const ty = scale < 0.72 ? Math.max(PAD, (height - k * (minY + maxY)) / 2) : (height - k * (minY + maxY)) / 2;
     select(svg).call(behaviour.transform, zoomIdentity.translate(tx, ty).scale(k));
   }
 
@@ -646,6 +685,17 @@ export function D3Map(props: D3MapProps) {
         <rect width="100%" height="100%" fill="url(#d3-grid)" opacity="0.5" />
         <g ref={worldRef} />
       </svg>
+      {edgeTip ? (
+        <div
+          data-testid="map-edge-tip"
+          className="pointer-events-none absolute z-20 rounded-md border border-border bg-popover px-2 py-1 font-mono text-[10px] leading-4 text-popover-foreground shadow-lg"
+          style={{ left: edgeTip.x, top: edgeTip.y }}
+        >
+          {edgeTip.lines.map((line) => (
+            <div key={line}>{line}</div>
+          ))}
+        </div>
+      ) : null}
     </div>
   );
 }

@@ -723,6 +723,32 @@ test.describe("overview", () => {
     await expect(cards).toHaveCount(all);
   });
 
+  test("hovering a map edge shows its numbers", async ({ page }) => {
+    await mockApi(page);
+    await page.goto("/");
+    await page.locator("[data-view=\"servicemap\"]").click();
+    await page.waitForFunction(() => (window.__d3Map?.nodes.length ?? 0) > 0 && window.__d3Map?.fitted === true);
+    const edge = page.locator("[data-testid=\"map-graph\"] [data-edge]:not([style*=\"display: none\"]) path").first();
+    await edge.waitFor({ state: "attached" });
+    // The routed edge is an L-shape, so the middle of its bounding box is
+    // empty space: walk the path itself and hover a real point on the stroke.
+    const point = await edge.evaluate((element) => {
+      const path = element as SVGPathElement;
+      const local = path.getPointAtLength(path.getTotalLength() / 2);
+      const matrix = path.getScreenCTM();
+      if (!matrix) return null;
+      return { x: local.x * matrix.a + local.y * matrix.c + matrix.e, y: local.x * matrix.b + local.y * matrix.d + matrix.f };
+    });
+    if (!point) throw new Error("edge has no transform");
+    await page.mouse.move(point.x, point.y);
+    await page.mouse.move(point.x + 1, point.y);
+    await page.waitForTimeout(150);
+    const tip = page.getByTestId("map-edge-tip");
+    await expect(tip).toBeVisible();
+    await expect(tip).toContainText("conn");
+    await expect(tip).toContainText("→");
+  });
+
   test("the theme selector switches between light and dark", async ({ page }) => {
     await mockApi(page);
     await page.goto("/");

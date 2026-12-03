@@ -67,7 +67,7 @@ async function mockWideMap(page: Page) {
   });
 }
 
-test("a wide graph keeps every card inside the canvas", async ({ page }) => {
+test("a wide graph opens at a readable scale and pans to the rest", async ({ page }) => {
   await mockWideMap(page);
   await page.goto("/");
   await page.locator('[data-view="servicemap"]').click();
@@ -81,47 +81,52 @@ test("a wide graph keeps every card inside the canvas", async ({ page }) => {
     },
     ids,
   );
+  await page.waitForFunction(
+    () => (window as unknown as { __d3Map?: { fitted: boolean } }).__d3Map?.fitted === true,
+  );
+
+  // A wide layered graph would fit at ~0.35 and be unreadable, so the map
+  // opens at the readable 0.72 floor with the left edge in view.
+  const zoom = await page.evaluate(
+    () => (window as unknown as { __d3Map?: { zoom: () => number } }).__d3Map?.zoom() ?? 0,
+  );
+  expect(zoom).toBeGreaterThanOrEqual(0.7);
 
   const canvas = page.locator('[data-testid="service-map-canvas"]');
   const area = await canvas.boundingBox();
   expect(area).not.toBeNull();
   if (!area) return;
 
-  // The fit runs after a short settle; positions read before it lands are the
-  // pre-fit ones.
-  await page.waitForFunction(
-    () => (window as unknown as { __d3Map?: { fitted: boolean } }).__d3Map?.fitted === true,
-  );
-
-  // Every node is inside the canvas after fitView; a node's card is centred on
-  // its graph position, so the centre plus the card half-size must fit too.
-  const points = await page.evaluate((nodeIds) => {
+  const visible = await page.evaluate((nodeIds) => {
     const host = document.querySelector('[data-testid="map-graph"]');
     const api = (
       window as unknown as {
-        __d3Map?: {
-          screenOf: (id: string) => unknown;
-          zoom: () => number;
-        };
+        __d3Map?: { screenOf: (id: string) => number[] | null };
       }
     ).__d3Map;
-    if (!host || !api) return [];
+    if (!host || !api) return 0;
     const rect = host.getBoundingClientRect();
-    const zoom = api.zoom();
-    return nodeIds.map((id) => {
-      const raw = api.screenOf(id) as number[] | null;
-      const x = raw ? raw[0] : 0;
-      const y = raw ? raw[1] : 0;
-      return { id, x: rect.x + x, y: rect.y + y, halfWidth: (218 * zoom) / 2, halfHeight: (76 * zoom) / 2 };
-    });
+    return nodeIds.filter((id) => {
+      const point = api.screenOf(id);
+      if (!point) return false;
+      const x = rect.x + point[0];
+      const y = rect.y + point[1];
+      return x >= rect.x && x <= rect.right && y >= rect.y && y <= rect.bottom;
+    }).length;
   }, ids);
+  expect(visible).toBeGreaterThanOrEqual(4);
 
-  expect(points).toHaveLength(ids.length);
-  for (const point of points) {
-    // A few pixels of slack for the border and the half-size estimate.
-    expect(point.x - point.halfWidth, `left edge of ${point.id}`).toBeGreaterThanOrEqual(area.x - 4);
-    expect(point.y - point.halfHeight, `top edge of ${point.id}`).toBeGreaterThanOrEqual(area.y - 4);
-    expect(point.x + point.halfWidth, `right edge of ${point.id}`).toBeLessThanOrEqual(area.x + area.width + 4);
-    expect(point.y + point.halfHeight, `bottom edge of ${point.id}`).toBeLessThanOrEqual(area.y + area.height + 4);
-  }
+  const anchor = await page.evaluate(
+    (id) => (window as unknown as { __d3Map?: { screenOf: (id: string) => number[] | null } }).__d3Map?.screenOf(id),
+    ids[0],
+  );
+  await page.mouse.move(area.x + area.width / 2, area.y + area.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(area.x + area.width / 2 - 320, area.y + area.height / 2, { steps: 10 });
+  await page.mouse.up();
+  const moved = await page.evaluate(
+    (id) => (window as unknown as { __d3Map?: { screenOf: (id: string) => number[] | null } }).__d3Map?.screenOf(id),
+    ids[0],
+  );
+  expect(moved && anchor && moved[0]).not.toBe(anchor && anchor[0]);
 });

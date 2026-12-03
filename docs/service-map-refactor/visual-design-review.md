@@ -41,3 +41,15 @@
 
 结构、容器归属、未解析表达、主题与边路由都到位；空间利用（折叠可用但默认不折叠）
 和大规模性能/稳定性仍是主要缺口。
+
+## Round 6 update — hover numbers, layered packing, readable fit
+
+Changes in this round:
+
+- **Edge hover** — `data-edge` groups now report protocol, connection count, bytes and RTT in a small popover (`map-edge-tip`). The listener is delegated on the SVG so routed L-shapes produce a hit anywhere on the stroke, not just near the geometric centre.
+- **Layer packing** — `layoutNodes` now wraps each DAG level into six-row columns and starts the next level after the widest chunk. Small graphs flow left-to-right (`c → a → b → external`); large ones keep their layer order instead of collapsing into one tall column.
+- **Readable default zoom** — fitting a 20+ card graph exactly produced ~0.35 zoom with unreadable text. The fit now clamps at `0.72`, opens on the left edge of the graph and lets the reader pan; the wheel still zooms from 8 % to 135 %.
+
+Verified: `tsc --noEmit` clean, Playwright **16 passed / 3 skipped**, `next build` 6.0 s. Screenshots `main-dark.png`, `main-light.png`, `neighbor-dark.png`, `neighbor-light.png` regenerated from the OTel demo data (36 workloads, 59 edges).
+
+Still open: 10k zoom is ~43 FPS (Canvas edge layer planned), lane bundles can crowd past ~9 edges per gutter, peer↔peer arcs in the neighbourhood are not drawn yet, and the 30-minute stability run has not been executed.
