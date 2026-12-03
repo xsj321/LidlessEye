@@ -121,7 +121,10 @@ async fn service_map_payload_keeps_its_documented_shape() {
     for key in ["from_ns", "until_ns", "nodes", "edges", "truncated"] {
         assert!(body.get(key).is_some(), "response lost `{key}`: {body}");
     }
-    assert!(body["truncated"].is_boolean(), "truncated is a flag: {body}");
+    assert!(
+        body["truncated"].is_boolean(),
+        "truncated is a flag: {body}"
+    );
 
     let node = body["nodes"]
         .as_array()
@@ -154,7 +157,10 @@ async fn service_map_payload_keeps_its_documented_shape() {
     // repeated for every card); the history endpoint answers it.
     assert!(node["instances"].is_array(), "{body}");
     assert!(node["containers"].is_array(), "{body}");
-    assert!(node["runtime"].is_null() || node["runtime"].is_string(), "{body}");
+    assert!(
+        node["runtime"].is_null() || node["runtime"].is_string(),
+        "{body}"
+    );
 
     let (status, detail) = call(
         &app,
