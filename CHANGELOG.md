@@ -6,6 +6,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html): the
 `0.x` series may still change the HTTP surface between minor versions, and the
 Rust API follows the same rule.
 
+## [0.4.51] - 2026-12-03
+
+### Fixed
+
+- A hop whose container name the agent could not attribute now lands on that
+  card's only row instead of its header border, so a single-container card still
+  reads container → container.
+
 ## [0.4.50] - 2026-12-03
 
 ### Changed

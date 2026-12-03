@@ -138,8 +138,19 @@ export function G6Neighborhood({
       edge: ServiceMapEdge;
     };
     const links: Link[] = [];
-    const portOf = (card: Card, container: string | undefined, side: "in" | "out") =>
-      container && card.rows.includes(container) ? `${side}:${container}` : `${side}:card`;
+    // A container name that the card does not declare cannot be a port. A card
+    // with exactly one row still has a single container, so fall back to it:
+    // otherwise a hop whose server container the agent could not name would
+    // land on the card border and the line would end above the row.
+    const portOf = (card: Card, container: string | undefined, side: "in" | "out") => {
+      const name =
+        container && card.rows.includes(container)
+          ? container
+          : card.rows.length === 1
+            ? card.rows[0]
+            : null;
+      return `${side}:${name ?? "card"}`;
+    };
 
     for (const edge of edges) {
       const clientCard = firstCard.get(edge.client);
