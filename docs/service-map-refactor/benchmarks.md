@@ -200,3 +200,18 @@ start), so 6.9 FPS is the 10k SVG cards alone being re-rasterised every frame.
 That confirms the limit is the SVG card layer, not the edges: meeting the
 10k pan target needs a Canvas/hybrid card layer, which is not implemented yet.
 The benchmark timeout had to be raised to 180 s at 10k.
+
+## Round 10 - pan preview and measured limits
+
+- Dragging now previews as a compositor `translate` on the SVG (class
+  `d3-panning`, `will-change: transform`); the d3 viewport is committed once on
+  pointerup. A drag that starts on a card pans too, and the following click is
+  suppressed so a pan never selects a node.
+- Wheel previews also promote the SVG to its own layer (`.d3-previewing`),
+  which lifted 10k zoom from 34.3 to ~44 FPS in a clean run.
+- Pan measurements (SwiftShader, no GPU): 3 000 workloads **50.9 FPS**
+  (p95 33 ms) - meets the 50 FPS target; 10 000 workloads **7.3 FPS**
+  (p95 1 050 ms) - still fails. Translating the SVG root does not avoid
+  re-rasterising 10k cards, so the 10k pan target needs a Canvas/hybrid card
+  layer; that is recorded as the remaining performance gap instead of being
+  claimed as solved.

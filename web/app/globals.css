@@ -268,3 +268,17 @@ g[data-node]:hover .d3-card {
 /* Wheel-zoom preview: the compositor only has to scale cards while the gesture is live. Edges and their labels return when the transform commits (~160 ms after the last tick). */
 .d3-previewing [data-edge] { display: none; }
 .d3-previewing .d3-meta { display: none; }
+
+/* Promote the SVG to its own composited layer while a wheel preview is running,
+   so scaling is a GPU texture transform instead of an SVG re-raster. */
+.d3-previewing {
+  will-change: transform;
+  backface-visibility: hidden;
+}
+
+/* Panning previews as a compositor translate; the d3 transform is committed on
+   pointerup. Same reason as the wheel preview: no SVG re-raster per frame. */
+.d3-panning {
+  will-change: transform;
+  backface-visibility: hidden;
+}

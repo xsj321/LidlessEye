@@ -229,6 +229,7 @@ export function D3Map(props: D3MapProps) {
   const worldRef = useRef<SVGGElement | null>(null);
   const zoomRef = useRef<ZoomBehavior<SVGSVGElement, unknown> | null>(null);
   const transformRef = useRef<ZoomTransform>(zoomIdentity);
+  const suppressClickRef = useRef(false);
   const boxesRef = useRef<Map<string, Box>>(new Map());
   const sizeRef = useRef({ width: 0, height: 0 });
   const fittedRef = useRef(false);
@@ -272,6 +273,10 @@ export function D3Map(props: D3MapProps) {
     if (!svg || !world) return;
     const behaviour = d3Zoom<SVGSVGElement, unknown>()
       .scaleExtent([0.08, 3])
+      // Dragging is handled with a compositor-only preview below; letting d3
+      // re-transform thousands of SVG cards on every pointermove is what made
+      // a 10k-node pan run at 5 FPS.
+      .filter((event) => (event as Event).type === "wheel")
       .on("start", (event) => {
         // A drag re-transform is the same expensive rasterise as a wheel tick,
         // so edges step aside for the duration of the gesture.
@@ -346,10 +351,47 @@ export function D3Map(props: D3MapProps) {
       timer = setTimeout(commit, 160);
     };
     svg.addEventListener("wheel", onWheel, { passive: false });
+
+    let drag: { x: number; y: number; dx: number; dy: number; k: number; moved: boolean } | null = null;
+    const onPointerDown = (event: PointerEvent) => {
+      if (event.button !== 0) return;
+      if (preview !== 1) commit();
+      drag = { x: event.clientX, y: event.clientY, dx: 0, dy: 0, k: transformRef.current.k, moved: false };
+    };
+    const onPointerMove = (event: PointerEvent) => {
+      if (!drag) return;
+      drag.dx = event.clientX - drag.x;
+      drag.dy = event.clientY - drag.y;
+      if (!drag.moved) {
+        if (Math.hypot(drag.dx, drag.dy) < 4) return;
+        drag.moved = true;
+        svg.classList.add("d3-panning");
+      }
+      svg.style.transform = `translate(${drag.dx}px, ${drag.dy}px)`;
+    };
+    const onPointerUp = () => {
+      if (!drag) return;
+      const gesture = drag;
+      drag = null;
+      if (!gesture.moved) return;
+      svg.classList.remove("d3-panning");
+      svg.style.transform = "";
+      suppressClickRef.current = true;
+      window.setTimeout(() => { suppressClickRef.current = false; }, 0);
+      select(svg).call(behaviour.translateBy, gesture.dx, gesture.dy);
+    };
+    svg.addEventListener("pointerdown", onPointerDown);
+    svg.addEventListener("pointermove", onPointerMove);
+    svg.addEventListener("pointerup", onPointerUp);
+    svg.addEventListener("pointercancel", onPointerUp);
     return () => {
       selection.on(".zoom", null);
       svg.removeEventListener("mousemove", onMove);
       svg.removeEventListener("wheel", onWheel);
+      svg.removeEventListener("pointerdown", onPointerDown);
+      svg.removeEventListener("pointermove", onPointerMove);
+      svg.removeEventListener("pointerup", onPointerUp);
+      svg.removeEventListener("pointercancel", onPointerUp);
       if (timer) clearTimeout(timer);
     };
   }, []);
@@ -560,9 +602,11 @@ export function D3Map(props: D3MapProps) {
     root.on("click", (event) => {
       const target = event.target as Element;
       if (target.closest("g[data-node]")) return;
+      if (suppressClickRef.current) return;
       onSelect?.(null);
     });
     root.selectAll<SVGGElement, ServiceMapNode>("g[data-node]").on("click", (event, node) => {
+      if (suppressClickRef.current) return;
       event.stopPropagation();
       onSelect?.(node.id);
     });
