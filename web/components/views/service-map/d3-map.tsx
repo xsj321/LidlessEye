@@ -13,7 +13,7 @@ import {
 
 import type { ServiceMapEdge, ServiceMapNode } from "@/lib/types";
 
-const CARD = { width: 218, height: 76, gapX: 104, gapY: 30, wrap: 8 };
+const CARD = { width: 218, height: 76, gapX: 120, gapY: 30, wrap: 8 };
 const PAD = 56;
 
 // Cards and edges read their colours from the CSS tokens so the light and dark
@@ -171,7 +171,7 @@ function edgePath(from: Box, to: Box, lane = 0): string {
   // Forward hops take the gutter between the two columns: out, down a free
   // lane, then into the target card from its left edge. Lanes keep parallel
   // edges apart instead of stacking them on one curve.
-  const laneX = Math.min(sx + 30 + Math.min(lane, 18) * 4, tx - 24);
+  const laneX = Math.min(sx + 24 + Math.min(lane, 24) * 3, tx - 20);
   const r = Math.min(10, Math.abs(ty - sy) / 2, laneX - sx);
   if (r < 2) return `M${sx},${sy} L${laneX},${sy} L${laneX},${ty} L${tx},${ty}`;
   const dir = ty >= sy ? 1 : -1;

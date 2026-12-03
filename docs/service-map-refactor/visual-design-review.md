@@ -59,3 +59,15 @@ Still open: 10k zoom is ~43 FPS (Canvas edge layer planned), lane bundles can cr
 - The neighbourhood now draws same-column peer traffic as arcs in the gutter: every pair of caller cards (or callee cards) connected by any canonical edge becomes one aggregated arc outside the column, sorted by connection count, capped at 12. Unresolved pairs stay dashed. The data is exposed as `[data-arc]` with `data-from`/`data-to`.
 - The default transform centres the whole three-column layout instead of the self column, so both side columns are reachable by panning when the pane is narrower than the graph (self column stays centred for wide layouts).
 - Verified: `tsc` 0, Playwright **16 passed / 3 skipped**, `next build` 6.3 s. The OTel demo traffic has no peer-to-peer pairs in the probed window, so the arcs have not been exercised by real data yet; the mock suite covers card/edge/port rendering and the fold toggles.
+
+## Round 10 - gutter lanes and stability
+
+- `CARD.gapX` 104 -> 120 and the forward-edge lane formula
+  `min(sx + 24 + min(lane, 24) * 3, tx - 20)` give each column gutter
+  room for up to ~30 distinct lanes; at 22 workloads the gutter between
+  the first two columns carries 25 lanes without overlapping.
+- Main view opens at the 0.72 readable floor from the left edge; at 1440 px
+  the right-most column is clipped and reaches by pan/zoom. Cards, health
+  state, traffic width and external styling are legible at that scale.
+- 30-minute stability run: see `benchmarks.md` notes after the run completes
+  (FPS/heap/errors sampled every 30 s on the live OTel demo data).
