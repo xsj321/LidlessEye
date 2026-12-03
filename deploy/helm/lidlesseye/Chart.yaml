@@ -2,8 +2,8 @@ apiVersion: v2
 name: lidlesseye
 description: Continuous eBPF profiling - storage/query server plus a per-node agent
 type: application
-version: 0.4.53
-appVersion: "0.4.53"
+version: 0.4.54
+appVersion: "0.4.54"
 kubeVersion: ">=1.24.0-0"
 keywords:
   - profiling

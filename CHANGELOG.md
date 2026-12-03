@@ -6,6 +6,25 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html): the
 `0.x` series may still change the HTTP surface between minor versions, and the
 Rust API follows the same rule.
 
+## [0.4.54] - 2026-12-03
+
+### Added
+
+- Canonical topology layer under `web/lib/topology`: workloads, pods, containers,
+  services and external hosts keep their ids, parents and metrics, and both maps
+  project from it instead of the raw payload.
+- The neighbourhood view renders one card per pod with one row per container;
+  a hop joins the two container ports it actually uses.
+- Unit tests for the topology layer (hierarchy, endpoint resolution, service
+  folding, projections, metrics-only diff), run in CI before the browser suite.
+
+### Changed
+
+- The main map draws workloads and external hosts only; container traffic is
+  aggregated into one edge per workload pair.
+- A metrics-only refresh updates weights and opacity in one animation frame and
+  leaves pan and zoom untouched; only structural changes re-fit the graph.
+
 ## [0.4.53] - 2026-12-03
 
 ### Fixed
