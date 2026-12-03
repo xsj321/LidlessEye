@@ -379,3 +379,50 @@ test("metrics-only updates are not structural, and ids stay stable", () => {
   expect(store.update.structural.addedNodes).toContain(ids.workload("shop/c"));
   expect(diffTopology(first, first).structural.addedNodes).toHaveLength(0);
 });
+
+test("tolerates payloads that omit the optional endpoint fields", () => {
+  // The API contract documents these fields, but a payload from an older agent
+  // or a partially loaded window may not carry them. The layer must keep the
+  // hop and mark it unresolved instead of throwing or dropping it.
+  const payload: ServiceMapPayload = {
+    from_ns: 0,
+    until_ns: 1_000,
+    nodes: [
+      { id: "shop/a", namespace: "shop", workload: "a" } as ServiceMapNode,
+      { id: "shop/b", namespace: "shop", workload: "b" } as ServiceMapNode,
+    ],
+    edges: [
+      { client: "shop/a", server: "shop/b", protocol: "tcp" } as ServiceMapEdge,
+    ],
+  };
+
+  const topology = buildTopology(payload, 1);
+  expect(topology.nodes.has(ids.workload("shop/a"))).toBe(true);
+  expect(topology.nodes.has(ids.workload("shop/b"))).toBe(true);
+
+  // No pod or container attribution: the hop is real, but it can only be told
+  // at workload granularity. That is not "unresolved"; it is the data's limit.
+  const hop = [...topology.edges.values()][0];
+  expect(hop.type).toBe("CALLS");
+  expect(hop.sourceId).toBe(ids.workload("shop/a"));
+  expect(hop.targetId).toBe(ids.workload("shop/b"));
+  expect(hop.metadata?.unresolved).toBe(false);
+  expect(projectMain(topology).edges).toHaveLength(1);
+
+  // A named container with no pod is the case that must stay unresolved: the
+  // layer keeps the container and marks it instead of inventing a pod.
+  const attributed = buildTopology(
+    {
+      from_ns: 0,
+      until_ns: 1,
+      nodes: payload.nodes,
+      edges: [
+        { client: "shop/a", server: "shop/b", protocol: "tcp", client_container: "app" } as ServiceMapEdge,
+      ],
+    },
+    2,
+  );
+  const loose = [...attributed.edges.values()][0];
+  expect(loose.sourceId.startsWith("container:")).toBe(true);
+  expect(loose.metadata?.unresolved).toBe(true);
+});
