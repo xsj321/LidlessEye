@@ -15,6 +15,7 @@
     "dev": "next dev",
     "build": "next build",
     "typecheck": "tsc --noEmit",
+    "test:topology": "playwright test -c playwright.unit.config.ts",
     "test:e2e": "playwright test",
     "sync": "node scripts/sync-dist.mjs"
   },

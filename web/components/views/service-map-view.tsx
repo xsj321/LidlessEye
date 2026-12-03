@@ -28,6 +28,9 @@ import { cn } from "@/lib/utils";
 
 import { G6ServiceMap } from "./service-map/g6-map";
 import { NodePanel } from "./service-map/node-panel";
+import { projectMain } from "@/lib/topology/projections";
+import { renderableMain } from "@/lib/topology/render";
+import { TopologyStore } from "@/lib/topology/store";
 
 function LegendSwatch({ kind }: { kind: keyof typeof KIND }) {
   return (
@@ -109,7 +112,17 @@ export function ServiceMapView() {
   const searchInput = useRef<HTMLInputElement | null>(null);
   const [center, setCenter] = useState<{ id: string; nonce: number } | null>(null);
 
-  const allNodes = useMemo(() => map?.nodes ?? [], [map]);
+  const topology = useRef<TopologyStore | null>(null);
+  // The renderer paints the canonical main projection: workloads, external
+  // hosts, and genuinely unresolved endpoints only. Pods and containers stay
+  // in the topology for the neighbour view.
+  const renderable = useMemo(() => {
+    if (!map) return { nodes: [], edges: [] };
+    if (!topology.current) topology.current = new TopologyStore();
+    return renderableMain(projectMain(topology.current.apply(map)));
+  }, [map]);
+
+  const allNodes = useMemo(() => renderable.nodes, [renderable]);
   const matches = useMemo(() => searchNodes(allNodes, query), [allNodes, query]);
   const highlight = useMemo(
     () => (searchOpen && query ? new Set(matches.map((node) => node.id)) : undefined),
@@ -243,9 +256,12 @@ export function ServiceMapView() {
   }
 
   const windowSec = Math.max(1, (range.until - range.from) / 1e9);
-  const totalConnections = map.edges.reduce((sum, edge) => sum + (edge.connections ?? 0), 0);
-  const workloads = map.nodes.filter((node) => node.kind === "workload").length;
-  const services = map.nodes.filter((node) => node.kind === "service").length;
+  const totalConnections = renderable.edges.reduce(
+    (sum, edge) => sum + (edge.connections ?? 0),
+    0,
+  );
+  const workloads = renderable.nodes.filter((node) => node.kind === "workload").length;
+  const services = renderable.nodes.filter((node) => node.kind === "service").length;
   const selectedNode = selected ? (byId.get(selected) ?? null) : null;
   const cpuOfSelected = selectedNode?.cpu_ns ?? 0;
 
@@ -253,7 +269,7 @@ export function ServiceMapView() {
     <div className="relative flex h-full min-h-0 flex-col gap-2">
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1 pr-1 text-[11px] text-muted-foreground">
         <span data-testid="map-summary">
-          {workloads} {t("workloads")} · {services} {t("services")} · {map.edges.length}{" "}
+          {workloads} {t("workloads")} · {services} {t("services")} · {renderable.edges.length}{" "}
           {t("edges")} · {formatCount(totalConnections)} {t("new connections")}
         </span>
         <button
@@ -443,8 +459,8 @@ export function ServiceMapView() {
 
       <div className="min-h-0 flex-1" data-testid="service-map-canvas">
         <G6ServiceMap
-          nodes={map.nodes}
-          edges={map.edges}
+          nodes={renderable.nodes}
+          edges={renderable.edges}
           selected={selected}
           onSelect={onSelect}
           focus={focus}
