@@ -678,6 +678,43 @@ test.describe("flamegraph streaming", () => {
 });
 
 test.describe("overview", () => {
+  test("a metrics-only refresh keeps the map viewport", async ({ page }) => {
+    // The map used to rebuild every element on any payload, which reset the
+    // zoom on each auto-refresh tick. Only a structural change may do that.
+    await mockApi(page);
+    let calls = 0;
+    await page.route(/\/api\/v1\/servicemap\?/, (route) => {
+      calls += 1;
+      const body = JSON.parse(JSON.stringify(SERVICE_MAP)) as typeof SERVICE_MAP;
+      if (calls > 1) body.edges[0].connections = 9000;
+      void route.fulfill({ contentType: "application/json", body: JSON.stringify(body) });
+    });
+
+    await page.goto("/");
+    await page.locator('[data-view="servicemap"]').click();
+    await expect(page.getByTestId("map-graph")).toBeVisible();
+    await page.waitForFunction(() => Boolean((window as unknown as { __g6Map?: { fitted?: boolean } }).__g6Map?.fitted));
+    const before = await page.evaluate(
+      () => (window as unknown as { __g6Map: { graph: { getZoom(): number } } }).__g6Map.graph.getZoom(),
+    );
+
+    await page.getByRole("button", { name: /refresh/i }).first().click();
+    await expect
+      .poll(() =>
+        page.evaluate(
+          () =>
+            (window as unknown as { __g6Map: { edges: Array<{ style?: { lineWidth?: number } }> } }).__g6Map
+              .edges[0]?.style?.lineWidth ?? 0,
+        ),
+      )
+      .toBeGreaterThan(2);
+
+    const after = await page.evaluate(
+      () => (window as unknown as { __g6Map: { graph: { getZoom(): number } } }).__g6Map.graph.getZoom(),
+    );
+    expect(Math.abs(after - before)).toBeLessThan(0.001);
+  });
+
   test("lists the agents that reported in the window", async ({ page }) => {
     await mockApi(page);
     await page.goto("/");

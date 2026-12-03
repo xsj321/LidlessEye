@@ -97,6 +97,12 @@ export function G6ServiceMap({
   const host = useRef<HTMLDivElement | null>(null);
   const graph = useRef<Graph | null>(null);
   const fit = useRef<(() => Promise<void>) | null>(null);
+  const lastStructure = useRef<string | null>(null);
+  const pendingMetric = useRef<{
+    nodes: Array<{ id: string; style: { labelText?: string; opacity?: number } }>;
+    edges: Array<{ id: string; style: { stroke?: string; lineWidth?: number; opacity?: number } }>;
+  } | null>(null);
+  const raf = useRef<number | null>(null);
 
   useEffect(() => {
     if (!host.current) return;
@@ -130,6 +136,10 @@ export function G6ServiceMap({
       },
     });
     graph.current = instance;
+    // A fresh G6 instance starts empty; forget the previous structure so the
+    // first data effect after (re)mount takes the full `setData` path.
+    lastStructure.current = null;
+    pendingMetric.current = null;
     void instance.render();
     instance.on("node:click", (event: unknown) => {
       const id = (event as { target?: { id?: string } }).target?.id;
@@ -244,6 +254,52 @@ export function G6ServiceMap({
           data: { edge },
         };
       });
+
+    // A metrics-only tick must not rebuild the graph: `setData` plus the fit
+    // below resets the viewport and re-runs layout, so a 1 s refresh would make
+    // the map unreadable. Compare the structural shape (identity, ports, rows,
+    // lens) and, when it matches, push just the changing styles once per frame.
+    const structure = JSON.stringify({
+      nodes: gNodes.map((node) => [
+        node.id,
+        node.style.size,
+        (node.style.ports ?? []).map((port) => port.key),
+      ]),
+      edges: gEdges.map((edge) => [edge.id, edge.source, edge.target, edge.sourcePort, edge.targetPort]),
+      lens: lens ?? "",
+      selected,
+      highlightKind,
+    });
+    if (lastStructure.current === structure) {
+      pendingMetric.current = { nodes: gNodes, edges: gEdges };
+      if (raf.current === null) {
+        raf.current = window.requestAnimationFrame(() => {
+          raf.current = null;
+          const batch = pendingMetric.current;
+          pendingMetric.current = null;
+          if (!batch) return;
+          instance.updateNodeData(
+            batch.nodes.map((node) => ({
+              id: node.id,
+              style: { labelText: node.style.labelText, opacity: node.style.opacity },
+            })) as never,
+          );
+          instance.updateEdgeData(
+            batch.edges.map((edge) => ({
+              id: edge.id,
+              style: {
+                stroke: edge.style.stroke,
+                lineWidth: edge.style.lineWidth,
+                opacity: edge.style.opacity,
+              },
+            })) as never,
+          );
+          void instance.draw();
+        });
+      }
+      return;
+    }
+    lastStructure.current = structure;
 
     instance.setData({ nodes: gNodes, edges: gEdges });
     // `fitted` flips once the delayed fit below has moved the canvas into place.
