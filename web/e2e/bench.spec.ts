@@ -78,7 +78,7 @@ test.describe("renderer benchmarks", () => {
     await page.goto("/");
     await page.locator('[data-view="servicemap"]').click();
     await page.waitForFunction(
-      () => Boolean((window as unknown as { __g6Map?: { fitted?: boolean } }).__g6Map?.fitted),
+      () => Boolean((window as unknown as { __d3Map?: { fitted?: boolean } }).__d3Map?.fitted),
       undefined,
       { timeout: 120_000 },
     );
@@ -87,7 +87,7 @@ test.describe("renderer benchmarks", () => {
     const sample = (zoom: boolean) =>
       page.evaluate(async (spin) => {
         const frames: number[] = [];
-        const canvas = document.querySelector('[data-testid="service-map-canvas"] canvas') as HTMLCanvasElement | null;
+        const canvas = document.querySelector('[data-testid="service-map-canvas"] svg') as SVGSVGElement | null;
         const rect = canvas?.getBoundingClientRect();
         let timer: number | undefined;
         if (spin && rect) {

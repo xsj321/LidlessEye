@@ -76,7 +76,7 @@ test("a wide graph keeps every card inside the canvas", async ({ page }) => {
   const ids = [...WORKLOADS.map((node) => node.id), EXTERNAL.id];
   await page.waitForFunction(
     (expected) => {
-      const api = (window as unknown as { __g6Map?: { nodes: Array<{ id: string }> } }).__g6Map;
+      const api = (window as unknown as { __d3Map?: { nodes: Array<{ id: string }> } }).__d3Map;
       return api ? expected.every((id) => api.nodes.some((node) => node.id === id)) : false;
     },
     ids,
@@ -90,7 +90,7 @@ test("a wide graph keeps every card inside the canvas", async ({ page }) => {
   // The fit runs after a short settle; positions read before it lands are the
   // pre-fit ones.
   await page.waitForFunction(
-    () => (window as unknown as { __g6Map?: { fitted: boolean } }).__g6Map?.fitted === true,
+    () => (window as unknown as { __d3Map?: { fitted: boolean } }).__d3Map?.fitted === true,
   );
 
   // Every node is inside the canvas after fitView; a node's card is centred on
@@ -99,20 +99,20 @@ test("a wide graph keeps every card inside the canvas", async ({ page }) => {
     const host = document.querySelector('[data-testid="map-graph"]');
     const api = (
       window as unknown as {
-        __g6Map?: {
+        __d3Map?: {
           screenOf: (id: string) => unknown;
-          graph: { getZoom: () => number };
+          zoom: () => number;
         };
       }
-    ).__g6Map;
+    ).__d3Map;
     if (!host || !api) return [];
     const rect = host.getBoundingClientRect();
-    const zoom = api.graph.getZoom();
+    const zoom = api.zoom();
     return nodeIds.map((id) => {
-      const raw = api.screenOf(id) as number[] | { x: number; y: number };
-      const x = Array.isArray(raw) ? raw[0] : raw.x;
-      const y = Array.isArray(raw) ? raw[1] : raw.y;
-      return { id, x: rect.x + x, y: rect.y + y, halfWidth: (232 * zoom) / 2, halfHeight: (80 * zoom) / 2 };
+      const raw = api.screenOf(id) as number[] | null;
+      const x = raw ? raw[0] : 0;
+      const y = raw ? raw[1] : 0;
+      return { id, x: rect.x + x, y: rect.y + y, halfWidth: (218 * zoom) / 2, halfHeight: (76 * zoom) / 2 };
     });
   }, ids);
 

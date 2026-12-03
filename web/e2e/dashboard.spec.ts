@@ -315,20 +315,20 @@ async function mockApi(page: Page, captured: Captured[] = []): Promise<Captured[
 
 async function clickMapCard(page: Page, nodeId: string) {
   // `screenOf` is available as soon as the data is set, but the map settles its
-  // zoom one frame later. Clicking the pre-fit coordinate can miss the card, so
+  // zoom one tick later. Clicking the pre-fit coordinate can miss the card, so
   // wait until the map reports that the view is final.
   await page.waitForFunction(
     (id) => {
       const api = (window as unknown as {
-        __g6Map?: { screenOf?: (id: string) => unknown; fitted?: boolean };
-      }).__g6Map;
+        __d3Map?: { screenOf?: (id: string) => unknown; fitted?: boolean };
+      }).__d3Map;
       return Boolean(api?.fitted && api.screenOf?.(id));
     },
     nodeId,
   );
   const point = await page.evaluate((id) => {
     const host = document.querySelector('[data-testid="map-graph"]');
-    const api = (window as unknown as { __g6Map?: { screenOf: (id: string) => unknown } }).__g6Map;
+    const api = (window as unknown as { __d3Map?: { screenOf: (id: string) => unknown } }).__d3Map;
     if (!host || !api) return null;
     const raw = api.screenOf(id) as number[] | { x: number; y: number };
     const x = Array.isArray(raw) ? raw[0] : raw.x;
@@ -343,21 +343,14 @@ async function clickMapCard(page: Page, nodeId: string) {
 
 async function mapModel(page: Page) {
   return page.evaluate(() => {
-    const api = (
-      window as unknown as {
-        __g6Map?: {
-          nodes: Array<{ id: string }>;
-          edges: Array<{ style?: { opacity?: number }; data: { edge: { client: string; server: string } } }>;
-        };
-      }
-    ).__g6Map;
-    if (!api) return null;
+    const svg = document.querySelector('[data-testid="map-graph"]');
+    if (!svg) return null;
     return {
-      nodes: api.nodes.map((node) => node.id),
-      edges: api.edges.map((edge) => ({
-        from: edge.data.edge.client,
-        to: edge.data.edge.server,
-        opacity: edge.style?.opacity ?? 1,
+      nodes: Array.from(svg.querySelectorAll("[data-node]")).map((node) => node.getAttribute("data-id") ?? ""),
+      edges: Array.from(svg.querySelectorAll("[data-edge]")).map((edge) => ({
+        from: edge.getAttribute("data-client") ?? "",
+        to: edge.getAttribute("data-server") ?? "",
+        opacity: Number(edge.getAttribute("opacity") ?? 1),
       })),
     };
   });
@@ -693,24 +686,23 @@ test.describe("overview", () => {
     await page.goto("/");
     await page.locator('[data-view="servicemap"]').click();
     await expect(page.getByTestId("map-graph")).toBeVisible();
-    await page.waitForFunction(() => Boolean((window as unknown as { __g6Map?: { fitted?: boolean } }).__g6Map?.fitted));
+    await page.waitForFunction(() => Boolean((window as unknown as { __d3Map?: { fitted?: boolean } }).__d3Map?.fitted));
     const before = await page.evaluate(
-      () => (window as unknown as { __g6Map: { graph: { getZoom(): number } } }).__g6Map.graph.getZoom(),
+      () => (window as unknown as { __d3Map: { zoom(): number } }).__d3Map.zoom(),
     );
 
     await page.getByRole("button", { name: /refresh/i }).first().click();
     await expect
       .poll(() =>
-        page.evaluate(
-          () =>
-            (window as unknown as { __g6Map: { edges: Array<{ style?: { lineWidth?: number } }> } }).__g6Map
-              .edges[0]?.style?.lineWidth ?? 0,
-        ),
+        page.evaluate(() => {
+          const path = document.querySelector('[data-testid="map-graph"] [data-edge] path');
+          return path ? Number(path.getAttribute("stroke-width") ?? 0) : 0;
+        }),
       )
       .toBeGreaterThan(2);
 
     const after = await page.evaluate(
-      () => (window as unknown as { __g6Map: { graph: { getZoom(): number } } }).__g6Map.graph.getZoom(),
+      () => (window as unknown as { __d3Map: { zoom(): number } }).__d3Map.zoom(),
     );
     expect(Math.abs(after - before)).toBeLessThan(0.001);
   });

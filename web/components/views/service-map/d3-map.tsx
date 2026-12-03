@@ -1,0 +1,592 @@
+"use client";
+
+import { useEffect, useMemo, useRef } from "react";
+import {
+  pointer,
+  select,
+  zoom as d3Zoom,
+  zoomIdentity,
+  type Selection,
+  type ZoomBehavior,
+  type ZoomTransform,
+} from "d3";
+
+import type { ServiceMapEdge, ServiceMapNode } from "@/lib/types";
+
+const CARD = { width: 218, height: 76, gapX: 104, gapY: 30, wrap: 8 };
+const PAD = 56;
+
+const KIND_FILL: Record<string, string> = {
+  workload: "#1a2029",
+  service: "#171d26",
+  external: "#181a22",
+};
+const KIND_STROKE: Record<string, string> = {
+  workload: "#2b3642",
+  service: "#2a303c",
+  external: "#33313f",
+};
+const KIND_ACCENT: Record<string, string> = {
+  workload: "#f2a65a",
+  service: "#7aa2f7",
+  external: "#b58cff",
+};
+
+type Box = { x: number; y: number; w: number; h: number };
+
+function healthOf(node: ServiceMapNode): "healthy" | "degraded" | "unknown" | "external" {
+  if (node.kind === "external") return "external";
+  const pods = node.pods ?? 0;
+  const ready = node.ready ?? 0;
+  if (pods === 0) return "unknown";
+  if (ready < pods) return "degraded";
+  const retransmits = node.retransmits ?? 0;
+  const connections = node.connections ?? 0;
+  if (connections > 0 && retransmits / connections > 0.02) return "degraded";
+  return "healthy";
+}
+
+const HEALTH_COLOR: Record<string, string> = {
+  healthy: "#3fb950",
+  degraded: "#d29922",
+  unknown: "#6e7681",
+  external: "#b58cff",
+};
+
+function layoutNodes(nodes: ServiceMapNode[], edges: ServiceMapEdge[]): Map<string, Box> {
+  const boxes = new Map<string, Box>();
+  const ids = new Set(nodes.map((node) => node.id));
+  const level = new Map<string, number>(nodes.map((node) => [node.id, 0]));
+  const outgoing = new Map<string, string[]>(nodes.map((node) => [node.id, []]));
+  for (const edge of edges) {
+    if (!ids.has(edge.client) || !ids.has(edge.server)) continue;
+    outgoing.get(edge.client)?.push(edge.server);
+  }
+  // Longest-path layering, capped so an unexpected cycle cannot push a node to infinity.
+  for (let pass = 0; pass < 12; pass += 1) {
+    let changed = false;
+    for (const [client, targets] of outgoing) {
+      const next = (level.get(client) ?? 0) + 1;
+      for (const target of targets) {
+        if ((level.get(target) ?? 0) < next && next <= 12) {
+          level.set(target, next);
+          changed = true;
+        }
+      }
+    }
+    if (!changed) break;
+  }
+  // Normalise so the shallowest node sits in column 0.
+  const minLevel = Math.min(...level.values());
+  for (const [id, value] of level) level.set(id, value - minLevel);
+
+  const columns = new Map<number, ServiceMapNode[]>();
+  for (const node of nodes) {
+    const column = level.get(node.id) ?? 0;
+    const bucket = columns.get(column) ?? [];
+    bucket.push(node);
+    columns.set(column, bucket);
+  }
+
+  // One barycenter sweep: order each column by the average row of its predecessors.
+  const row = new Map<string, number>();
+  const sortedLevels = [...columns.keys()].sort((a, b) => a - b);
+  for (const column of sortedLevels) {
+    const bucket = columns.get(column) ?? [];
+    bucket.sort((a, b) => {
+      const weight = (node: ServiceMapNode) => {
+        let sum = 0;
+        let count = 0;
+        for (const edge of edges) {
+          const other = edge.server === node.id ? edge.client : edge.client === node.id ? edge.server : null;
+          if (!other) continue;
+          const value = row.get(other);
+          if (value === undefined) continue;
+          sum += value;
+          count += 1;
+        }
+        return count === 0 ? Number.MAX_SAFE_INTEGER : sum / count;
+      };
+      return weight(a) - weight(b);
+    });
+    bucket.forEach((node, index) => row.set(node.id, index));
+  }
+
+  const largest = Math.max(1, ...sortedLevels.map((level) => (columns.get(level) ?? []).length));
+  const totalHeight = (largest - 1) * (CARD.height + CARD.gapY);
+  for (const column of sortedLevels) {
+    const bucket = columns.get(column) ?? [];
+    const height = (bucket.length - 1) * (CARD.height + CARD.gapY);
+    bucket.forEach((node, index) => {
+      const x = column * (CARD.width + CARD.gapX);
+      const y = (totalHeight - height) / 2 + index * (CARD.height + CARD.gapY);
+      boxes.set(node.id, { x, y, w: CARD.width, h: CARD.height });
+    });
+  }
+  return boxes;
+}
+
+function labelText(node: ServiceMapNode): string {
+  if (node.kind === "external") return node.id;
+  return node.workload || node.service || node.id;
+}
+
+function metaText(node: ServiceMapNode): string {
+  if (node.kind === "external") return "external host";
+  const namespace = node.namespace ? `${node.namespace} 路 ` : "";
+  const pods = node.pods && node.pods > 0 ? `${node.ready ?? 0}/${node.pods} pods` : "no pods";
+  return `${namespace}${pods}`;
+}
+
+function edgePath(from: Box, to: Box): string {
+  const sx = from.x + from.w;
+  const sy = from.y + from.h / 2;
+  const tx = to.x;
+  const ty = to.y + to.h / 2;
+  if (tx <= sx) {
+    // Backward hop: bow below the cards so it never crosses the column.
+    const drop = Math.max(70, Math.abs(ty - sy) * 0.4);
+    const lift = Math.max(40, (tx - sx) * 0.5);
+    return `M${sx},${sy} C${sx + lift},${sy + drop} ${tx - lift},${ty + drop} ${tx},${ty}`;
+  }
+  const dx = Math.max(40, (tx - sx) * 0.48);
+  return `M${sx},${sy} C${sx + dx},${sy} ${tx - dx},${ty} ${tx},${ty}`;
+}
+
+export type D3MapProps = {
+  nodes: ServiceMapNode[];
+  edges: ServiceMapEdge[];
+  windowSec: number;
+  selected?: string | null;
+  onSelect?: (id: string | null) => void;
+  highlightKind?: string | null;
+  insetBottom?: number;
+  focus?: boolean;
+  center?: { id: string; nonce: number } | null;
+  testId?: string;
+};
+
+type Exposed = {
+  nodes: Array<{ id: string; screen: [number, number]; box: Box }>;
+  edges: Array<{ client: string; server: string; width: number }>;
+  screenOf: (id: string) => [number, number] | null;
+  zoom: () => number;
+  fitted: boolean;
+};
+
+declare global {
+  interface Window {
+    __d3Map?: Exposed;
+  }
+}
+
+export function D3Map(props: D3MapProps) {
+  const { nodes, edges, selected, onSelect, highlightKind = null, insetBottom = 0, center = null, focus = false } = props;
+  const shown = useMemo(() => {
+    if (!focus || !selected) return { nodes, edges };
+    const keep = new Set<string>([selected]);
+    const incident = edges.filter((edge) => edge.client === selected || edge.server === selected);
+    for (const edge of incident) {
+      keep.add(edge.client);
+      keep.add(edge.server);
+    }
+    return { nodes: nodes.filter((node) => keep.has(node.id)), edges: incident };
+  }, [focus, selected, nodes, edges]);
+  const hostRef = useRef<HTMLDivElement | null>(null);
+  const svgRef = useRef<SVGSVGElement | null>(null);
+  const worldRef = useRef<SVGGElement | null>(null);
+  const zoomRef = useRef<ZoomBehavior<SVGSVGElement, unknown> | null>(null);
+  const transformRef = useRef<ZoomTransform>(zoomIdentity);
+  const boxesRef = useRef<Map<string, Box>>(new Map());
+  const sizeRef = useRef({ width: 0, height: 0 });
+  const fittedRef = useRef(false);
+  const structureRef = useRef("");
+  const hoverRef = useRef<string | null>(null);
+  const lastCenterRef = useRef(0);
+
+  const boxes = useMemo(() => layoutNodes(shown.nodes, shown.edges), [shown]);
+
+  // Zoom + pan, once per mount.
+  useEffect(() => {
+    const svg = svgRef.current;
+    const world = worldRef.current;
+    if (!svg || !world) return;
+    const behaviour = d3Zoom<SVGSVGElement, unknown>()
+      .scaleExtent([0.08, 3])
+      .on("zoom", (event) => {
+        transformRef.current = event.transform;
+        select(world).attr("transform", event.transform.toString());
+        const scale = event.transform.k;
+        if (svgRef.current) svgRef.current.dataset.zoom = String(scale);
+        const showMeta = scale > 0.55;
+        select(world).selectAll<SVGGElement, unknown>("[data-node]").each(function () {
+          select(this).classed("d3-lod-compact", !showMeta);
+        });
+      });
+    zoomRef.current = behaviour;
+    const selection = select(svg);
+    selection.call(behaviour).on("dblclick.zoom", null);
+    return () => {
+      selection.on(".zoom", null);
+    };
+  }, []);
+
+  // Resize observer.
+  useEffect(() => {
+    const host = hostRef.current;
+    if (!host) return;
+    const observer = new ResizeObserver(() => {
+      const rect = host.getBoundingClientRect();
+      sizeRef.current = { width: rect.width, height: rect.height };
+    });
+    observer.observe(host);
+    const rect = host.getBoundingClientRect();
+    sizeRef.current = { width: rect.width, height: rect.height };
+    return () => observer.disconnect();
+  }, []);
+
+  // Structure + metrics render (d3 join keeps the DOM stable across data updates).
+  useEffect(() => {
+    const svg = svgRef.current;
+    const world = worldRef.current;
+    if (!svg || !world) return;
+    const structure = JSON.stringify({
+      nodes: shown.nodes.map((node) => [node.id, node.kind, labelText(node), metaText(node)]),
+      edges: shown.edges.map((edge) => [edge.client, edge.server, edge.protocol]),
+    });
+    const structural = structure !== structureRef.current;
+    structureRef.current = structure;
+    boxesRef.current = boxes;
+
+    const root = select(world);
+
+    // Edges under nodes.
+    const edgeSelection = root
+      .selectAll<SVGGElement, ServiceMapEdge>("g[data-edge]")
+      .data(shown.edges, (edge) => `${edge.client}\u0001${edge.server}\u0001${edge.protocol ?? ""}`);
+    edgeSelection.exit().remove();
+    const edgeEnter = edgeSelection
+      .enter()
+      .append("g")
+      .attr("data-edge", "")
+      .attr("data-client", (edge) => edge.client)
+      .attr("data-server", (edge) => edge.server);
+    edgeEnter.append("path").attr("class", "d3-edge-line");
+    const mergedEdges = edgeEnter.merge(edgeSelection);
+
+    mergedEdges.each(function (edge) {
+      const from = boxes.get(edge.client);
+      const to = boxes.get(edge.server);
+      const group = select(this);
+      if (!from || !to) {
+        group.style("display", "none");
+        return;
+      }
+      group.style("display", null);
+      group
+        .select<SVGPathElement>("path")
+        .attr("d", edgePath(from, to))
+        .attr("stroke-width", edgeWidth(edge))
+        .attr("stroke-dasharray", edge.retransmits && edge.retransmits > 0 ? "5 4" : null);
+    });
+
+    // Nodes.
+    const nodeSelection = root
+      .selectAll<SVGGElement, ServiceMapNode>("g[data-node]")
+      .data(shown.nodes, (node) => node.id);
+    nodeSelection.exit().remove();
+    const nodeEnter = nodeSelection
+      .enter()
+      .append("g")
+      .attr("data-node", "")
+      .attr("data-id", (node) => node.id);
+    nodeEnter.append("rect").attr("class", "d3-card");
+    nodeEnter.append("rect").attr("class", "d3-card-accent");
+    nodeEnter.append("path").attr("class", "d3-icon");
+    nodeEnter.append("text").attr("class", "d3-title");
+    nodeEnter.append("text").attr("class", "d3-meta");
+    nodeEnter.append("circle").attr("class", "d3-health");
+    nodeEnter.append("text").attr("class", "d3-health-label");
+    nodeEnter.append("rect").attr("class", "d3-select-ring");
+    const merged = nodeEnter.merge(nodeSelection);
+
+    merged.each(function (node) {
+      const box = boxes.get(node.id);
+      const group = select(this);
+      if (!box) {
+        group.style("display", "none");
+        return;
+      }
+      group.style("display", null).attr("transform", `translate(${box.x},${box.y})`);
+      const kind = node.kind && node.kind in KIND_FILL ? node.kind : "workload";
+      group.attr("data-kind", kind);
+      const health = healthOf(node);
+      group
+        .select<SVGRectElement>(".d3-card")
+        .attr("width", box.w)
+        .attr("height", box.h)
+        .attr("rx", 10)
+        .attr("fill", KIND_FILL[kind])
+        .attr("stroke", KIND_STROKE[kind]);
+      group
+        .select<SVGRectElement>(".d3-card-accent")
+        .attr("x", 0)
+        .attr("y", 12)
+        .attr("width", 3)
+        .attr("height", box.h - 24)
+        .attr("rx", 1.5)
+        .attr("fill", KIND_ACCENT[kind]);
+      group.select<SVGPathElement>(".d3-icon").attr("d", iconPath(kind)).attr("transform", "translate(18,22)").attr("fill", "none").attr("stroke", KIND_ACCENT[kind]);
+      group
+        .select<SVGTextElement>(".d3-title")
+        .attr("x", 38)
+        .attr("y", 26)
+        .text(truncate(labelText(node), 24));
+      group
+        .select<SVGTextElement>(".d3-meta")
+        .attr("x", 38)
+        .attr("y", 44)
+        .text(truncate(metaText(node), 30));
+      group
+        .select<SVGCircleElement>(".d3-health")
+        .attr("cx", box.w - 18)
+        .attr("cy", 22)
+        .attr("r", 4)
+        .attr("fill", HEALTH_COLOR[health]);
+      group
+        .select<SVGTextElement>(".d3-health-label")
+        .attr("x", box.w - 18)
+        .attr("y", 46)
+        .attr("text-anchor", "middle")
+        .attr("fill", HEALTH_COLOR[health])
+        .text(health === "external" ? "ext" : health === "healthy" ? "ok" : health === "degraded" ? "deg" : "?");
+      group
+        .select<SVGRectElement>(".d3-select-ring")
+        .attr("x", -3)
+        .attr("y", -3)
+        .attr("width", box.w + 6)
+        .attr("height", box.h + 6)
+        .attr("rx", 13)
+        .attr("fill", "none")
+        .attr("stroke", "#f2a65a")
+        .attr("stroke-width", 1.5)
+        .attr("opacity", selected === node.id ? 1 : 0);
+    });
+
+    // Fit once per structure change, then keep the viewport.
+    if (structural) {
+      fittedRef.current = false;
+      window.setTimeout(() => {
+        fit();
+        fittedRef.current = true;
+        syncExposed();
+      }, 30);
+    } else {
+      syncExposed();
+    }
+
+    function edgeWidth(edge: ServiceMapEdge): number {
+      const connections = edge.connections ?? 0;
+      return Math.min(3.2, 0.8 + Math.log2(1 + connections) * 0.32);
+    }
+  }, [shown, boxes, selected]);
+
+  // Hover + spotlight + selection highlight (cheap attribute pass).
+  useEffect(() => {
+    const world = worldRef.current;
+    if (!world) return;
+    const root = select(world);
+    const focusId = hoverRef.current ?? selected ?? null;
+    const incident = new Set<string>();
+    if (focusId) {
+      for (const edge of edges) {
+        if (edge.client === focusId) incident.add(edge.server);
+        if (edge.server === focusId) incident.add(edge.client);
+      }
+    }
+    root.selectAll<SVGGElement, ServiceMapNode>("g[data-node]").attr("opacity", (node) => {
+      if (focusId && node.id !== focusId && !incident.has(node.id)) return 0.26;
+      if (highlightKind && node.kind !== highlightKind && node.id !== focusId) return 0.2;
+      return 1;
+    });
+    root.selectAll<SVGGElement, ServiceMapEdge>("g[data-edge]").attr("opacity", (edge) => {
+      if (focusId && edge.client !== focusId && edge.server !== focusId) return 0.1;
+      if (highlightKind) {
+        const kinds = new Map(nodes.map((node) => [node.id, node.kind]));
+        if (kinds.get(edge.client) !== highlightKind && kinds.get(edge.server) !== highlightKind) return 0.08;
+      }
+      return 1;
+    });
+  }, [edges, nodes, selected, highlightKind]);
+
+  // Search / selection centring.
+  useEffect(() => {
+    if (!center) return;
+    if (center.nonce === lastCenterRef.current) return;
+    const box = boxesRef.current.get(center.id);
+    if (!box) return;
+    lastCenterRef.current = center.nonce;
+    centreOn(box);
+  }, [center]);
+
+  // Click handling.
+  useEffect(() => {
+    const svg = svgRef.current;
+    if (!svg) return;
+    const root = select(svg);
+    root.on("click", (event) => {
+      const target = event.target as Element;
+      if (target.closest("g[data-node]")) return;
+      onSelect?.(null);
+    });
+    root.selectAll<SVGGElement, ServiceMapNode>("g[data-node]").on("click", (event, node) => {
+      event.stopPropagation();
+      onSelect?.(node.id);
+    });
+    root.on("mouseover", (event) => {
+      const target = (event.target as Element).closest("g[data-node]");
+      if (!target) return;
+      hoverRef.current = target.getAttribute("data-id");
+      refreshHover();
+    });
+    root.on("mouseout", (event) => {
+      const related = (event.relatedTarget as Element | null)?.closest?.("g[data-node]");
+      if (related) return;
+      hoverRef.current = null;
+      refreshHover();
+    });
+    function refreshHover() {
+      const focusId = hoverRef.current ?? selected ?? null;
+      const incident = new Set<string>();
+      if (focusId) {
+        for (const edge of edges) {
+          if (edge.client === focusId) incident.add(edge.server);
+          if (edge.server === focusId) incident.add(edge.client);
+        }
+      }
+      selectionHighlight(focusId, incident);
+    }
+    function selectionHighlight(focusId: string | null, incident: Set<string>) {
+      const world = worldRef.current;
+      if (!world) return;
+      const inner = select(world);
+      inner.selectAll<SVGGElement, ServiceMapNode>("g[data-node]").attr("opacity", (node) => {
+        if (focusId && node.id !== focusId && !incident.has(node.id)) return 0.26;
+        if (highlightKind && node.kind !== highlightKind && node.id !== focusId) return 0.2;
+        return 1;
+      });
+      inner.selectAll<SVGGElement, ServiceMapEdge>("g[data-edge]").attr("opacity", (edge) => {
+        if (focusId && edge.client !== focusId && edge.server !== focusId) return 0.12;
+        return 1;
+      });
+    }
+    return () => {
+      root.on(".", null);
+    };
+  }, [edges, nodes, onSelect, selected, highlightKind]);
+
+  function fit() {
+    const svg = svgRef.current;
+    const world = worldRef.current;
+    const behaviour = zoomRef.current;
+    if (!svg || !world || !behaviour || boxes.size === 0) return;
+    const rect = svg.getBoundingClientRect();
+    const width = Math.max(320, rect.width);
+    const height = Math.max(240, rect.height - Math.min(insetBottom, rect.height * 0.5));
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (const box of boxes.values()) {
+      minX = Math.min(minX, box.x);
+      minY = Math.min(minY, box.y);
+      maxX = Math.max(maxX, box.x + box.w);
+      maxY = Math.max(maxY, box.y + box.h);
+    }
+    const spanX = Math.max(1, maxX - minX);
+    const spanY = Math.max(1, maxY - minY);
+    const scale = Math.min((width - PAD * 2) / spanX, (height - PAD * 2) / spanY, 1.35);
+    const k = Math.max(0.08, scale);
+    const tx = (width - k * (minX + maxX)) / 2;
+    const ty = (height - k * (minY + maxY)) / 2;
+    select(svg).call(behaviour.transform, zoomIdentity.translate(tx, ty).scale(k));
+  }
+
+  function centreOn(box: Box) {
+    const svg = svgRef.current;
+    const behaviour = zoomRef.current;
+    if (!svg || !behaviour) return;
+    const rect = svg.getBoundingClientRect();
+    const k = transformRef.current.k;
+    const world = transformRef.current.invert([rect.width / 2, (rect.height - insetBottom) / 2]);
+    const dx = box.x + box.w / 2 - world[0];
+    const dy = box.y + box.h / 2 - world[1];
+    select(svg).call(behaviour.transform, transformRef.current.translate(dx * k, dy * k));
+  }
+
+  function syncExposed() {
+    const svg = svgRef.current;
+    const width = svg?.getBoundingClientRect().width ?? 0;
+    const exposed: Exposed = {
+      nodes: shown.nodes.map((node) => {
+        const box = boxes.get(node.id) ?? { x: 0, y: 0, w: 0, h: 0 };
+        return { id: node.id, box, screen: screenOf(node.id) ?? [0, 0] };
+      }),
+      edges: shown.edges.map((edge) => ({ client: edge.client, server: edge.server, width: 1 })),
+      screenOf: (id) => screenOf(id),
+      zoom: () => transformRef.current.k,
+      fitted: fittedRef.current,
+    };
+    function screenOf(id: string): [number, number] | null {
+      const box = boxes.get(id);
+      if (!box) return null;
+      const point = transformRef.current.apply([box.x + box.w / 2, box.y + box.h / 2]);
+      return [point[0], Math.min(point[1], width * 100)];
+    }
+    window.__d3Map = exposed;
+  }
+
+  // Keep the exposed handle fresh after zoom changes.
+  useEffect(() => {
+    const svg = svgRef.current;
+    if (!svg) return;
+    const onZoom = () => syncExposed();
+    select(svg).on("zoom.expose", onZoom);
+    return () => {
+      select(svg).on("zoom.expose", null);
+    };
+  });
+
+  return (
+    <div ref={hostRef} className="relative h-full w-full" data-testid={props.testId ?? "map-graph"}>
+      <svg ref={svgRef} className="h-full w-full select-none" role="img" aria-label="service map">
+        <defs>
+          <pattern id="d3-grid" width="32" height="32" patternUnits="userSpaceOnUse">
+            <circle cx="1" cy="1" r="1" fill="#202833" />
+          </pattern>
+          <marker id="d3-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M0,0 L10,5 L0,10 z" fill="#4a5568" />
+          </marker>
+        </defs>
+        <rect width="100%" height="100%" fill="url(#d3-grid)" opacity="0.5" />
+        <g ref={worldRef} />
+      </svg>
+    </div>
+  );
+}
+
+function truncate(text: string, max: number): string {
+  if (text.length <= max) return text;
+  return `${text.slice(0, max - 1)}...`;
+}
+
+function iconPath(kind: string): string {
+  if (kind === "external") {
+    return "M0,6 a6,6 0 1,0 12,0 a6,6 0 1,0 -12,0 M0,6 h12 M6,0 c-2.4,3.4 -2.4,8.6 0,12 M6,0 c2.4,3.4 2.4,8.6 0,12";
+  }
+  if (kind === "service") {
+    return "M6,0 L12,6 L6,12 L0,6 Z M6,4 L8,6 L6,8 L4,6 Z";
+  }
+  return "M2,1 h8 a1,1 0 0 1 1,1 v8 a1,1 0 0 1 -1,1 h-8 a1,1 0 0 1 -1,-1 v-8 a1,1 0 0 1 1,-1 Z M3,4 h6 M3,7 h4";
+}
+

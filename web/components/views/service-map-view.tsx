@@ -26,7 +26,7 @@ import type { ServiceMapNode } from "@/lib/types";
 import { useDashboard } from "@/lib/use-dashboard";
 import { cn } from "@/lib/utils";
 
-import { G6ServiceMap } from "./service-map/g6-map";
+import { D3Map } from "./service-map/d3-map";
 import { NodePanel } from "./service-map/node-panel";
 import { projectMain } from "@/lib/topology/projections";
 import { renderableMain } from "@/lib/topology/render";
@@ -458,14 +458,14 @@ export function ServiceMapView() {
       </div>
 
       <div className="min-h-0 flex-1" data-testid="service-map-canvas">
-        <G6ServiceMap
+        <D3Map
           nodes={renderable.nodes}
           edges={renderable.edges}
+          windowSec={windowSec}
           selected={selected}
           onSelect={onSelect}
-          focus={focus}
-          onFocusChange={setFocus}
           highlightKind={kindFilter}
+          focus={focus}
           insetBottom={panelHeight}
           center={center}
           testId="map-graph"
