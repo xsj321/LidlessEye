@@ -104,6 +104,27 @@ const SERVICE_MAP = {
   ],
 };
 
+// Large enough to cross the D3 renderer's >1500-node canvas hybrid, small
+// enough to build in a test. A chain keeps the layout cheap and deterministic.
+function bigServiceMap() {
+  const nodes = Array.from({ length: 1501 }, (_, index) => ({
+    id: `bench/n${index}`,
+    namespace: "bench",
+    workload: `n${index}`,
+    kind: "workload" as const,
+    pods: 0,
+    ready: 0,
+    connections: 1,
+  }));
+  const edges = nodes.slice(0, -1).map((node, index) => ({
+    client: node.id,
+    server: nodes[index + 1].id,
+    protocol: "tcp",
+    connections: 1,
+  }));
+  return { ...SERVICE_MAP, nodes, edges };
+}
+
 const COVERAGE = {
   tenant: "default",
   from_ns: 1_000_000_000_000,
@@ -556,7 +577,6 @@ test.describe("service map sheet", () => {
     await mockApi(page);
     await openMap(page, "shop/a");
     await expect(page.getByTestId("map-neighborhood-graph")).toBeVisible();
-    console.log("NB", JSON.stringify(await page.evaluate(() => (window as unknown as { __d3Neighborhood?: unknown }).__d3Neighborhood)));
 
     // `shop/c → shop/a` carries `app` on both ends, and both cards declare an
     // `app` row, so the link must name those ports. A `:card` port means the
@@ -570,6 +590,168 @@ test.describe("service map sheet", () => {
       expect(hop.sourceContainer, JSON.stringify(hop)).toBe("app");
       expect(hop.targetContainer, JSON.stringify(hop)).toBe("app");
     }
+  });
+
+  test("two callees that talk to each other get a gutter arc", async ({ page }) => {
+    await mockApi(page);
+    // `shop/b` and the external host are both callees of `shop/a`. Their own
+    // hop must not be routed through the columns, so it becomes an arc.
+    await page.route(/\/api\/v1\/servicemap\?/, (route) =>
+      route.fulfill({
+        contentType: "application/json",
+        body: JSON.stringify({
+          ...SERVICE_MAP,
+          edges: [
+            ...SERVICE_MAP.edges,
+            {
+              client: "shop/b",
+              server: "192.0.2.10",
+              protocol: "tcp",
+              connections: 7,
+              tx_bytes: 2_000,
+              rx_bytes: 1_000,
+            },
+          ],
+        }),
+      }),
+    );
+    await openMap(page, "shop/a");
+
+    const arcs = page.locator('[data-testid="map-neighborhood-graph"] [data-arc]');
+    await expect(arcs).toHaveCount(1);
+    const ends = [await arcs.first().getAttribute("data-from"), await arcs.first().getAttribute("data-to")].sort();
+    expect(ends).toEqual(["192.0.2.10", "shop/b"]);
+    // The peer hop is an arc, not a link routed through the columns.
+    await expect(page.locator('[data-nedge][data-server="192.0.2.10"][data-client="shop/b"]')).toHaveCount(0);
+  });
+
+  test("walking into a neighbour keeps the main canvas view and window", async ({ page }) => {
+    const captured = await mockApi(page);
+    await page.goto("/");
+    await page.locator('[data-view="servicemap"]').click();
+    await page.waitForFunction(() => {
+      const api = (window as unknown as { __d3Map?: { fitted?: boolean; nodes: unknown[] } }).__d3Map;
+      return api?.fitted === true && api.nodes.length > 0;
+    });
+    const transform = () =>
+      page.evaluate(() => (window as unknown as { __d3Map: { transform(): unknown } }).__d3Map.transform());
+    const mapRequests = () => captured.filter((call) => call.path.startsWith("/servicemap?")).length;
+
+    const before = await transform();
+    const requests = mapRequests();
+    await clickMapCard(page, "shop/a");
+    const panel = page.getByTestId("map-panel");
+    await expect(panel).toHaveAttribute("data-state", "open");
+    expect(await transform()).toEqual(before);
+    expect(mapRequests()).toBe(requests);
+
+    // A neighbour click re-centres the sheet only; the canvas keeps its
+    // zoom/pan and the data window is not re-queried.
+    // Aim at the card header: a row click intentionally drills up to the
+    // owning workload, but the header is the plain selection.
+    await page
+      .locator('[data-testid="map-neighborhood-graph"] [data-card][data-id="shop/c"]')
+      .click({ position: { x: 20, y: 10 } });
+    await expect(panel).toContainText("shop/c");
+    expect(await transform()).toEqual(before);
+    expect(mapRequests()).toBe(requests);
+
+    await page.keyboard.press("Escape");
+    await expect(panel).not.toHaveAttribute("data-state", "open");
+    expect(await transform()).toEqual(before);
+  });
+
+  test("a 470 px pane uses two columns and the side switch", async ({ page }) => {
+    // The pre-0.4.60 default split (1/3 of 1440 px) leaves the neighbourhood
+    // pane at ~475 px, where three columns cannot fit.
+    await page.addInitScript(() => localStorage.setItem("lidlesseye.map.panel.split", "0.33"));
+    await mockApi(page);
+    await openMap(page, "shop/a");
+
+    const neighbourhood = page.getByTestId("map-neighborhood");
+    await expect(neighbourhood).toHaveAttribute("data-density", "narrow");
+    await expect(page.getByTestId("nb-side-callees")).toHaveAttribute("aria-pressed", "true");
+    await expect(page.locator('[data-card][data-card-kind="callers"]')).toHaveCount(0);
+    // The two-column layout fits at the fit floor instead of needing a pan.
+    const viewWidth = await page.evaluate(
+      () => (window as unknown as { __d3Neighborhood?: { width?: number } }).__d3Neighborhood?.width ?? 0,
+    );
+    const host = await page.getByTestId("map-neighborhood-graph").boundingBox();
+    expect(host).not.toBeNull();
+    expect(viewWidth * 0.9).toBeLessThanOrEqual(host?.width ?? 0);
+
+    await page.getByTestId("nb-side-callers").click();
+    await expect(page.locator('[data-card][data-card-kind="callers"]')).toHaveCount(1);
+    await expect(page.locator('[data-card][data-card-kind="callees"]')).toHaveCount(0);
+  });
+
+  test("canvas mode still selects a card by pointer", async ({ page }) => {
+    await mockApi(page);
+    await page.route(/\/api\/v1\/servicemap\?/, (route) =>
+      route.fulfill({ contentType: "application/json", body: JSON.stringify(bigServiceMap()) }),
+    );
+    await page.goto("/");
+    await page.locator('[data-view="servicemap"]').click();
+    await page.waitForFunction(
+      () => {
+        const api = (window as unknown as { __d3Map?: { fitted?: boolean; nodes: unknown[] } }).__d3Map;
+        return api?.fitted === true && api.nodes.length > 1500;
+      },
+      undefined,
+      { timeout: 30_000 },
+    );
+    await expect(page.getByTestId("map-hybrid-canvas")).toBeVisible();
+
+    const target = await page.evaluate(() => {
+      const api = (window as unknown as {
+        __d3Map: { nodes: Array<{ id: string }>; screenOf(id: string): [number, number] | null };
+      }).__d3Map;
+      const host = document.querySelector('[data-testid="map-graph"]') as HTMLElement;
+      const rect = host.getBoundingClientRect();
+      for (const node of api.nodes) {
+        const point = api.screenOf(node.id);
+        if (!point) continue;
+        if (point[0] > 24 && point[1] > 24 && point[0] < rect.width - 24 && point[1] < rect.height - 24) {
+          return { id: node.id, x: rect.x + point[0], y: rect.y + point[1] };
+        }
+      }
+      return null;
+    });
+    expect(target).not.toBeNull();
+    if (!target) return;
+    await page.mouse.click(target.x, target.y);
+    const panel = page.getByTestId("map-panel");
+    await expect(panel).toHaveAttribute("data-state", "open");
+    await expect(panel).toContainText(target.id);
+  });
+
+  test("keyboard focus reaches and opens a canvas card", async ({ page }) => {
+    await mockApi(page);
+    await page.route(/\/api\/v1\/servicemap\?/, (route) =>
+      route.fulfill({ contentType: "application/json", body: JSON.stringify(bigServiceMap()) }),
+    );
+    await page.goto("/");
+    await page.locator('[data-view="servicemap"]').click();
+    await page.waitForFunction(
+      () => {
+        const api = (window as unknown as { __d3Map?: { fitted?: boolean; nodes: unknown[] } }).__d3Map;
+        return api?.fitted === true && api.nodes.length > 1500;
+      },
+      undefined,
+      { timeout: 30_000 },
+    );
+    const host = page.getByTestId("map-graph");
+    await host.focus();
+    await expect(host).toBeFocused();
+    await page.keyboard.press("ArrowRight");
+    const focused = await page.evaluate(
+      () => (window as unknown as { __d3Map: { keyboardFocused(): string | null } }).__d3Map.keyboardFocused(),
+    );
+    expect(focused).toBeTruthy();
+    await page.keyboard.press("Enter");
+    const panel = page.getByTestId("map-panel");
+    await expect(panel).toHaveAttribute("data-state", "open");
+    if (focused) await expect(panel).toContainText(focused);
   });
 });
 

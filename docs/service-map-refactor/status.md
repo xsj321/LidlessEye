@@ -1,4 +1,4 @@
-﻿# Service Map 重构状态
+# Service Map 重构状态
 
 - 审计：`architecture-audit.md`
 - 性能：`benchmarks.md`
@@ -14,23 +14,13 @@
 | 4. 邻居视图 D3 | 完成 | 三列；Workload→Pod→Container；容器→容器跳；未解析虚线 |
 | 5. 增量更新 | 完成 | `applyWireMetrics` + wire index，指标刷新不重建、不重置视口 |
 | 6. 性能 | 已测量 | 规范层 10k/50k 刷新 92.7 ms；D3 1k/3k 缩放 60/55 FPS；10k 缩放 43 FPS（缺口） |
-| 7. 视觉系统 | 进行中 | 浅/暗双主题、token、截图；缺口：边避让、邻居横向空间 |
+| 7. 视觉系统 | 完成 | 浅/暗双主题、token、hover/键盘焦点、宽度自适应邻居密度（0.4.60） |
 
-## 下一轮待办
+## 剩余
 
-1. 邻居视图：列折叠或紧凑卡，消除横向滚动。
-2. 主视图：边避让卡片（分层 routing）。
-3. 10k 缩放 ≥ 50 FPS：Canvas 边层 / 视口裁剪。
-4. peer↔peer 弧线；边标签 LOD。
-5. 30 分钟稳定性 + 稠密/稀疏截图。
-- 边路由：列间槽道 + lane 分道，回边绕行（消除穿卡）— 已完成
-- 邻居视图列折叠 / 紧凑卡 — 未完成
-- 10k 缩放 Canvas 边层 — 未完成
-- 服务端内存：OTel demo 下 2Gi 会 OOMKilled，本地 limit 提到 4Gi
-- 邻居视图 callers/callees 列折叠（手动）— 已完成
-- 邻居默认三列空间 — 部分
-- 大扇出 lane 分组 — 未完成
-- 30 分钟稳定性 — 未完成
+- peer↔peer 弧线：已实现并由 fixture e2e 覆盖；live OTel 数据没有 peer 流量。
+- 卡片上的长 Kubernetes 名称仍截断（tooltip 里有完整 id）。
+- 服务端内存：OTel demo 下 2Gi 会 OOMKilled，本地 limit 提到 4Gi。
 
 ## Round 14 checkpoint (0.4.59 live)
 
@@ -39,3 +29,12 @@
 - Tests: Playwright 16 e2e (+3 gated benches), 8 topology unit tests, Rust servicemap contract test in CI.
 - Measured: 1k/3k 50-60 FPS; 10k 60/60/60; 30 min stability 60 FPS, heap flat.
 - Known gaps: neighbour three columns need pan in a 470 px pane; Canvas mode has no node-level DOM selection; peer arcs have no live traffic in the demo dataset; view-state preservation across Main<->Neighbour has no automated test yet.
+
+## Round 15 checkpoint (0.4.60)
+
+- Neighbour view: width-driven density (full >= 815 px, compact 560-815 px, narrow below 560 px). Narrow mode shows one side at a time and switches callers/callees; the 470 px pane fits without horizontal panning.
+- Canvas hybrid: pointer hit-testing for click and hover; keyboard roving focus (arrows/Enter/Escape) with a live region; `__d3Map.transform()` / `keyboardFocused()` exposed to tests.
+- Selection: clicking a neighbour card or a container row now selects the owning workload. The old handlers read d3's `__data__`, which React-rendered cards never had.
+- Caller column: endpoint classification no longer treats every container named "app" as part of the focus workload; the callers of `shop/a` are back.
+- Tests: Playwright 20 in `dashboard.spec.ts` (five new service-map cases: peer arc, view-state, narrow pane, hybrid pointer, hybrid keyboard), typecheck clean.
+- Still open: live OTel traffic has no peer-to-peer pairs (fixtures cover the arc), and long Kubernetes names still truncate on cards.

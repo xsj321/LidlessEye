@@ -1,8 +1,7 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import {
-  pointer,
   select,
   zoom as d3Zoom,
   zoomIdentity,
@@ -203,6 +202,8 @@ type Exposed = {
   edges: Array<{ client: string; server: string; width: number }>;
   screenOf: (id: string) => [number, number] | null;
   zoom: () => number;
+  transform: () => { x: number; y: number; k: number };
+  keyboardFocused: () => string | null;
   fitted: boolean;
 };
 
@@ -242,8 +243,39 @@ export function D3Map(props: D3MapProps) {
   // Hovering an edge shows its numbers in a floating pill: edges are too thin
   // at the overview scale to carry inline labels without becoming noise.
   const [edgeTip, setEdgeTip] = useState<{ x: number; y: number; lines: string[] } | null>(null);
+  // The canvas path has no per-card DOM, so selection and keyboard focus are
+  // resolved in world coordinates instead of by event target.
+  const kbFocusRef = useRef<string | null>(null);
+  const [kbFocus, setKbFocus] = useState<string | null>(null);
+  const hybridRef = useRef(false);
+  const pickRef = useRef<(clientX: number, clientY: number) => ServiceMapNode | null>(() => null);
+  const tipNodeRef = useRef<string | null>(null);
 
   const boxes = useMemo(() => layoutNodes(shown.nodes, shown.edges), [shown]);
+  const hybrid = shown.nodes.length > 1500;
+  hybridRef.current = hybrid;
+
+  // Hit-test in world space: the inverse transform turns a pointer position
+  // into the layout coordinates the canvas painted at.
+  pickRef.current = (clientX: number, clientY: number) => {
+    const svg = svgRef.current;
+    if (!svg) return null;
+    const rect = svg.getBoundingClientRect();
+    const [worldX, worldY] = transformRef.current.invert([clientX - rect.left, clientY - rect.top]);
+    for (const node of shown.nodes) {
+      const box = boxesRef.current.get(node.id);
+      if (!box) continue;
+      if (worldX >= box.x && worldX <= box.x + box.w && worldY >= box.y && worldY <= box.y + box.h) {
+        return node;
+      }
+    }
+    return null;
+  };
+
+  function setKeyboardFocus(id: string | null) {
+    kbFocusRef.current = id;
+    setKbFocus(id);
+  }
 
   // Every forward hop picks the gutter after its source column and a lane
   // inside it, so parallel edges stay parallel instead of collapsing into one
@@ -336,21 +368,41 @@ export function D3Map(props: D3MapProps) {
       const target = event.target as Element | null;
       const group = target?.closest?.("[data-edge]");
       const host = hostRef.current;
-      if (!group || !host) {
-        setEdgeTip(null);
+      if (!host) return;
+      const rect = host.getBoundingClientRect();
+      if (group) {
+        tipNodeRef.current = null;
+        host.style.cursor = "";
+        const datum = select(group).datum() as ServiceMapEdge;
+        setEdgeTip({
+          x: event.clientX - rect.left + 12,
+          y: event.clientY - rect.top + 12,
+          lines: [
+            `${datum.client} → ${datum.server}`,
+            `${datum.protocol} · ${datum.connections} conn · ${(datum.tx_bytes ?? 0) + (datum.rx_bytes ?? 0)} B`,
+            datum.rtt_us ? `rtt ${datum.rtt_us} µs · ${datum.rtt_samples ?? 0} samples` : "rtt —",
+          ],
+        });
         return;
       }
-      const rect = host.getBoundingClientRect();
-      const datum = select(group).datum() as ServiceMapEdge;
-      setEdgeTip({
-        x: event.clientX - rect.left + 12,
-        y: event.clientY - rect.top + 12,
-        lines: [
-          `${datum.client} → ${datum.server}`,
-          `${datum.protocol} · ${datum.connections} conn · ${(datum.tx_bytes ?? 0) + (datum.rx_bytes ?? 0)} B`,
-          datum.rtt_us ? `rtt ${datum.rtt_us} µs · ${datum.rtt_samples ?? 0} samples` : "rtt —",
-        ],
-      });
+      // Hybrid maps have no card DOM: identify the card under the pointer so it
+      // still has a hover label and a clickable cursor.
+      const node = hybridRef.current ? pickRef.current(event.clientX, event.clientY) : null;
+      if (node) {
+        if (tipNodeRef.current !== node.id) {
+          tipNodeRef.current = node.id;
+          setEdgeTip({
+            x: event.clientX - rect.left + 12,
+            y: event.clientY - rect.top + 12,
+            lines: [labelText(node), metaText(node), node.id],
+          });
+        }
+        host.style.cursor = "pointer";
+        return;
+      }
+      tipNodeRef.current = null;
+      host.style.cursor = "";
+      setEdgeTip(null);
     };
     svg.addEventListener("mousemove", onMove);
     // Wheel zoom is previewed as a compositor-only transform and committed
@@ -508,6 +560,7 @@ export function D3Map(props: D3MapProps) {
     nodeEnter.append("circle").attr("class", "d3-health");
     nodeEnter.append("text").attr("class", "d3-health-label");
     nodeEnter.append("rect").attr("class", "d3-select-ring");
+    nodeEnter.append("rect").attr("class", "d3-kb-ring");
     const merged = nodeEnter.merge(nodeSelection);
 
     merged.each(function (node) {
@@ -571,6 +624,18 @@ export function D3Map(props: D3MapProps) {
         .attr("stroke", "var(--ring)")
         .attr("stroke-width", 1.5)
         .attr("opacity", selected === node.id ? 1 : 0);
+      group
+        .select<SVGRectElement>(".d3-kb-ring")
+        .attr("x", -6)
+        .attr("y", -6)
+        .attr("width", box.w + 12)
+        .attr("height", box.h + 12)
+        .attr("rx", 16)
+        .attr("fill", "none")
+        .attr("stroke", "var(--foreground)")
+        .attr("stroke-width", 2)
+        .attr("stroke-dasharray", "5 3")
+        .attr("opacity", kbFocusRef.current === node.id ? 1 : 0);
     });
 
     // Fit once per structure change, then keep the viewport.
@@ -594,6 +659,18 @@ export function D3Map(props: D3MapProps) {
       return Math.min(3.2, 0.8 + Math.log2(1 + connections) * 0.32);
     }
   }, [shown, boxes, selected]);
+
+  // Keyboard focus ring (SVG mode); the canvas draws its own copy.
+  useEffect(() => {
+    const world = worldRef.current;
+    if (!world) return;
+    select(world)
+      .selectAll<SVGRectElement, unknown>("rect.d3-kb-ring")
+      .attr("opacity", function () {
+        const id = (this.parentNode as Element | null)?.getAttribute("data-id");
+        return id === kbFocus ? 1 : 0;
+      });
+  }, [kbFocus]);
 
   // Hover + spotlight + selection highlight (cheap attribute pass).
   useEffect(() => {
@@ -639,9 +716,16 @@ export function D3Map(props: D3MapProps) {
     if (!svg) return;
     const root = select(svg);
     root.on("click", (event) => {
+      if (suppressClickRef.current) return;
       const target = event.target as Element;
       if (target.closest("g[data-node]")) return;
-      if (suppressClickRef.current) return;
+      if (hybridRef.current) {
+        // The canvas paints the cards; nothing in the SVG carries the datum.
+        const hit = pickRef.current(event.clientX, event.clientY);
+        onSelect?.(hit?.id ?? null);
+        return;
+      }
+      setKeyboardFocus(null);
       onSelect?.(null);
     });
     root.selectAll<SVGGElement, ServiceMapNode>("g[data-node]").on("click", (event, node) => {
@@ -733,6 +817,94 @@ export function D3Map(props: D3MapProps) {
     select(svg).call(behaviour.transform, transformRef.current.translate(dx * k, dy * k));
   }
 
+  /** Pan just enough to put a keyboard-focused card back inside the viewport. */
+  function reveal(box: Box) {
+    const svg = svgRef.current;
+    const behaviour = zoomRef.current;
+    if (!svg || !behaviour) return;
+    const rect = svg.getBoundingClientRect();
+    const t = transformRef.current;
+    const margin = 28;
+    const bottom = rect.height - Math.min(insetBottom, rect.height * 0.5);
+    const x0 = t.applyX(box.x);
+    const x1 = t.applyX(box.x + box.w);
+    const y0 = t.applyY(box.y);
+    const y1 = t.applyY(box.y + box.h);
+    let dx = 0;
+    let dy = 0;
+    if (x0 < margin) dx = margin - x0;
+    else if (x1 > rect.width - margin) dx = rect.width - margin - x1;
+    if (y0 < margin) dy = margin - y0;
+    else if (y1 > bottom - margin) dy = bottom - margin - y1;
+    if (dx !== 0 || dy !== 0) select(svg).call(behaviour.translateBy, dx, dy);
+  }
+
+  /**
+   * Roving arrow-key focus. There is one tab stop for the whole map; arrows
+   * choose the nearest card in that direction and Enter opens it, which keeps
+   * the 10k-card canvas reachable without 10k DOM nodes.
+   */
+  function moveKeyboardFocus(direction: "left" | "right" | "up" | "down") {
+    const entries = [...boxesRef.current.entries()];
+    if (entries.length === 0) return;
+    const currentId = kbFocusRef.current ?? selected ?? null;
+    const current = currentId ? boxesRef.current.get(currentId) : undefined;
+    const [dx, dy] =
+      direction === "left" ? [-1, 0] : direction === "right" ? [1, 0] : direction === "up" ? [0, -1] : [0, 1];
+    let bestId: string | null = null;
+    let bestScore = Infinity;
+    if (!current) {
+      const svg = svgRef.current;
+      const rect = svg?.getBoundingClientRect();
+      const centre = rect ? transformRef.current.invert([rect.width / 2, (rect.height - insetBottom) / 2]) : [0, 0];
+      for (const [id, box] of entries) {
+        const score = Math.hypot(box.x + box.w / 2 - centre[0], box.y + box.h / 2 - centre[1]);
+        if (score < bestScore) {
+          bestScore = score;
+          bestId = id;
+        }
+      }
+    } else {
+      const cx = current.x + current.w / 2;
+      const cy = current.y + current.h / 2;
+      for (const [id, box] of entries) {
+        if (id === currentId) continue;
+        const ox = box.x + box.w / 2 - cx;
+        const oy = box.y + box.h / 2 - cy;
+        const along = ox * dx + oy * dy;
+        if (along < 8) continue;
+        const across = Math.abs(ox * dy - oy * dx);
+        const score = along + across * 2.2;
+        if (score < bestScore) {
+          bestScore = score;
+          bestId = id;
+        }
+      }
+    }
+    if (!bestId) return;
+    setKeyboardFocus(bestId);
+    const box = boxesRef.current.get(bestId);
+    if (box) reveal(box);
+  }
+
+  function onKeyDown(event: ReactKeyboardEvent<HTMLDivElement>) {
+    if (event.key === "ArrowLeft" || event.key === "ArrowRight" || event.key === "ArrowUp" || event.key === "ArrowDown") {
+      event.preventDefault();
+      moveKeyboardFocus(event.key.slice(5).toLowerCase() as "left" | "right" | "up" | "down");
+      return;
+    }
+    if ((event.key === "Enter" || event.key === " ") && kbFocusRef.current) {
+      event.preventDefault();
+      onSelect?.(kbFocusRef.current);
+      return;
+    }
+    if (event.key === "Escape" && (kbFocusRef.current || selected)) {
+      event.preventDefault();
+      setKeyboardFocus(null);
+      onSelect?.(null);
+    }
+  }
+
   function syncExposed() {
     const svg = svgRef.current;
     const width = svg?.getBoundingClientRect().width ?? 0;
@@ -744,6 +916,12 @@ export function D3Map(props: D3MapProps) {
       edges: shown.edges.map((edge) => ({ client: edge.client, server: edge.server, width: 1 })),
       screenOf: (id) => screenOf(id),
       zoom: () => transformRef.current.k,
+      transform: () => ({
+        x: transformRef.current.x,
+        y: transformRef.current.y,
+        k: transformRef.current.k,
+      }),
+      keyboardFocused: () => kbFocusRef.current,
       fitted: fittedRef.current,
     };
     function screenOf(id: string): [number, number] | null {
@@ -831,6 +1009,16 @@ export function D3Map(props: D3MapProps) {
         ctx.roundRect(r.x, r.y, r.w, r.h, radius);
         ctx.fill();
         ctx.stroke();
+        if (kbFocus === node.id) {
+          ctx.save();
+          ctx.strokeStyle = fg;
+          ctx.lineWidth = 2;
+          ctx.setLineDash([4, 3]);
+          ctx.beginPath();
+          ctx.roundRect(r.x - 3, r.y - 3, r.w + 6, r.h + 6, radius + 3);
+          ctx.stroke();
+          ctx.restore();
+        }
         ctx.fillStyle = node.kind === "external" ? chart5 : node.kind === "service" ? chart2 : chart1;
         ctx.beginPath();
         ctx.roundRect(r.x + 1, r.y + 5, 3, Math.max(0, r.h - 10), 2);
@@ -854,7 +1042,7 @@ export function D3Map(props: D3MapProps) {
     return () => {
       drawHybridRef.current = null;
     };
-  }, [shown, boxes, selected]);
+  }, [shown, boxes, selected, kbFocus]);
 
   // Keep the exposed handle fresh after zoom changes.
   useEffect(() => {
@@ -867,11 +1055,31 @@ export function D3Map(props: D3MapProps) {
     };
   });
 
+  const kbNode = kbFocus ? shown.nodes.find((node) => node.id === kbFocus) ?? null : null;
+  const kbStatus = kbNode
+    ? `${labelText(kbNode)}. ${metaText(kbNode)}.${selected === kbNode.id ? " Details panel open." : " Press Enter to open."}`
+    : "";
+
   return (
-    <div ref={hostRef} className="relative h-full w-full" data-testid={props.testId ?? "map-graph"}>
+    <div
+      ref={hostRef}
+      className="relative h-full w-full outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)]"
+      data-testid={props.testId ?? "map-graph"}
+      tabIndex={0}
+      role="application"
+      aria-label="Service map"
+      aria-describedby="map-keyboard-help"
+      onKeyDown={onKeyDown}
+    >
+      <span id="map-keyboard-help" className="sr-only">
+        Use arrow keys to move between cards, Enter to open the details panel, Escape to close it.
+      </span>
+      <span className="sr-only" role="status" aria-live="polite">
+        {kbStatus}
+      </span>
       <div ref={stageRef} className="absolute inset-0">
       <canvas ref={canvasRef} data-testid="map-hybrid-canvas" className="d3-hybrid-canvas pointer-events-none absolute inset-0" />
-      <svg ref={svgRef} className="h-full w-full select-none" role="img" aria-label="service map">
+      <svg ref={svgRef} className="h-full w-full select-none" aria-hidden="true">
         <defs>
           <pattern id="d3-grid" width="32" height="32" patternUnits="userSpaceOnUse">
             <circle cx="1" cy="1" r="1" fill="var(--border)" />

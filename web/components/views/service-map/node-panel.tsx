@@ -76,11 +76,12 @@ const DEFAULT_HEIGHT_FRACTION = 0.5;
 const MIN_HEIGHT = 240;
 const HEADER_KEEP_FREE = 160;
 
-// The neighbourhood takes a third of the sheet by default: three columns of
-// cards need about that much, and the tabs get the rest for charts. The split
-// is draggable and the pane can be folded away entirely.
+// The neighbourhood takes ~42% of the sheet by default. At 1440 px that leaves
+// the graph pane ~580 px, which is just enough for three compact columns; the
+// split is still draggable and the pane can be folded away entirely. Narrower
+// panes fall back to two columns with a callers/callees switch.
 const SPLIT_KEY = "lidlesseye.map.panel.split";
-const DEFAULT_SPLIT = 1 / 3;
+const DEFAULT_SPLIT = 0.42;
 const MIN_SPLIT = 0.18;
 const MAX_SPLIT = 0.62;
 

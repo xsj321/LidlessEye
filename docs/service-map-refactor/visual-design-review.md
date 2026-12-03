@@ -1,4 +1,4 @@
-﻿# 服务地图视觉设计审查
+# 服务地图视觉设计审查
 
 时间：2026-12-03，0.4.58 + 主题 + 边路由 + 邻居列折叠。渲染：D3 7 + SVG。
 数据：本地 kind 集群，租户 `default`，最近 1 小时，含 OpenTelemetry demo。
@@ -94,3 +94,19 @@ Known limitations, stated rather than hidden:
 3. Cards truncate long Kubernetes node names; the full id is in the tooltip.
 4. The 470 px sheet still needs horizontal panning for three neighbour columns
    (fold buttons shrink it to two or one).
+
+## Final state (0.4.60)
+
+- Neighbour view adapts to the pane: full three columns at >= 815 px, compact
+  three columns at 560-815 px, and a two-column narrow mode below 560 px with a
+  callers/callees switch. At 470 px the graph is drawn at ~0.9 scale and needs
+  no horizontal scroll.
+- The Canvas hybrid now answers pointer clicks/hovers and exposes a roving
+  keyboard focus (arrows, Enter, Escape) with a polite live region, so the
+  DOM-selection limitation above is closed for hybrid maps.
+- Neighbour selection maps card and container-row clicks back to the owning
+  workload; the caller column no longer loses endpoints that share a container
+  name with the focus.
+- Still true: long Kubernetes names truncate on cards (full id in the tooltip);
+  the live OTel dataset has no peer-to-peer pairs, so gutter arcs are exercised
+  by the mock fixture rather than production traffic.

@@ -1,3 +1,17 @@
+## [0.4.60] - 2026-12-03
+
+### Added
+- Neighbour view picks its density from the pane width: full and compact three-column layouts, plus a two-column narrow mode with a callers/callees switch, so the 470 px sheet no longer needs sideways panning.
+- Canvas hybrid maps hit-test clicks and hovers, and the map is a keyboard surface: arrows move a roving focus, Enter opens the card, Escape clears it, with a screen-reader live region.
+- Playwright coverage for peer gutter arcs, Main↔Neighbour view-state preservation, the narrow pane, and hybrid pointer/keyboard selection.
+
+### Changed
+- The sheet's default split is 0.42, so a fresh 1440 px window keeps all three neighbour columns.
+
+### Fixed
+- Clicking a neighbour card did nothing: handlers read d3's `__data__` on React-rendered cards, so selection now comes from the card and row attributes. Row clicks walk up to the owning workload.
+- The caller column dropped hops whose wire identity differed from the focus workload's (`selfOriginal` compared container names such as "app"); endpoint classification now separates canonical self ids from original card ids.
+
 ## [0.4.59] - 2026-12-03
 
 ### Added

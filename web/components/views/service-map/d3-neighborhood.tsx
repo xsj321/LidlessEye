@@ -6,9 +6,28 @@ import { select, zoom as d3Zoom, zoomIdentity, type ZoomTransform } from "d3";
 import type { CanonicalTopology, TopologyEdge, TopologyNode } from "@/lib/topology/types";
 import { projectNeighbor } from "@/lib/topology/projections";
 
-const CARD = { width: 240, header: 32, row: 22, pad: 8, gap: 16 };
-const COLUMN_GAP = 64;
-const PAD = 26;
+type Density = "full" | "compact" | "narrow";
+
+type Layout = { width: number; header: number; row: number; pad: number; gap: number; columnGap: number; edgePad: number };
+
+/**
+ * The pane this renders into is the resizable map sheet, so it is measured
+ * rather than assumed: ~600 px is the common fresh-profile width at 1440, but
+ * a stored split can leave it near 450 px. Three readable columns need about
+ * 586 px at the 0.9 k floor, two need only ~420 px.
+ */
+const LAYOUTS: Record<Density, Layout> = {
+  full: { width: 240, header: 32, row: 22, pad: 8, gap: 16, columnGap: 64, edgePad: 26 },
+  compact: { width: 178, header: 28, row: 19, pad: 7, gap: 12, columnGap: 26, edgePad: 16 },
+  narrow: { width: 196, header: 28, row: 20, pad: 7, gap: 12, columnGap: 28, edgePad: 16 },
+};
+
+function densityFor(width: number): Density {
+  if (width <= 0) return "compact";
+  if (width >= 815) return "full";
+  if (width >= 560) return "compact";
+  return "narrow";
+}
 
 type Row = { key: string; label: string; nodeId: string; inKey: string; outKey: string };
 type Card = {
@@ -24,8 +43,8 @@ type Card = {
   h: number;
 };
 
-function heightOf(rows: Row[]): number {
-  return CARD.header + rows.length * CARD.row + CARD.pad * 2;
+function heightOf(rows: Row[], layout: Layout): number {
+  return layout.header + rows.length * layout.row + layout.pad * 2;
 }
 
 function ancestor(topology: CanonicalTopology, nodeId: string | undefined, type: string): TopologyNode | null {
@@ -35,6 +54,17 @@ function ancestor(topology: CanonicalTopology, nodeId: string | undefined, type:
     current = current.parentId ? topology.nodes.get(current.parentId) ?? null : null;
   }
   return null;
+}
+
+/** The node a hop belongs on: climb pods and containers to their owner. */
+function cardRoot(topology: CanonicalTopology, node: TopologyNode): TopologyNode {
+  let current = node;
+  while (current.type === "pod" || current.type === "container") {
+    const parent = current.parentId ? topology.nodes.get(current.parentId) : undefined;
+    if (!parent) break;
+    current = parent;
+  }
+  return current;
 }
 
 function containerRows(topology: CanonicalTopology, pod: TopologyNode, side: "in" | "out"): Row[] {
@@ -66,11 +96,34 @@ export function D3Neighborhood({ topology, focusId, windowSec, onSelect, onPrefe
 
   const [callersOpen, setCallersOpen] = useState(true);
   const [calleesOpen, setCalleesOpen] = useState(true);
+  const [hostWidth, setHostWidth] = useState(0);
+  const [narrowSide, setNarrowSide] = useState<"callers" | "callees">("callees");
+
+  const density = densityFor(hostWidth);
+  const layout = LAYOUTS[density];
+  const show = useMemo(
+    () =>
+      density === "narrow"
+        ? { callers: narrowSide === "callers", callees: narrowSide === "callees" }
+        : { callers: callersOpen, callees: calleesOpen },
+    [density, narrowSide, callersOpen, calleesOpen],
+  );
 
   const view = useMemo(
-    () => buildCards(topology, focusId, { callers: callersOpen, callees: calleesOpen }),
-    [topology, focusId, callersOpen, calleesOpen],
+    () => buildCards(topology, focusId, show, layout),
+    [topology, focusId, show, layout],
   );
+
+  // The sheet split is resizable, so pick a density from the actual width.
+  useEffect(() => {
+    const host = hostRef.current;
+    if (!host) return;
+    const measure = () => setHostWidth(Math.round(host.getBoundingClientRect().width));
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(host);
+    return () => observer.disconnect();
+  }, []);
 
   // Zoom and pan.
   useEffect(() => {
@@ -104,6 +157,8 @@ export function D3Neighborhood({ topology, focusId, windowSec, onSelect, onPrefe
       nodes: view.cards.map((card) => ({ id: card.key, card: card.originalId, ports: card.rows.map((row) => row.key) })),
       skipped: view.skipped,
       rowIds: view.rowIds,
+      density,
+      width: view.width,
       edges: view.links.map((link) => ({
         from: link.client,
         to: link.server,
@@ -111,27 +166,36 @@ export function D3Neighborhood({ topology, focusId, windowSec, onSelect, onPrefe
         targetPort: link.targetPort,
       })),
     };
-  }, [view, onPreferredWidth]);
+  }, [view, onPreferredWidth, density]);
 
-  // Interactions.
+  // Interactions. The cards are rendered by React, so they carry no d3
+  // `__data__` binding: read the identity back from the attributes instead.
   useEffect(() => {
     const svg = svgRef.current;
     if (!svg) return;
     const root = select(svg);
-    root.selectAll<SVGGElement, Card>("g[data-card]").on("click", (event, card) => {
+    root.selectAll<SVGGElement, unknown>("g[data-card]").on("click", function (event) {
       event.stopPropagation();
-      onSelect?.(card.originalId);
+      const id = this.getAttribute("data-id");
+      if (id) onSelect?.(id);
     });
-    root.selectAll<SVGGElement, Row>("g[data-row]").on("click", (event, row) => {
+    root.selectAll<SVGGElement, unknown>("g[data-row]").on("click", function (event) {
       event.stopPropagation();
-      const node = topology.nodes.get(row.nodeId);
-      if (node) onSelect?.(node.originalId);
+      const port = this.getAttribute("data-port") ?? "";
+      const node = topology.nodes.get(port.slice(port.lastIndexOf("::") + 2));
+      // A row belongs to a container or pod; the map selects workloads, so
+      // walking up to the owning card keeps the sheet on a node it can show.
+      if (node) onSelect?.(cardRoot(topology, node).originalId);
     });
     root.on("mouseover", (event) => {
       const card = (event.target as Element).closest?.("g[data-card]") as SVGGElement | null;
       if (!card) return;
       const key = card.getAttribute("data-card-key") ?? "";
-      root.selectAll<SVGGElement, Card>("g[data-card]").attr("opacity", (other) => (other.key === key ? 1 : 0.55));
+      root
+        .selectAll<SVGGElement, unknown>("g[data-card]")
+        .attr("opacity", (_, index, groups) =>
+          groups[index].getAttribute("data-card-key") === key ? 1 : 0.55,
+        );
     });
     root.on("mouseout", (event) => {
       if ((event.relatedTarget as Element | null)?.closest?.("g[data-card]")) return;
@@ -151,44 +215,70 @@ export function D3Neighborhood({ topology, focusId, windowSec, onSelect, onPrefe
     if (!svg || !behaviour || view.width === 0) return;
     const rect = svg.getBoundingClientRect();
     const width = Math.max(240, rect.width);
-    const height = Math.max(200, rect.height);
+    const pad = view.layout.edgePad;
     // Fit the width only; the pane is short and cards must stay legible, so
     // vertical overflow is panned rather than shrunk into unreadable slivers.
-    const k = Math.min((width - PAD * 2) / view.width, 1.2);
+    const k = Math.min((width - pad * 2) / view.width, 1.2);
     // Below ~0.9 the container rows are unreadable, so the default view is
     // "readable and pannable" rather than "everything squeezed into 470 px".
+    // The narrow and compact layouts never need to go below this at their
+    // breakpoints; full 3-column layouts may pan on very narrow hosts.
     const scale = k < 0.9 ? 0.9 : k;
     // Centre the whole layout so both side columns are reachable; below the
     // fit threshold the map is wider than the pane and is panned.
     const tx = (width - scale * view.width) / 2;
-    const ty = PAD;
+    const ty = pad;
     select(svg).call(behaviour.transform, zoomIdentity.translate(tx, ty).scale(scale));
   }
 
   return (
-    <div className="relative flex h-full min-h-0 w-full flex-col" data-testid="map-neighborhood">
-      <div className="flex items-center justify-between px-3 py-1.5 text-[10px] font-medium uppercase tracking-[0.14em] text-muted-foreground">
-        <button
-          type="button"
-          aria-pressed={callersOpen}
-          data-testid="nb-callers-toggle"
-          className="rounded px-1 hover:text-foreground"
-          onClick={() => setCallersOpen((open) => !open)}
-        >
-          callers {callersOpen ? "−" : "+"}
-        </button>
-        <span>
-          self 路 {windowSec}s
-        </span>
-        <button
-          type="button"
-          aria-pressed={calleesOpen}
-          data-testid="nb-callees-toggle"
-          className="rounded px-1 hover:text-foreground"
-          onClick={() => setCalleesOpen((open) => !open)}
-        >
-          callees {calleesOpen ? "−" : "+"}
-        </button>
+    <div className="relative flex h-full min-h-0 w-full flex-col" data-testid="map-neighborhood" data-density={density}>
+      <div className="flex items-center justify-between gap-2 px-3 py-1.5 text-[10px] font-medium uppercase tracking-[0.14em] text-muted-foreground">
+        {density === "narrow" ? (
+          <>
+            <button
+              type="button"
+              aria-pressed={narrowSide === "callers"}
+              data-testid="nb-side-callers"
+              className={`rounded px-1.5 py-0.5 hover:text-foreground ${narrowSide === "callers" ? "text-foreground" : ""}`}
+              onClick={() => setNarrowSide("callers")}
+            >
+              ← callers
+            </button>
+            <span className="text-muted-foreground/70">self · {windowSec}s</span>
+            <button
+              type="button"
+              aria-pressed={narrowSide === "callees"}
+              data-testid="nb-side-callees"
+              className={`rounded px-1.5 py-0.5 hover:text-foreground ${narrowSide === "callees" ? "text-foreground" : ""}`}
+              onClick={() => setNarrowSide("callees")}
+            >
+              callees →
+            </button>
+          </>
+        ) : (
+          <>
+            <button
+              type="button"
+              aria-pressed={callersOpen}
+              data-testid="nb-callers-toggle"
+              className="rounded px-1 hover:text-foreground"
+              onClick={() => setCallersOpen((open) => !open)}
+            >
+              callers {callersOpen ? "−" : "+"}
+            </button>
+            <span>self · {windowSec}s</span>
+            <button
+              type="button"
+              aria-pressed={calleesOpen}
+              data-testid="nb-callees-toggle"
+              className="rounded px-1 hover:text-foreground"
+              onClick={() => setCalleesOpen((open) => !open)}
+            >
+              callees {calleesOpen ? "−" : "+"}
+            </button>
+          </>
+        )}
       </div>
       <div ref={hostRef} className="relative min-h-0 flex-1" data-testid="map-neighborhood-graph">
         <div className="absolute right-2 top-2 z-10 flex items-center gap-1 rounded-md border border-border/60 bg-background/80 p-0.5 backdrop-blur">
@@ -215,6 +305,8 @@ export function D3Neighborhood({ topology, focusId, windowSec, onSelect, onPrefe
 type View = ReturnType<typeof buildCards>;
 
 function NeighborhoodContent({ view }: { view: View }) {
+  const layout = view.layout;
+  const wide = layout.width >= 220;
   return (
     <>
       {view.links.map((link) => {
@@ -260,24 +352,24 @@ function NeighborhoodContent({ view }: { view: View }) {
       })}
       {view.cards.map((card) => (
         <g key={card.key} data-card="" data-card-key={card.key} data-card-kind={card.side} data-id={card.originalId} transform={`translate(${card.x},${card.y})`}>
-          <rect width={CARD.width} height={card.h} rx={10} fill={card.side === "self" ? "var(--card)" : "var(--card)"} stroke={card.side === "self" ? "var(--ring)" : "var(--border)"} />
+          <rect width={layout.width} height={card.h} rx={10} fill="var(--card)" stroke={card.side === "self" ? "var(--ring)" : "var(--border)"} />
           <rect x={0} y={10} width={3} height={card.h - 20} rx={1.5} fill={card.side === "self" ? "var(--chart-1)" : card.side === "callers" ? "var(--chart-2)" : "var(--chart-3)"} />
-          <text x={12} y={21} fill="var(--foreground)" fontSize={12} fontWeight={600}>
-            {truncate(card.title, 34)}
+          <text x={12} y={21} fill="var(--foreground)" fontSize={wide ? 12 : 11} fontWeight={600}>
+            {truncate(card.title, wide ? 34 : 26)}
           </text>
           <text x={12} y={21} fill="transparent" fontSize={1}>
             {card.meta}
           </text>
           {card.rows.map((row, index) => {
-            const y = CARD.header + CARD.pad + index * CARD.row;
+            const y = layout.header + layout.pad + index * layout.row;
             return (
               <g key={row.key} data-row="" data-port={row.key} data-container={row.label}>
-                <rect x={8} y={y - 11} width={CARD.width - 16} height={CARD.row - 3} rx={4} fill="transparent" />
-                <text x={16} y={y + 5} fill="var(--muted-foreground)" fontSize={10.5}>
-                  {truncate(row.label, 36)}
+                <rect x={8} y={y - 10} width={layout.width - 16} height={layout.row - 3} rx={4} fill="transparent" />
+                <text x={16} y={y + 5} fill="var(--muted-foreground)" fontSize={wide ? 10.5 : 10}>
+                  {truncate(row.label, wide ? 36 : 28)}
                 </text>
                 <circle cx={0} cy={y} r={3.2} fill="var(--muted-foreground)" stroke="var(--card)" strokeWidth={1} />
-                <circle cx={CARD.width} cy={y} r={3.2} fill="var(--muted-foreground)" stroke="var(--card)" strokeWidth={1} />
+                <circle cx={layout.width} cy={y} r={3.2} fill="var(--muted-foreground)" stroke="var(--card)" strokeWidth={1} />
               </g>
             );
           })}
@@ -296,6 +388,7 @@ function buildCards(
   topology: CanonicalTopology,
   focusId: string,
   show: { callers: boolean; callees: boolean } = { callers: true, callees: true },
+  layout: Layout = LAYOUTS.full,
 ) {
   const focus =
     topology.nodes.get(focusId) ??
@@ -305,7 +398,7 @@ function buildCards(
   const ports = new Map<string, [number, number]>();
 
   if (!focus) {
-    return { cards, links: [], arcs: [], width: 0, height: 0, portPoint: () => null, selfX: 0 };
+    return { cards, links: [], arcs: [], width: 0, height: 0, portPoint: () => null, selfX: 0, layout };
   }
 
   const pods = [...(topology.childrenByParent.get(focus.id) ?? [])]
@@ -352,6 +445,15 @@ function buildCards(
       }
     }
   }
+  // A container's `originalId` is just the container name ("app"), so the
+  // workload-identity fallback must not apply to pods or containers: doing so
+  // would read every container called "app" as part of the focus.
+  const insideOf = (node: TopologyNode): boolean => {
+    if (selfIds.has(node.id)) return true;
+    if (node.type === "pod" || node.type === "container") return false;
+    return selfOriginal.has(node.originalId);
+  };
+
   const callers: TopologyNode[] = [];
   const callees: TopologyNode[] = [];
   const incident: TopologyEdge[] = [];
@@ -359,8 +461,8 @@ function buildCards(
     const source = topology.nodes.get(edge.sourceId);
     const target = topology.nodes.get(edge.targetId);
     if (!source || !target) continue;
-    const sourceInside = selfIds.has(source.id) || selfOriginal.has(source.originalId);
-    const targetInside = selfIds.has(target.id) || selfOriginal.has(target.originalId);
+    const sourceInside = insideOf(source);
+    const targetInside = insideOf(target);
     if (sourceInside && targetInside) continue;
     if (sourceInside) {
       callees.push(target);
@@ -370,36 +472,35 @@ function buildCards(
       incident.push(edge);
     }
   }
+  const left = show.callers ? buildColumn(topology, callers, "callers", layout) : [];
+  const center = selfCards.map(({ node, rows }) => makeCard(node, rows, "self", focus, layout));
+  const right = show.callees ? buildColumn(topology, callees, "callees", layout) : [];
 
-  const left = show.callers ? buildColumn(topology, callers, "callers") : [];
-  const center = selfCards.map(({ node, rows }) => makeCard(node, rows, "self", focus));
-  const right = show.callees ? buildColumn(topology, callees, "callees") : [];
-
-  const maxCenter = center.reduce((sum, card) => sum + card.h, 0) + (center.length - 1) * CARD.gap;
-  const maxLeft = left.reduce((sum, card) => sum + card.h, 0) + (left.length - 1) * CARD.gap;
-  const maxRight = right.reduce((sum, card) => sum + card.h, 0) + (right.length - 1) * CARD.gap;
+  const maxCenter = center.reduce((sum, card) => sum + card.h, 0) + (center.length - 1) * layout.gap;
+  const maxLeft = left.reduce((sum, card) => sum + card.h, 0) + (left.length - 1) * layout.gap;
+  const maxRight = right.reduce((sum, card) => sum + card.h, 0) + (right.length - 1) * layout.gap;
   const tallest = Math.max(maxCenter, maxLeft, maxRight, 80);
   const height = tallest;
 
-  const centreColumnX = left.length > 0 ? CARD.width + COLUMN_GAP : 0;
-  const rightColumnX = centreColumnX + CARD.width + COLUMN_GAP;
+  const centreColumnX = left.length > 0 ? layout.width + layout.columnGap : 0;
+  const rightColumnX = centreColumnX + layout.width + layout.columnGap;
   const centreTop = (tallest - maxCenter) / 2;
   const topLeft = (tallest - maxLeft) / 2;
   const topRight = (tallest - maxRight) / 2;
 
-  cards.push(...left.map((card, index) => ({ ...card, x: 0, y: topLeft + offsetY(left, index) })));
-  cards.push(...center.map((card, index) => ({ ...card, x: centreColumnX, y: centreTop + offsetY(center, index) })));
-  cards.push(...right.map((card, index) => ({ ...card, x: rightColumnX, y: topRight + offsetY(right, index) })));
+  cards.push(...left.map((card, index) => ({ ...card, x: 0, y: topLeft + offsetY(left, index, layout) })));
+  cards.push(...center.map((card, index) => ({ ...card, x: centreColumnX, y: centreTop + offsetY(center, index, layout) })));
+  cards.push(...right.map((card, index) => ({ ...card, x: rightColumnX, y: topRight + offsetY(right, index, layout) })));
 
   for (const card of cards) {
     for (const row of card.rows) {
-      const y = card.y + CARD.header + CARD.pad + card.rows.indexOf(row) * CARD.row;
+      const y = card.y + layout.header + layout.pad + card.rows.indexOf(row) * layout.row;
       ports.set(row.inKey, [card.x, y]);
-      ports.set(row.outKey, [card.x + CARD.width, y]);
+      ports.set(row.outKey, [card.x + layout.width, y]);
     }
     const headerY = card.y + 18;
     ports.set(`${card.key}:cardIn`, [card.x, headerY]);
-    ports.set(`${card.key}:cardOut`, [card.x + CARD.width, headerY]);
+    ports.set(`${card.key}:cardOut`, [card.x + layout.width, headerY]);
   }
 
   const cardByOriginal = new Map(cards.map((card) => [card.originalId, card]));
@@ -469,8 +570,8 @@ function buildCards(
     .slice(0, 12)
     .map((entry) => ({
       key: `${entry.a.key}~>${entry.b.key}`,
-      from: { x: entry.a.side === "callers" ? entry.a.x + CARD.width : entry.a.x, y: entry.a.y + entry.a.h / 2 },
-      to: { x: entry.b.side === "callers" ? entry.b.x + CARD.width : entry.b.x, y: entry.b.y + entry.b.h / 2 },
+      from: { x: entry.a.side === "callers" ? entry.a.x + layout.width : entry.a.x, y: entry.a.y + entry.a.h / 2 },
+      to: { x: entry.b.side === "callers" ? entry.b.x + layout.width : entry.b.x, y: entry.b.y + entry.b.h / 2 },
       outward: entry.a.side === "callers" ? 1 : -1,
       connections: entry.connections,
       unresolved: entry.unresolved,
@@ -478,7 +579,7 @@ function buildCards(
       server: entry.b.originalId,
     }));
 
-  const width = rightColumnX + CARD.width;
+  const width = rightColumnX + layout.width;
   return {
     cards,
     links,
@@ -490,6 +591,7 @@ function buildCards(
     portPoint: (key: string) => ports.get(key) ?? null,
     cardByOriginal,
     selfX: centreColumnX,
+    layout,
   };
 }
 
@@ -517,22 +619,36 @@ function neighbourOf(topology: CanonicalTopology, node: TopologyNode, direction:
   return out;
 }
 
-function buildColumn(topology: CanonicalTopology, nodes: TopologyNode[], side: "callers" | "callees"): Card[] {
+function buildColumn(
+  topology: CanonicalTopology,
+  nodes: TopologyNode[],
+  side: "callers" | "callees",
+  layout: Layout,
+): Card[] {
   const byCard = new Map<string, { node: TopologyNode; rows: Row[] }>();
   for (const node of nodes) {
     if (node.type === "unknown") continue;
-    const pod = ancestor(topology, node.id, "pod") ?? node;
-    const key = pod.id;
-    const entry = byCard.get(key) ?? { node: pod, rows: [] };
+    // Hops are reported against the most specific endpoint (a container, or a
+    // pod when one exists). The column still shows the workload/service card,
+    // so lift the endpoint to its first non-pod, non-container ancestor.
+    const root = cardRoot(topology, node);
+    const key = root.id;
+    const entry = byCard.get(key) ?? { node: root, rows: [] };
     if (node.type === "container" && !entry.rows.some((row) => row.nodeId === node.id)) {
-      entry.rows.push({ key: `${pod.id}::${node.id}`, label: node.name, nodeId: node.id, inKey: `${pod.id}::${node.id}:in`, outKey: `${pod.id}::${node.id}:out` });
+      entry.rows.push({ key: `${root.id}::${node.id}`, label: node.name, nodeId: node.id, inKey: `${root.id}::${node.id}:in`, outKey: `${root.id}::${node.id}:out` });
     }
     byCard.set(key, entry);
   }
-  return [...byCard.values()].map(({ node, rows }) => makeCard(node, rows, side, node));
+  return [...byCard.values()].map(({ node, rows }) => makeCard(node, rows, side, node, layout));
 }
 
-function makeCard(node: TopologyNode, rows: Row[], side: "callers" | "self" | "callees", focus: TopologyNode): Card {
+function makeCard(
+  node: TopologyNode,
+  rows: Row[],
+  side: "callers" | "self" | "callees",
+  focus: TopologyNode,
+  layout: Layout,
+): Card {
   const title =
     side === "self" && node.type === "pod"
       ? node.name
@@ -548,13 +664,13 @@ function makeCard(node: TopologyNode, rows: Row[], side: "callers" | "self" | "c
     node,
     x: 0,
     y: 0,
-    h: heightOf(rows),
+    h: heightOf(rows, layout),
   };
 }
 
-function offsetY(cards: Card[], index: number): number {
+function offsetY(cards: Card[], index: number, layout: Layout): number {
   let offset = 0;
-  for (let i = 0; i < index; i += 1) offset += cards[i].h + CARD.gap;
+  for (let i = 0; i < index; i += 1) offset += cards[i].h + layout.gap;
   return offset;
 }
 
@@ -569,6 +685,8 @@ declare global {
       nodes: Array<{ id: string; card: string; ports: string[] }>;
       skipped?: Array<[string, string]>;
       rowIds?: string[];
+      density?: Density;
+      width?: number;
       edges: Array<{ from: string; to: string; sourcePort: string; targetPort: string }>;
     };
   }
