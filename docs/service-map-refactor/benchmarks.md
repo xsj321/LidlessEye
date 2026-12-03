@@ -130,3 +130,35 @@ BR_UI_BENCH=1 BR_UI_NODES=1000 node node_modules/@playwright/test/cli.js test \
 
 Both harnesses are excluded from CI (gated by env) because they take minutes and
 their thresholds are informational, not gates.
+
+## 5. D3 product map (current renderer)
+
+The map is now D3 + SVG (`web/components/views/service-map/d3-map.tsx`):
+keyed joins, one `<g>` per workload card, one path per aggregated edge, and
+wheel zoom previewed as a compositor-only transform that is committed to the
+d3-zoom transform once the gesture settles.
+
+| workloads | idle FPS | idle p95 | zoom FPS | zoom p95 |
+|---:|---:|---:|---:|---:|
+| 1 000 | 60.6 | 16.7 ms | 60.8 | 16.8 ms |
+| 3 000 | 60.7 | 16.7 ms | 55.7 | 33.3 ms |
+| 10 000 | 60.6 | 16.7 ms | 43.2 | 83.2 ms |
+
+Measured with `BR_UI_BENCH=1 BR_UI_NODES=<n>` in Chromium on the same
+software-rendered host as section 3. Zoom is a continuous wheel stream at
+16 ms; idle is sampled for two seconds without input.
+
+Findings:
+
+- The idle target (60 FPS) holds even at 10 000 cards, because only the
+  aggregated workload projection reaches the DOM (ports and container rows
+  live in the neighbour view).
+- The interaction target (50 FPS) holds at 1 000 and 3 000. At 10 000 the
+  browser spends the frame rasterising a very large transformed layer, not in
+  JavaScript: the DOM is static during the gesture and only one style
+  transform changes. Canvas edges and viewport culling are the next levers;
+  they are not implemented yet, so 10 000 workloads does not meet the brief
+  during zoom and this gap is reported rather than rounded away.
+- The wheel preview makes the map blurry during the gesture and sharp ~160 ms
+  after it. That trade is deliberate: without it the same gesture measured
+  31.7 FPS at 1 000 workloads, because every wheel tick re-transformed the SVG.

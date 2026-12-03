@@ -1,3 +1,21 @@
+## [0.4.58] - 2026-12-03
+
+Added:
+
+- Service map and neighbourhood render with D3 + SVG: layered DAG placement,
+  curved directional edges, wheel-zoom preview committed once per gesture.
+- Neighbourhood cards are one per pod with one row per container; hops attach
+  to the exact container ports and unresolved hops render dashed.
+
+Changed:
+
+- Map automation handles expose the DOM model (__d3Map, __d3Neighborhood);
+  the Playwright specs read nodes, edges and ports from the rendered SVG.
+
+Fixed:
+
+- A hop whose peer has no renderable card no longer draws a line into empty
+  space (unknown peers are dropped before rendering).
 # Changelog
 
 All notable changes to this project are documented here. The format follows

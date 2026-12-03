@@ -226,8 +226,35 @@ export function D3Map(props: D3MapProps) {
     zoomRef.current = behaviour;
     const selection = select(svg);
     selection.call(behaviour).on("dblclick.zoom", null);
+    // Wheel zoom is previewed as a compositor-only transform and committed
+    // once the gesture settles. Re-transform of thousands of SVG cards every
+    // wheel tick is what capped zoom at ~30 FPS; the preview keeps it at the
+    // display rate and re-renders sharply a frame after the last tick.
+    selection.on("wheel.zoom", null);
+    let preview = 1;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const commit = () => {
+      if (preview === 1) return;
+      select(svg).call(behaviour.scaleBy, preview);
+      svg.style.transform = "";
+      svg.style.transformOrigin = "";
+      preview = 1;
+    };
+    const onWheel = (event: WheelEvent) => {
+      event.preventDefault();
+      const factor = Math.exp(-event.deltaY * 0.0015);
+      preview = Math.min(3, Math.max(0.08, preview * factor));
+      const rect = svg.getBoundingClientRect();
+      svg.style.transformOrigin = `${event.clientX - rect.left}px ${event.clientY - rect.top}px`;
+      svg.style.transform = `scale(${preview})`;
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(commit, 160);
+    };
+    svg.addEventListener("wheel", onWheel, { passive: false });
     return () => {
       selection.on(".zoom", null);
+      svg.removeEventListener("wheel", onWheel);
+      if (timer) clearTimeout(timer);
     };
   }, []);
 
