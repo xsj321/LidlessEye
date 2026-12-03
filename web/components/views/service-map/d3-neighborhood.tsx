@@ -204,7 +204,7 @@ function NeighborhoodContent({ view }: { view: View }) {
             <path
               d={`M${from[0]},${from[1]} C${from[0] + dx},${from[1]} ${to[0] - dx},${to[1]} ${to[0]},${to[1]}`}
               fill="none"
-              stroke={link.unresolved ? "#5b6472" : "#4d5b6d"}
+              stroke={link.unresolved ? "var(--faint)" : "var(--border)"}
               strokeWidth={Math.min(2.6, 0.9 + Math.log2(1 + (link.connections ?? 0)) * 0.25)}
               strokeDasharray={link.unresolved ? "4 3" : undefined}
               markerEnd="url(#nb-arrow)"
@@ -214,9 +214,9 @@ function NeighborhoodContent({ view }: { view: View }) {
       })}
       {view.cards.map((card) => (
         <g key={card.key} data-card="" data-card-key={card.key} data-card-kind={card.side} data-id={card.originalId} transform={`translate(${card.x},${card.y})`}>
-          <rect width={CARD.width} height={card.h} rx={10} fill={card.side === "self" ? "#1c232d" : "#171d26"} stroke={card.side === "self" ? "#3a4656" : "#2a323d"} />
-          <rect x={0} y={10} width={3} height={card.h - 20} rx={1.5} fill={card.side === "self" ? "#f2a65a" : card.side === "callers" ? "#7aa2f7" : "#8fce9a"} />
-          <text x={12} y={21} fill="#e7eaf0" fontSize={12} fontWeight={600}>
+          <rect width={CARD.width} height={card.h} rx={10} fill={card.side === "self" ? "var(--card)" : "var(--card)"} stroke={card.side === "self" ? "var(--ring)" : "var(--border)"} />
+          <rect x={0} y={10} width={3} height={card.h - 20} rx={1.5} fill={card.side === "self" ? "var(--chart-1)" : card.side === "callers" ? "var(--chart-2)" : "var(--chart-3)"} />
+          <text x={12} y={21} fill="var(--foreground)" fontSize={12} fontWeight={600}>
             {truncate(card.title, 34)}
           </text>
           <text x={12} y={21} fill="transparent" fontSize={1}>
@@ -227,11 +227,11 @@ function NeighborhoodContent({ view }: { view: View }) {
             return (
               <g key={row.key} data-row="" data-port={row.key} data-container={row.label}>
                 <rect x={8} y={y - 11} width={CARD.width - 16} height={CARD.row - 3} rx={4} fill="transparent" />
-                <text x={16} y={y + 5} fill="#c6cedb" fontSize={10.5}>
+                <text x={16} y={y + 5} fill="var(--muted-foreground)" fontSize={10.5}>
                   {truncate(row.label, 36)}
                 </text>
-                <circle cx={0} cy={y} r={3.2} fill="#94a3b8" stroke="#0f172a" strokeWidth={1} />
-                <circle cx={CARD.width} cy={y} r={3.2} fill="#94a3b8" stroke="#0f172a" strokeWidth={1} />
+                <circle cx={0} cy={y} r={3.2} fill="var(--muted-foreground)" stroke="var(--card)" strokeWidth={1} />
+                <circle cx={CARD.width} cy={y} r={3.2} fill="var(--muted-foreground)" stroke="var(--card)" strokeWidth={1} />
               </g>
             );
           })}
@@ -239,7 +239,7 @@ function NeighborhoodContent({ view }: { view: View }) {
       ))}
       <defs>
         <marker id="nb-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-          <path d="M0,0 L10,5 L0,10 z" fill="#4d5b6d" />
+          <path d="M0,0 L10,5 L0,10 z" fill="var(--border)" />
         </marker>
       </defs>
     </>

@@ -708,4 +708,17 @@ test.describe("overview", () => {
     await expect(card).toContainText("desk-worker-1");
     await expect(card).toContainText("live");
   });
+
+  test("the theme selector switches between light and dark", async ({ page }) => {
+    await mockApi(page);
+    await page.goto("/");
+    await page.getByTestId("settings-trigger").click();
+    const trigger = page.locator("#settings-theme");
+    await trigger.click();
+    await page.getByRole("option", { name: "Light" }).click();
+    await expect(page.locator("html")).not.toHaveClass(/dark/);
+    await trigger.click();
+    await page.getByRole("option", { name: "Dark" }).click();
+    await expect(page.locator("html")).toHaveClass(/dark/);
+  });
 });

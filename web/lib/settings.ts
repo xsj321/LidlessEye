@@ -19,6 +19,14 @@ import { VIEWS } from "./types";
 
 export type Language = "en" | "zh";
 
+/** Colour scheme. "system" follows the OS preference. */
+export type Theme = "light" | "dark" | "system";
+export const THEMES: ReadonlyArray<{ value: Theme; label: string }> = [
+  { value: "system", label: "System" },
+  { value: "dark", label: "Dark" },
+  { value: "light", label: "Light" },
+];
+
 /** Colour schemes for flamegraph frames. */
 export type FlamegraphPalette = "cool" | "warm" | "mono" | "vivid";
 
@@ -30,6 +38,8 @@ export const FLAMEGRAPH_PALETTES: ReadonlyArray<{ value: FlamegraphPalette; labe
 ];
 
 export interface Settings {
+  /** Light, dark, or whatever the operating system asks for. */
+  theme: Theme;
   /** Interface language. A behaviour preference, so it stays out of the URL. */
   language: Language;
   /** Landing view when a URL carries no view (a bare/bookmarked root URL). */
@@ -51,6 +61,7 @@ export interface Settings {
 }
 
 export const DEFAULT_SETTINGS: Settings = {
+  theme: "system",
   language: "en",
   defaultView: "servicemap",
   defaultRange: "1h",
@@ -100,6 +111,7 @@ export function sanitiseSettings(raw: unknown): Settings {
   const value = (raw ?? {}) as Partial<Settings>;
   const zoom = Number(value.labelZoom);
   return {
+    theme: pick<Theme>(value.theme, ["system", "dark", "light"], DEFAULT_SETTINGS.theme),
     language: pick<Language>(value.language, ["en", "zh"], DEFAULT_SETTINGS.language),
     defaultView: pick<View>(value.defaultView, VIEWS, DEFAULT_SETTINGS.defaultView),
     defaultRange: pick(

@@ -9,14 +9,52 @@
  * canvas drawings (which hard-code colours in a few places) still sit on the
  * same background they were tuned for.
  */
-:root,
+:root {
+  --radius: 0.5rem;
+  color-scheme: light;
+
+  --background: #f6f7f9;
+  --foreground: #1a1f27;
+
+  --card: #ffffff;
+  --card-foreground: #1a1f27;
+
+  --popover: #ffffff;
+  --popover-foreground: #1a1f27;
+
+  --primary: #b45309;
+  --primary-foreground: #ffffff;
+
+  --secondary: #eef1f5;
+  --secondary-foreground: #1a1f27;
+
+  --muted: #eef1f5;
+  --muted-foreground: #5b6573;
+
+  --accent: #e6eaf0;
+  --accent-foreground: #1a1f27;
+
+  --destructive: #b42318;
+  --destructive-foreground: #ffffff;
+
+  --success: #067647;
+  --link: #1d4ed8;
+  --faint: #6b7280;
+
+  --border: #dde2e9;
+  --edge: #bcc7d4;
+  --input: #cbd2dc;
+  --ring: #b45309;
+
+  --chart-1: #b45309;
+  --chart-2: #2563eb;
+  --chart-3: #067647;
+  --chart-4: #b42318;
+  --chart-5: #7c3aed;
+}
+
 .dark {
   --radius: 0.5rem;
-
-  /* The dashboard is dark by design. Saying so turns the browser's own UI —
-     scrollbars, the date/time pickers behind the range inputs, the select
-     popups, autofill highlight — dark too, instead of leaving white boxes in a
-     dark page. One declaration replaces styling each of them by hand. */
   color-scheme: dark;
 
   --background: #0e1014;
@@ -37,7 +75,6 @@
   --muted: #1c232c;
   --muted-foreground: #96a0b2;
 
-  /* shadcn's `accent` is the hover surface, not the brand colour. */
   --accent: #1f2732;
   --accent-foreground: #e7eaf0;
 
@@ -49,6 +86,7 @@
   --faint: #7b8598;
 
   --border: #232b36;
+  --edge: #3b4758;
   --input: #303a48;
   --ring: #f2a65a;
 
@@ -58,7 +96,6 @@
   --chart-4: #e05c5c;
   --chart-5: #b48ef2;
 }
-
 @theme inline {
   --color-background: var(--background);
   --color-foreground: var(--foreground);
@@ -195,18 +232,18 @@
 /* Service map (D3 + SVG) */
 .d3-edge-line {
   fill: none;
-  stroke: #3b4758;
+  stroke: var(--edge);
   stroke-linecap: round;
   marker-end: url(#d3-arrow);
 }
 .d3-title {
-  fill: #e7eaf0;
+  fill: var(--foreground);
   font-size: 12px;
   font-weight: 600;
   letter-spacing: -0.01em;
 }
 .d3-meta {
-  fill: #8b96a8;
+  fill: var(--muted-foreground);
   font-size: 10px;
 }
 .d3-lod-compact .d3-meta {
@@ -219,7 +256,7 @@ g[data-node] .d3-card {
   transition: stroke 140ms ease;
 }
 g[data-node]:hover .d3-card {
-  stroke: #46566a;
+  stroke: var(--ring);
 }
 .d3-health-label {
   font-size: 8.5px;

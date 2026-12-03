@@ -4,6 +4,7 @@ import { useEffect } from "react";
 
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { dashboardStore } from "@/lib/store";
+import { settingsStore } from "@/lib/settings";
 import type { View } from "@/lib/types";
 
 /**
@@ -35,6 +36,23 @@ export function Providers({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     installDebugHandle();
     dashboardStore.initialize();
+    // Apply the saved colour scheme before the first paint of the map: the
+    // static HTML ships dark, and this swaps to light (or back) as soon as the
+    // client takes over.
+    const applyTheme = () => {
+      const mode = settingsStore.getSnapshot().theme;
+      const dark = mode === "dark" || (mode === "system" && window.matchMedia("(prefers-color-scheme: dark)").matches);
+      document.documentElement.classList.toggle("dark", dark);
+    };
+    applyTheme();
+    const unsubscribeSettings = settingsStore.subscribe(applyTheme);
+    const media = window.matchMedia("(prefers-color-scheme: dark)");
+    const onScheme = () => applyTheme();
+    media.addEventListener("change", onScheme);
+    return () => {
+      unsubscribeSettings();
+      media.removeEventListener("change", onScheme);
+    };
   }, []);
 
   return <TooltipProvider delayDuration={300}>{children}</TooltipProvider>;

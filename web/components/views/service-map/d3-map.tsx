@@ -16,20 +16,22 @@ import type { ServiceMapEdge, ServiceMapNode } from "@/lib/types";
 const CARD = { width: 218, height: 76, gapX: 104, gapY: 30, wrap: 8 };
 const PAD = 56;
 
+// Cards and edges read their colours from the CSS tokens so the light and dark
+// themes stay in sync without shipping two renderers.
 const KIND_FILL: Record<string, string> = {
-  workload: "#1a2029",
-  service: "#171d26",
-  external: "#181a22",
+  workload: "var(--card)",
+  service: "var(--card)",
+  external: "var(--card)",
 };
 const KIND_STROKE: Record<string, string> = {
-  workload: "#2b3642",
-  service: "#2a303c",
-  external: "#33313f",
+  workload: "var(--border)",
+  service: "var(--border)",
+  external: "var(--border)",
 };
 const KIND_ACCENT: Record<string, string> = {
-  workload: "#f2a65a",
-  service: "#7aa2f7",
-  external: "#b58cff",
+  workload: "var(--chart-1)",
+  service: "var(--chart-2)",
+  external: "var(--chart-5)",
 };
 
 type Box = { x: number; y: number; w: number; h: number };
@@ -47,10 +49,10 @@ function healthOf(node: ServiceMapNode): "healthy" | "degraded" | "unknown" | "e
 }
 
 const HEALTH_COLOR: Record<string, string> = {
-  healthy: "#3fb950",
+  healthy: "var(--success)",
   degraded: "#d29922",
-  unknown: "#6e7681",
-  external: "#b58cff",
+  unknown: "var(--faint)",
+  external: "var(--chart-5)",
 };
 
 function layoutNodes(nodes: ServiceMapNode[], edges: ServiceMapEdge[]): Map<string, Box> {
@@ -404,7 +406,7 @@ export function D3Map(props: D3MapProps) {
         .attr("height", box.h + 6)
         .attr("rx", 13)
         .attr("fill", "none")
-        .attr("stroke", "#f2a65a")
+        .attr("stroke", "var(--ring)")
         .attr("stroke-width", 1.5)
         .attr("opacity", selected === node.id ? 1 : 0);
     });
@@ -598,10 +600,10 @@ export function D3Map(props: D3MapProps) {
       <svg ref={svgRef} className="h-full w-full select-none" role="img" aria-label="service map">
         <defs>
           <pattern id="d3-grid" width="32" height="32" patternUnits="userSpaceOnUse">
-            <circle cx="1" cy="1" r="1" fill="#202833" />
+            <circle cx="1" cy="1" r="1" fill="var(--border)" />
           </pattern>
           <marker id="d3-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-            <path d="M0,0 L10,5 L0,10 z" fill="#4a5568" />
+            <path d="M0,0 L10,5 L0,10 z" fill="var(--muted-foreground)" />
           </marker>
         </defs>
         <rect width="100%" height="100%" fill="url(#d3-grid)" opacity="0.5" />

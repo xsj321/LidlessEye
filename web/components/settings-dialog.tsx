@@ -39,6 +39,7 @@ import {
   MAX_NODES_OPTIONS,
   MIN_AUTO_REFRESH_MS,
   settingsStore,
+  THEMES,
   useSettings,
 } from "@/lib/settings";
 import type { Settings } from "@/lib/settings";
@@ -203,6 +204,24 @@ export function SettingsDialog({ collapsed = false }: { collapsed?: boolean }) {
                 <SelectItem value="zh" className="text-xs">
                   {t("Chinese")}
                 </SelectItem>
+              </SelectContent>
+            </Select>
+          </Row>
+
+          <Row label={t("Theme")} htmlFor="settings-theme">
+            <Select
+              value={settings.theme}
+              onValueChange={(value) => update({ theme: value as Settings["theme"] })}
+            >
+              <SelectTrigger id="settings-theme" className="h-7 w-36 text-xs">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {THEMES.map((entry) => (
+                  <SelectItem key={entry.value} value={entry.value} className="text-xs">
+                    {t(entry.label)}
+                  </SelectItem>
+                ))}
               </SelectContent>
             </Select>
           </Row>
