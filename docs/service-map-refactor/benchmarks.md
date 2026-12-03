@@ -30,16 +30,22 @@ supplied edges (1 in 5 DNS). After canonical merging: **50 987 nodes /
 | `buildTopology` rebuild on next window | 202.4 |
 | `diffTopology` (before optimisation) | 107.5 |
 | `diffTopology` (after replacing `JSON.stringify` with field compares) | 46.4 |
+| `applyWireMetrics` (structure-preserving refresh, no rebuild) | **92.7** |
 
 The first run measured `diffTopology` at 107.5 ms because it serialised every
 node's metric object. Replacing that with explicit numeric field comparisons cut
-it to 46.4 ms on the same payload (11.3 k metric edges compared). The refresh
-path (`buildTopology` + `diffTopology`) is now **≈265–317 ms** (rebuild varies
-202–271 ms between runs on this host), still above the brief's P95 ≤100 ms
-update target. Projections are within budget. The remaining cost is the full
-rebuild of the window payload; an incremental ingest that patches the previous
-topology from a delta would be needed to reach the target, and that is not
-implemented.
+it to 46.4 ms on the same payload (11.3 k metric edges compared). A refresh that
+rebuilds and diffs is still **≈265–317 ms**.
+
+The store now keeps a wire→canonical index (`CanonicalTopology.index`) from the
+last full build. When a refresh arrives with the same node ids, replica ids,
+declared containers, and the same set of edge rows, `applyWireMetrics` copies
+the new counters onto the existing objects and returns a metric-only update:
+**92.7 ms** for the same 10 k workloads / 50 k wire rows, inside the P95 ≤100 ms
+target. The fast path falls back to a full rebuild as soon as a pod, container,
+node, or edge is added or removed. `projectMain`/`projectNeighbor` stay within
+budget; the remaining fast-path cost is the two wire loops (9 k nodes, 50 k edge
+rows).
 
 ## 2. Renderer frame pacing (G6 v5)
 

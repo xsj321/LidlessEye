@@ -6,6 +6,26 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html): the
 `0.x` series may still change the HTTP surface between minor versions, and the
 Rust API follows the same rule.
 
+## [0.4.57] - 2026-12-03
+
+Changed:
+
+- A refresh whose wire structure is unchanged now patches the live topology
+  counters from a wire→canonical index instead of rebuilding the graph
+  (`applyWireMetrics`). On the 10k-workload / 50k-row synthetic payload that is
+  ~93 ms, inside the 100 ms P95 target; a changed pod, container, node or edge
+  still takes the full rebuild path.
+- Metric diffs compare numeric fields directly instead of serialising them.
+
+Fixed:
+
+- Wheel zoom previews as a canvas transform and commits once, so the map keeps
+  60 FPS while zooming at 3 000 workloads instead of 15 FPS.
+
+Added:
+
+- `docs/service-map-refactor/benchmarks.md` records the canonical-layer and
+  renderer measurements, including the software-WebGL caveat.
 ## [0.4.56] - 2026-12-03
 
 ### Fixed

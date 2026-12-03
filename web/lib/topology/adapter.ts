@@ -22,6 +22,7 @@ import {
   type NodeMetrics,
   type TopologyEdge,
   type TopologyNode,
+  type WireIndex,
 } from "./types";
 
 const SEP = "\u0001";
@@ -50,7 +51,7 @@ function sum(a: number | undefined, b: number | undefined): number | undefined {
   return (a ?? 0) + (b ?? 0);
 }
 
-function nodeMetrics(node: ServiceMapNode): NodeMetrics {
+export function nodeMetrics(node: ServiceMapNode): NodeMetrics {
   return {
     connections: node.connections || undefined,
     retransmits: node.retransmits || undefined,
@@ -62,7 +63,7 @@ function nodeMetrics(node: ServiceMapNode): NodeMetrics {
   };
 }
 
-function edgeMetrics(edge: ServiceMapEdge): EdgeMetrics {
+export function edgeMetrics(edge: ServiceMapEdge): EdgeMetrics {
   const samples = edge.rtt_samples ?? 0;
   return {
     connections: edge.connections || undefined,
@@ -74,7 +75,7 @@ function edgeMetrics(edge: ServiceMapEdge): EdgeMetrics {
   };
 }
 
-function mergeEdgeMetrics(into: EdgeMetrics | undefined, add: EdgeMetrics | undefined): EdgeMetrics {
+export function mergeEdgeMetrics(into: EdgeMetrics | undefined, add: EdgeMetrics | undefined): EdgeMetrics {
   if (!intoSomething(into)) return { ...add };
   if (!intoSomething(add)) return { ...into };
   const a = into as EdgeMetrics;
@@ -96,7 +97,15 @@ function mergeEdgeMetrics(into: EdgeMetrics | undefined, add: EdgeMetrics | unde
 }
 
 function intoSomething(value: EdgeMetrics | undefined): boolean {
-  return value != null && Object.values(value).some((item) => item != null);
+  if (value == null) return false;
+  return (
+    value.connections != null ||
+    value.retransmits != null ||
+    value.txBytes != null ||
+    value.rxBytes != null ||
+    value.rttUs != null ||
+    value.rttSamples != null
+  );
 }
 
 function link(topology: CanonicalTopology, parentId: string, childId: string): void {
@@ -233,15 +242,39 @@ function describeNode(node: ServiceMapNode): TopologyNode {
   };
 }
 
+/** Identity of one wire row, independent of which canonical rows it resolves
+ *  to. A refresh with the same keys can copy metrics instead of rebuilding. */
+export function wireEdgeKey(wire: ServiceMapEdge): string {
+  // Template concatenation, not uniqueId(array): this runs for every wire row
+  // on every refresh and the array allocation dominated the metric path.
+  return `${wire.client}\u0001${wire.server}\u0001${wire.protocol}\u0001${wire.client_pod}\u0001${wire.server_pod}\u0001${wire.client_container}\u0001${wire.server_container}\u0001${wire.host}\u0001${wire.sql}`;
+}
+
+/** Structure that a metric-only refresh must not change: replica identities,
+ *  declared containers, and the gauges that decide how many cards exist. */
+export function wireShape(node: ServiceMapNode): string {
+  const uids = (node.instances ?? [])
+    .map((instance) => instance.uid || instance.name)
+    .sort()
+    .join(",");
+  const containers = [...(node.containers ?? [])].sort().join(",");
+  return `${node.kind ?? "workload"}|${node.pods ?? 0}|${node.ready ?? 0}|${uids}|${containers}`;
+}
+
 export function buildTopology(payload: ServiceMapPayload, version = 0): CanonicalTopology {
   const topology = emptyTopology(version);
   topology.window = { fromNs: payload.from_ns, untilNs: payload.until_ns };
   topology.truncated = payload.truncated ?? false;
+  const index: WireIndex = { nodes: new Map(), edges: new Map(), shape: new Map() };
+  topology.index = index;
 
   // 1. Node pass. Services are kept canonical for now; the fold below decides
   // whether they become aliases of a workload.
   for (const node of payload.nodes) {
-    indexNode(topology, describeNode(node));
+    const canonical = describeNode(node);
+    indexNode(topology, canonical);
+    index.nodes.set(node.id, canonical.id);
+    index.shape.set(canonical.id, wireShape(node));
   }
 
   // 2. Fold a ClusterIP service into a workload that shares its ns/name. The
@@ -252,6 +285,7 @@ export function buildTopology(payload: ServiceMapPayload, version = 0): Canonica
     const workloadId = ids.workload(node.id);
     if (topology.nodes.has(workloadId)) {
       serviceAlias.set(ids.service(node.id), workloadId);
+      index.nodes.set(node.id, workloadId);
       topology.nodes.delete(ids.service(node.id));
     } else {
       topology.unresolvedServices.add(ids.service(node.id));
@@ -302,6 +336,9 @@ export function buildTopology(payload: ServiceMapPayload, version = 0): Canonica
     const server =
       serverNode ??
       unresolvedNode(topology, wire.server, "server");
+    // Unknown endpoints still need a wire→canonical mapping for refreshes.
+    index.nodes.set(wire.client, client.id);
+    index.nodes.set(wire.server, server.id);
 
     const clientBase = serviceAlias.get(client.id) ?? client.id;
     const serverBase = serviceAlias.get(server.id) ?? server.id;
@@ -335,6 +372,7 @@ export function buildTopology(payload: ServiceMapPayload, version = 0): Canonica
       wire.host,
       wire.sql,
     ])}`;
+    index.edges.set(wireEdgeKey(wire), id);
 
     const edge: TopologyEdge = {
       id,

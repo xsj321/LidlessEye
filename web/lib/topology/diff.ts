@@ -6,7 +6,7 @@
 
 import type { CanonicalTopology, TopologyEdge, TopologyNode, TopologyUpdate } from "./types";
 
-function sameNodeMetrics(
+export function sameNodeMetrics(
   a: TopologyNode["metrics"] | undefined,
   b: TopologyNode["metrics"] | undefined,
 ): boolean {
@@ -21,7 +21,7 @@ function sameNodeMetrics(
   );
 }
 
-function sameEdgeMetrics(
+export function sameEdgeMetrics(
   a: TopologyEdge["metrics"] | undefined,
   b: TopologyEdge["metrics"] | undefined,
 ): boolean {

@@ -1,6 +1,7 @@
 import { test, expect } from "@playwright/test";
 import { buildTopology } from "./adapter";
 import { diffTopology } from "./diff";
+import { applyWireMetrics } from "./metrics";
 import { projectMain, projectNeighbor } from "./projections";
 import type { ServiceMapEdge, ServiceMapNode, ServiceMapPayload } from "@/lib/types";
 
@@ -88,6 +89,15 @@ test.describe("canonical layer benchmarks", () => {
     const diff = diffTopology(topology, updated);
     const t6 = performance.now();
 
+    // Same structure, new counters: the refresh path the store takes.
+    const metricsOnly = payload(10_000, 50_000);
+    for (const edge of metricsOnly.edges) {
+      edge.connections = (edge.connections ?? 0) + 42;
+    }
+    const t7 = performance.now();
+    const applied = applyWireMetrics(topology, metricsOnly);
+    const t8 = performance.now();
+
     const result = {
       nodes: topology.nodes.size,
       edges: topology.edges.size,
@@ -105,12 +115,15 @@ test.describe("canonical layer benchmarks", () => {
         projectNeighbour: +(t3 - t2).toFixed(1),
         rebuild: +(t5 - t4).toFixed(1),
         diff: +(t6 - t5).toFixed(1),
+        metricRefresh: +(t8 - t7).toFixed(1),
       },
+      metricRefreshHit: applied !== null,
     };
     console.log("BENCH_TOPOLOGY " + JSON.stringify(result));
 
     expect(topology.nodes.size).toBeGreaterThan(10_000);
     expect(main.edges.length).toBeGreaterThan(0);
+    expect(applied).not.toBeNull();
     expect(result.ms.build).toBeLessThan(20_000);
   });
 });

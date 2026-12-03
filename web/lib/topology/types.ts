@@ -107,6 +107,18 @@ export interface CanonicalTopology {
   /** Canonical ids of ClusterIP services that could not be folded into a
    *  same-named workload. The main view renders them as unresolved endpoints. */
   unresolvedServices: Set<string>;
+  /** Wire-to-canonical lookup built by {@link buildTopology}; lets a refresh
+   *  with the same structure update metrics without rebuilding the graph. */
+  index?: WireIndex;
+}
+
+export interface WireIndex {
+  /** Wire node id (namespace/name) → canonical node id. */
+  nodes: Map<string, string>;
+  /** Wire edge key → canonical edge id. */
+  edges: Map<string, string>;
+  /** Canonical node id → structural shape (replica ids, containers, gauges). */
+  shape: Map<string, string>;
 }
 
 export interface TopologyUpdate {

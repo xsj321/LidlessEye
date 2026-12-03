@@ -426,3 +426,43 @@ test("tolerates payloads that omit the optional endpoint fields", () => {
   expect(loose.sourceId.startsWith("container:")).toBe(true);
   expect(loose.metadata?.unresolved).toBe(true);
 });
+
+test("a structure-preserving refresh takes the metric path", () => {
+  const base: ServiceMapPayload = {
+    from_ns: 0,
+    until_ns: 1,
+    nodes: [
+      node({ id: "shop/a", namespace: "shop", workload: "a", connections: 3 }),
+      node({ id: "shop/b", namespace: "shop", workload: "b", connections: 4 }),
+    ],
+    edges: [edge({ client: "shop/a", server: "shop/b", protocol: "tcp", connections: 3 })],
+  };
+  const store = new TopologyStore();
+  const first = store.apply(base);
+  const identity = first;
+
+  const next = structuredClone(base);
+  next.from_ns = 1;
+  next.until_ns = 2;
+  next.edges[0].connections = 9;
+  const refreshed = store.apply(next);
+
+  // The refresh patched the same graph instead of rebuilding it.
+  expect(refreshed).toBe(identity);
+  expect(store.update).not.toBeNull();
+  expect(hasStructuralChange(store.update!)).toBe(false);
+  expect(store.update!.metric.edges).toHaveLength(1);
+  const refreshedEdge = [...refreshed.edges.values()][0];
+  expect(refreshedEdge.metrics?.connections).toBe(9);
+  expect(refreshed.window).toEqual({ fromNs: 1, untilNs: 2 });
+
+  // A new replica is structural and must fall back to a rebuild.
+  const scaled = structuredClone(next);
+  scaled.nodes[0].instances = [{ name: "a-1", uid: "u1" } as never];
+  scaled.nodes[0].pods = 1;
+  scaled.nodes[0].ready = 1;
+  store.apply(scaled);
+  expect(store.update).not.toBeNull();
+  expect(hasStructuralChange(store.update!)).toBe(true);
+  expect(store.update!.structural.addedNodes.length + store.update!.structural.removedNodes.length).toBeGreaterThan(0);
+});
