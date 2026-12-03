@@ -26,11 +26,8 @@ import type { ServiceMapNode } from "@/lib/types";
 import { useDashboard } from "@/lib/use-dashboard";
 import { cn } from "@/lib/utils";
 
-import { D3Map } from "./service-map/d3-map";
+import { ServiceGraph } from "./service-map/graph-canvas";
 import { NodePanel } from "./service-map/node-panel";
-import { projectMain } from "@/lib/topology/projections";
-import { renderableMain } from "@/lib/topology/render";
-import { TopologyStore } from "@/lib/topology/store";
 
 function LegendSwatch({ kind }: { kind: keyof typeof KIND }) {
   return (
@@ -112,17 +109,7 @@ export function ServiceMapView() {
   const searchInput = useRef<HTMLInputElement | null>(null);
   const [center, setCenter] = useState<{ id: string; nonce: number } | null>(null);
 
-  const topology = useRef<TopologyStore | null>(null);
-  // The renderer paints the canonical main projection: workloads, external
-  // hosts, and genuinely unresolved endpoints only. Pods and containers stay
-  // in the topology for the neighbour view.
-  const renderable = useMemo(() => {
-    if (!map) return { nodes: [], edges: [] };
-    if (!topology.current) topology.current = new TopologyStore();
-    return renderableMain(projectMain(topology.current.apply(map)));
-  }, [map]);
-
-  const allNodes = useMemo(() => renderable.nodes, [renderable]);
+  const allNodes = useMemo(() => map?.nodes ?? [], [map]);
   const matches = useMemo(() => searchNodes(allNodes, query), [allNodes, query]);
   const highlight = useMemo(
     () => (searchOpen && query ? new Set(matches.map((node) => node.id)) : undefined),
@@ -256,12 +243,9 @@ export function ServiceMapView() {
   }
 
   const windowSec = Math.max(1, (range.until - range.from) / 1e9);
-  const totalConnections = renderable.edges.reduce(
-    (sum, edge) => sum + (edge.connections ?? 0),
-    0,
-  );
-  const workloads = renderable.nodes.filter((node) => node.kind === "workload").length;
-  const services = renderable.nodes.filter((node) => node.kind === "service").length;
+  const totalConnections = map.edges.reduce((sum, edge) => sum + (edge.connections ?? 0), 0);
+  const workloads = map.nodes.filter((node) => node.kind === "workload").length;
+  const services = map.nodes.filter((node) => node.kind === "service").length;
   const selectedNode = selected ? (byId.get(selected) ?? null) : null;
   const cpuOfSelected = selectedNode?.cpu_ns ?? 0;
 
@@ -269,7 +253,7 @@ export function ServiceMapView() {
     <div className="relative flex h-full min-h-0 flex-col gap-2">
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1 pr-1 text-[11px] text-muted-foreground">
         <span data-testid="map-summary">
-          {workloads} {t("workloads")} · {services} {t("services")} · {renderable.edges.length}{" "}
+          {workloads} {t("workloads")} · {services} {t("services")} · {map.edges.length}{" "}
           {t("edges")} · {formatCount(totalConnections)} {t("new connections")}
         </span>
         <button
@@ -432,9 +416,7 @@ export function ServiceMapView() {
                     onPointerEnter={() => setCursor(index)}
                     onClick={() => locate(node)}
                   >
-                    <span className="min-w-0 flex-1 truncate" title={nodeLabel(node)}>
-                      {nodeLabel(node)}
-                    </span>
+                    <span className="min-w-0 flex-1 truncate">{nodeLabel(node)}</span>
                     <span className="shrink-0 truncate font-mono text-[9px] text-muted-foreground">
                       {node.namespace || node.kind}
                     </span>
@@ -450,7 +432,7 @@ export function ServiceMapView() {
         </div>
         {selectedNode ? (
           <span className="flex items-center gap-2 text-[10px]">
-            <span className="text-foreground" title={nodeLabel(selectedNode)}>{nodeLabel(selectedNode)}</span>
+            <span className="text-foreground">{nodeLabel(selectedNode)}</span>
             {cpuOfSelected ? <span>· CPU {formatDuration(cpuOfSelected)}</span> : null}
             <span>
               · {selectedNode.connections ?? 0} {t("connections")}
@@ -460,17 +442,18 @@ export function ServiceMapView() {
       </div>
 
       <div className="min-h-0 flex-1" data-testid="service-map-canvas">
-        <D3Map
-          nodes={renderable.nodes}
-          edges={renderable.edges}
+        <ServiceGraph
+          nodes={map.nodes}
+          edges={map.edges}
           windowSec={windowSec}
           selected={selected}
           onSelect={onSelect}
-          highlightKind={kindFilter}
           focus={focus}
-          insetBottom={panelHeight}
+          onFocusChange={setFocus}
           center={center}
-          testId="map-graph"
+          highlight={highlight}
+          highlightKind={kindFilter}
+          insetBottom={panelHeight}
         />
       </div>
 
@@ -478,7 +461,6 @@ export function ServiceMapView() {
         node={selectedNode}
         nodes={byId}
         edges={map.edges}
-        topology={topology.current?.current ?? null}
         range={range}
         onSelect={onSelectRequired}
         onClose={close}

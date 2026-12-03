@@ -4,11 +4,11 @@ import type { Page } from "@playwright/test";
 // ---------------------------------------------------------------------------
 // A wide service map.
 //
-// The hand-rolled map used to clamp the fit at 72 % and let everything past the
-// right edge run off-canvas: cards disappeared, and their edges still drew, so a
-// line crossed the map and stopped in mid-air. The G6 renderer fits without a
-// floor, and this test locks in the rule that every card the server returns
-// lands inside the canvas.
+// The map used to fit only down to 72 % and let everything past the right edge
+// run off-canvas: cards disappeared, and their edges still drew, so a line
+// crossed the map and stopped in mid-air. The user read that as "the node is
+// not displayed". The fit floor is now 32 %, and this test locks in the rule
+// that every card the server returns actually lands inside the canvas.
 // ---------------------------------------------------------------------------
 
 const WORKLOADS = Array.from({ length: 10 }, (_, index) => ({
@@ -67,66 +67,29 @@ async function mockWideMap(page: Page) {
   });
 }
 
-test("a wide graph opens at a readable scale and pans to the rest", async ({ page }) => {
+test("a wide graph keeps every card inside the canvas", async ({ page }) => {
   await mockWideMap(page);
   await page.goto("/");
   await page.locator('[data-view="servicemap"]').click();
-  await expect(page.getByTestId("map-graph")).toBeVisible();
 
-  const ids = [...WORKLOADS.map((node) => node.id), EXTERNAL.id];
-  await page.waitForFunction(
-    (expected) => {
-      const api = (window as unknown as { __d3Map?: { nodes: Array<{ id: string }> } }).__d3Map;
-      return api ? expected.every((id) => api.nodes.some((node) => node.id === id)) : false;
-    },
-    ids,
-  );
-  await page.waitForFunction(
-    () => (window as unknown as { __d3Map?: { fitted: boolean } }).__d3Map?.fitted === true,
-  );
-
-  // A wide layered graph would fit at ~0.35 and be unreadable, so the map
-  // opens at the readable 0.72 floor with the left edge in view.
-  const zoom = await page.evaluate(
-    () => (window as unknown as { __d3Map?: { zoom: () => number } }).__d3Map?.zoom() ?? 0,
-  );
-  expect(zoom).toBeGreaterThanOrEqual(0.7);
+  const cards = page.locator('[data-testid="map-node"]');
+  await expect(cards).toHaveCount(WORKLOADS.length + 1);
 
   const canvas = page.locator('[data-testid="service-map-canvas"]');
   const area = await canvas.boundingBox();
   expect(area).not.toBeNull();
   if (!area) return;
 
-  const visible = await page.evaluate((nodeIds) => {
-    const host = document.querySelector('[data-testid="map-graph"]');
-    const api = (
-      window as unknown as {
-        __d3Map?: { screenOf: (id: string) => number[] | null };
-      }
-    ).__d3Map;
-    if (!host || !api) return 0;
-    const rect = host.getBoundingClientRect();
-    return nodeIds.filter((id) => {
-      const point = api.screenOf(id);
-      if (!point) return false;
-      const x = rect.x + point[0];
-      const y = rect.y + point[1];
-      return x >= rect.x && x <= rect.right && y >= rect.y && y <= rect.bottom;
-    }).length;
-  }, ids);
-  expect(visible).toBeGreaterThanOrEqual(4);
+  for (let index = 0; index < (await cards.count()); index += 1) {
+    const box = await cards.nth(index).boundingBox();
+    expect(box).not.toBeNull();
+    if (!box) continue;
+    const id = await cards.nth(index).getAttribute("data-node");
 
-  const anchor = await page.evaluate(
-    (id) => (window as unknown as { __d3Map?: { screenOf: (id: string) => number[] | null } }).__d3Map?.screenOf(id),
-    ids[0],
-  );
-  await page.mouse.move(area.x + area.width / 2, area.y + area.height / 2);
-  await page.mouse.down();
-  await page.mouse.move(area.x + area.width / 2 - 320, area.y + area.height / 2, { steps: 10 });
-  await page.mouse.up();
-  const moved = await page.evaluate(
-    (id) => (window as unknown as { __d3Map?: { screenOf: (id: string) => number[] | null } }).__d3Map?.screenOf(id),
-    ids[0],
-  );
-  expect(moved && anchor && moved[0]).not.toBe(anchor && anchor[0]);
+    // A pixel of slack for the border, and for the zoom control's rounding.
+    expect(box.x, `left edge of ${id}`).toBeGreaterThanOrEqual(area.x - 1);
+    expect(box.y, `top edge of ${id}`).toBeGreaterThanOrEqual(area.y - 1);
+    expect(box.x + box.width, `right edge of ${id}`).toBeLessThanOrEqual(area.x + area.width + 1);
+    expect(box.y + box.height, `bottom edge of ${id}`).toBeLessThanOrEqual(area.y + area.height + 1);
+  }
 });

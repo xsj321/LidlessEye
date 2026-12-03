@@ -1,3 +1,9 @@
+## [0.4.62] - 2026-12-03
+
+### Changed
+- The Service Map and its neighbourhood go back to the hand-built SVG/Canvas renderer that shipped in 0.4.49 (`graph-canvas`, `edge-layer`, `neighborhood`, `node-card`, `neighbor-card`). D3 and AntV G6 renderers are removed, and so are the `d3`, `@types/d3` and `@antv/g6` dependencies.
+- The 0.4.50-0.4.61 view layers (canonical-topology projection, adaptive neighbour density, Canvas hybrid, keyboard proxy, long-name middle truncation) are not part of the restored renderer. The backend, topology library and their unit tests stay.
+
 ## [0.4.61] - 2026-12-03
 
 ### Fixed

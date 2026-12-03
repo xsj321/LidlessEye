@@ -3,10 +3,10 @@ import { expect, test } from "@playwright/test";
 /**
  * Cross-renderer comparison harness. Gated by `BR_RENDERER_BENCH=1`.
  *
- * G6 numbers come from `e2e/bench.spec.ts` on the real product map. Sigma is a
- * point renderer, so its run stays a primitive upper bound. PixiJS can draw
- * card geometry, so `BR_RENDERER_MODE=cards` runs it with 232 px cards, two
- * container rows, ports and labels — the same furniture the G6 map draws.
+ * Sigma is a point renderer, so its run stays a primitive upper bound. PixiJS
+ * can draw card geometry, so `BR_RENDERER_MODE=cards` runs it with 232 px
+ * cards, two container rows, ports and labels — the same furniture the product
+ * map draws.
  */
 
 test.describe("renderer comparison", () => {

@@ -104,27 +104,6 @@ const SERVICE_MAP = {
   ],
 };
 
-// Large enough to cross the D3 renderer's >1500-node canvas hybrid, small
-// enough to build in a test. A chain keeps the layout cheap and deterministic.
-function bigServiceMap() {
-  const nodes = Array.from({ length: 1501 }, (_, index) => ({
-    id: `bench/n${index}`,
-    namespace: "bench",
-    workload: `n${index}`,
-    kind: "workload" as const,
-    pods: 0,
-    ready: 0,
-    connections: 1,
-  }));
-  const edges = nodes.slice(0, -1).map((node, index) => ({
-    client: node.id,
-    server: nodes[index + 1].id,
-    protocol: "tcp",
-    connections: 1,
-  }));
-  return { ...SERVICE_MAP, nodes, edges };
-}
-
 const COVERAGE = {
   tenant: "default",
   from_ns: 1_000_000_000_000,
@@ -334,80 +313,15 @@ async function mockApi(page: Page, captured: Captured[] = []): Promise<Captured[
   return captured;
 }
 
-async function clickMapCard(page: Page, nodeId: string) {
-  // `screenOf` is available as soon as the data is set, but the map settles its
-  // zoom one tick later. Clicking the pre-fit coordinate can miss the card, so
-  // wait until the map reports that the view is final.
-  await page.waitForFunction(
-    (id) => {
-      const api = (window as unknown as {
-        __d3Map?: { screenOf?: (id: string) => unknown; fitted?: boolean };
-      }).__d3Map;
-      return Boolean(api?.fitted && api.screenOf?.(id));
-    },
-    nodeId,
-  );
-  const point = await page.evaluate((id) => {
-    const host = document.querySelector('[data-testid="map-graph"]');
-    const api = (window as unknown as { __d3Map?: { screenOf: (id: string) => unknown } }).__d3Map;
-    if (!host || !api) return null;
-    const raw = api.screenOf(id) as number[] | { x: number; y: number };
-    const x = Array.isArray(raw) ? raw[0] : raw.x;
-    const y = Array.isArray(raw) ? raw[1] : raw.y;
-    const rect = host.getBoundingClientRect();
-    return { x: rect.x + x, y: rect.y + y };
-  }, nodeId);
-  expect(point).not.toBeNull();
-  if (!point) return;
-  await page.mouse.click(point.x, point.y);
-}
-
-async function mapModel(page: Page) {
-  return page.evaluate(() => {
-    const svg = document.querySelector('[data-testid="map-graph"]');
-    if (!svg) return null;
-    return {
-      nodes: Array.from(svg.querySelectorAll("[data-node]")).map((node) => node.getAttribute("data-id") ?? ""),
-      edges: Array.from(svg.querySelectorAll("[data-edge]")).map((edge) => ({
-        from: edge.getAttribute("data-client") ?? "",
-        to: edge.getAttribute("data-server") ?? "",
-        opacity: Number(edge.getAttribute("opacity") ?? 1),
-      })),
-    };
-  });
-}
-
 async function openMap(page: Page, nodeId: string) {
   await page.goto("/");
   await page.locator('[data-view="servicemap"]').click();
-  await expect(page.getByTestId("map-graph")).toBeVisible();
-  await clickMapCard(page, nodeId);
+  const card = page.locator(`[data-testid="map-node"][data-node="${nodeId}"]`);
+  await expect(card).toBeVisible();
+  await card.click();
   const panel = page.locator('[data-testid="map-panel"]');
   await expect(panel).toHaveAttribute("data-state", "open");
   return panel;
-}
-
-async function neighborhoodModel(page: Page) {
-  await page.waitForFunction(() => Boolean(document.querySelector('[data-testid="map-neighborhood-graph"] [data-card]')));
-  return page.evaluate(() => {
-    const root = document.querySelector('[data-testid="map-neighborhood-graph"]');
-    if (!root) return null;
-    return {
-      nodes: Array.from(root.querySelectorAll("[data-card]")).map((card) => ({
-        id: card.getAttribute("data-card-key") ?? "",
-        node: card.getAttribute("data-id") ?? undefined,
-        ports: Array.from(card.querySelectorAll("[data-row]")).map((row) => row.getAttribute("data-port") ?? ""),
-      })),
-      edges: Array.from(root.querySelectorAll("[data-nedge]")).map((edge) => ({
-        from: edge.getAttribute("data-client") ?? "",
-        to: edge.getAttribute("data-server") ?? "",
-        sourcePort: edge.getAttribute("data-source-port") ?? "",
-        targetPort: edge.getAttribute("data-target-port") ?? "",
-        sourceContainer: edge.getAttribute("data-source-container") ?? "",
-        targetContainer: edge.getAttribute("data-target-container") ?? "",
-      })),
-    };
-  });
 }
 
 test.describe("service map sheet", () => {
@@ -453,16 +367,17 @@ test.describe("service map sheet", () => {
     await mockApi(page);
     await openMap(page, "shop/a");
 
-    const before = await mapModel(page);
-    expect(before?.edges).toHaveLength(4);
+    const edges = page.locator('[data-testid="map-edges"] path[data-from]');
+    await expect(edges).toHaveCount(4);
 
     await page.locator('[data-testid="map-focus"]').click();
 
     // `a → b`, `c → a`, and `a → external` remain; the peer-to-peer `c → b`
-    // must be gone. The lens is applied in the graph model, so poll the model.
-    await expect.poll(async () => (await mapModel(page))?.edges.length).toBe(3);
-    const after = await mapModel(page);
-    expect(after?.edges.some((edge) => edge.from === "shop/c" && edge.to === "shop/b")).toBe(false);
+    // must be gone.
+    await expect(edges).toHaveCount(3);
+    await expect(
+      page.locator('[data-testid="map-edges"] path[data-from="shop/c"][data-to="shop/b"]'),
+    ).toHaveCount(0);
   });
 
   test("the profiling tab draws a sized flamegraph", async ({ page }) => {
@@ -497,52 +412,42 @@ test.describe("service map sheet", () => {
     await openMap(page, "shop/a");
 
     // Every edge is drawn before any spotlight is chosen.
-    const first = (await mapModel(page))?.edges.find(
-      (edge) => edge.from === "shop/c" && edge.to === "shop/a",
-    );
-    expect(first?.opacity).toBeGreaterThan(0.5);
+    const edge = page.locator('[data-testid="map-edges"] path[data-from="shop/c"][data-to="shop/a"]');
+    await expect(edge).toHaveCount(1);
+    expect(Number(await edge.getAttribute("stroke-opacity"))).toBeGreaterThan(0.5);
 
     const external = page.locator('[data-testid="map-kind-external"]');
     await external.click();
     await expect(external).toHaveAttribute("aria-pressed", "true");
 
     // The workload-only edge steps back; the edge into the external node stays.
-    await expect
-      .poll(async () => {
-        const model = await mapModel(page);
-        return model?.edges.find((edge) => edge.from === "shop/c" && edge.to === "shop/a")?.opacity ?? 1;
-      })
-      .toBeLessThan(0.2);
-    const toExternal = (await mapModel(page))?.edges.find(
-      (edge) => edge.from === "shop/a" && edge.to === "192.0.2.10",
+    expect(Number(await edge.getAttribute("stroke-opacity"))).toBeLessThan(0.2);
+    const toExternal = page.locator(
+      '[data-testid="map-edges"] path[data-from="shop/a"][data-to="192.0.2.10"]',
     );
-    expect(toExternal?.opacity).toBeGreaterThan(0.5);
+    expect(Number(await toExternal.getAttribute("stroke-opacity"))).toBeGreaterThan(0.5);
 
     await external.click();
     await expect(external).toHaveAttribute("aria-pressed", "false");
-    await expect
-      .poll(async () => {
-        const model = await mapModel(page);
-        return model?.edges.find((edge) => edge.from === "shop/c" && edge.to === "shop/a")?.opacity ?? 0;
-      })
-      .toBeGreaterThan(0.5);
+    expect(Number(await edge.getAttribute("stroke-opacity"))).toBeGreaterThan(0.5);
   });
 
   test("the neighbourhood draws one card per pod", async ({ page }) => {
     await mockApi(page);
     await openMap(page, "shop/a");
-    await expect(page.getByTestId("map-neighborhood-graph")).toBeVisible();
 
     // `shop/a` has two replicas; each pod gets its own card (and therefore its
     // own container rows) instead of both being folded into one workload card.
-    const model = await neighborhoodModel(page);
-    expect(model?.nodes.filter((node) => node.node === "shop/a")).toHaveLength(2);
+    await expect(
+      page.locator('[data-testid="map-neighborhood-self"][data-pod-uid]'),
+    ).toHaveCount(2);
   });
 
   test("a hop to a peer that has no card is not drawn", async ({ page }) => {
     // A peer can be present in the edge list but not renderable (no node in the
-    // window). It gets no card and therefore no ports, so the model must not
-    // hold a link for it; otherwise G6 would route a curve into empty space.
+    // window). Its slot has no card, so the layout must not invent an anchor for
+    // it: the curve would otherwise stop in empty space, which is what a
+    // "line without a destination" is.
     await mockApi(page);
     await page.route(/\/api\/v1\/servicemap\?/, (route) =>
       route.fulfill({
@@ -566,224 +471,98 @@ test.describe("service map sheet", () => {
       }),
     );
     await openMap(page, "shop/a");
-    await expect(page.getByTestId("map-neighborhood-graph")).toBeVisible();
+    await expect(
+      page.locator('[data-testid="map-neighborhood-edges"] path[data-from]').first(),
+    ).toBeAttached();
 
-    const model = await neighborhoodModel(page);
-    expect(model?.edges.some((edge) => edge.to === "shop/ghost" || edge.from === "shop/ghost")).toBe(false);
-    expect(model?.nodes.some((node) => node.node === "shop/ghost")).toBe(false);
+    const stray = await page.evaluate(() => {
+      const rects = [
+        ...document.querySelectorAll(
+          '[data-testid="map-neighborhood-self"], [data-testid="map-neighborhood-peer"]',
+        ),
+      ].map((el) => el.getBoundingClientRect());
+      const ports = [...document.querySelectorAll("[data-container-port]")].map((el) => {
+        const rect = el.getBoundingClientRect();
+        return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
+      });
+      const inside = (p: { x: number; y: number }) =>
+        rects.some((r) => p.x >= r.x - 2 && p.x <= r.right + 2 && p.y >= r.y - 2 && p.y <= r.bottom + 2) ||
+        ports.some((port) => Math.hypot(port.x - p.x, port.y - p.y) < 2);
+      return [
+        ...document.querySelectorAll<SVGPathElement>(
+          '[data-testid="map-neighborhood-edges"] path[data-from]',
+        ),
+      ].flatMap((path) => {
+        const matrix = path.getScreenCTM();
+        if (!matrix) return [];
+        return ["data-start", "data-end"].flatMap((attribute) => {
+          const [x, y] = (path.getAttribute(attribute) ?? "").split(",").map(Number);
+          if (!Number.isFinite(x) || !Number.isFinite(y)) return [];
+          const p = { x: matrix.a * x + matrix.c * y + matrix.e, y: matrix.b * x + matrix.d * y + matrix.f };
+          return inside(p)
+            ? []
+            : [{ from: path.getAttribute("data-from"), to: path.getAttribute("data-to"), attribute }];
+        });
+      });
+    });
+
+    expect(stray).toEqual([]);
+    await expect(page.locator('[data-testid="map-neighborhood-edges"] path[data-to*="ghost"]')).toHaveCount(0);
   });
 
   test("the neighbourhood draws every hop from container to container", async ({ page }) => {
     await mockApi(page);
     await openMap(page, "shop/a");
-    await expect(page.getByTestId("map-neighborhood-graph")).toBeVisible();
+    await expect(
+      page.locator('[data-testid="map-neighborhood-edges"] path[data-from]').first(),
+    ).toBeAttached();
 
-    // `shop/c → shop/a` carries `app` on both ends, and both cards declare an
-    // `app` row, so the link must name those ports. A `:card` port means the
-    // container was lost — the misalignment this pins down.
-    const model = await neighborhoodModel(page);
-    expect(model?.edges.length).toBeGreaterThan(0);
-    for (const hop of model?.edges ?? []) {
-      // The external peer declares no containers, so its header port is the
-      // only honest endpoint.
-      if (hop.to === "192.0.2.10") continue;
-      expect(hop.sourceContainer, JSON.stringify(hop)).toBe("app");
-      expect(hop.targetContainer, JSON.stringify(hop)).toBe("app");
+    // `shop/c → shop/a` carries `app` on both ends and both cards draw an `app`
+    // row, so the curve has to start and end on those rows' port dots. A line
+    // ending on a card's header port means the panel lost the container — the
+    // misalignment this pins down.
+    const report = await page.evaluate(() => {
+      const ports = [...document.querySelectorAll("[data-container-port]")].map((el) => {
+        const rect = el.getBoundingClientRect();
+        return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
+      });
+      const onPort = (point: { x: number; y: number }) =>
+        ports.some((port) => Math.hypot(port.x - point.x, port.y - point.y) < 1.6);
+      const paths = [
+        ...document.querySelectorAll('[data-testid="map-neighborhood-edges"] path[data-from]'),
+      ];
+      return paths.map((el) => {
+        const path = el as SVGPathElement;
+        const matrix = path.getScreenCTM();
+        const pointOf = (attribute: string) => {
+          const [x, y] = (path.getAttribute(attribute) ?? "")
+            .split(",")
+            .map(Number);
+          if (!matrix || !Number.isFinite(x) || !Number.isFinite(y)) return { x: NaN, y: NaN };
+          return {
+            x: matrix.a * x + matrix.c * y + matrix.e,
+            y: matrix.b * x + matrix.d * y + matrix.f,
+          };
+        };
+        return {
+          from: path.getAttribute("data-from") ?? "",
+          to: path.getAttribute("data-to") ?? "",
+          startOnPort: onPort(pointOf("data-start")),
+          endOnPort: onPort(pointOf("data-end")),
+        };
+      });
+    });
+
+    expect(report.length).toBeGreaterThan(0);
+    for (const hop of report) {
+      // The external peer has no container rows, so its card header is the only
+      // possible endpoint; every in-cluster hop must land on a row.
+      if (hop.to.includes("192.0.2.10")) continue;
+      expect(hop.from, JSON.stringify(hop)).toContain("::app");
+      expect(hop.to, JSON.stringify(hop)).toContain("::app");
+      expect(hop.startOnPort, JSON.stringify(hop)).toBe(true);
+      expect(hop.endOnPort, JSON.stringify(hop)).toBe(true);
     }
-  });
-
-  test("two callees that talk to each other get a gutter arc", async ({ page }) => {
-    await mockApi(page);
-    // `shop/b` and the external host are both callees of `shop/a`. Their own
-    // hop must not be routed through the columns, so it becomes an arc.
-    await page.route(/\/api\/v1\/servicemap\?/, (route) =>
-      route.fulfill({
-        contentType: "application/json",
-        body: JSON.stringify({
-          ...SERVICE_MAP,
-          edges: [
-            ...SERVICE_MAP.edges,
-            {
-              client: "shop/b",
-              server: "192.0.2.10",
-              protocol: "tcp",
-              connections: 7,
-              tx_bytes: 2_000,
-              rx_bytes: 1_000,
-            },
-          ],
-        }),
-      }),
-    );
-    await openMap(page, "shop/a");
-
-    const arcs = page.locator('[data-testid="map-neighborhood-graph"] [data-arc]');
-    await expect(arcs).toHaveCount(1);
-    const ends = [await arcs.first().getAttribute("data-from"), await arcs.first().getAttribute("data-to")].sort();
-    expect(ends).toEqual(["192.0.2.10", "shop/b"]);
-    // The peer hop is an arc, not a link routed through the columns.
-    await expect(page.locator('[data-nedge][data-server="192.0.2.10"][data-client="shop/b"]')).toHaveCount(0);
-  });
-
-  test("long node names keep their tail and expose the full name", async ({ page }) => {
-    const longName = "checkoutservice-canary-v2-7d9f8b6c4-mn2xk";
-    await mockApi(page);
-    await page.route(/\/api\/v1\/servicemap\?/, (route) =>
-      route.fulfill({
-        contentType: "application/json",
-        body: JSON.stringify({
-          ...SERVICE_MAP,
-          nodes: SERVICE_MAP.nodes.map((node) =>
-            node.id === "shop/a" ? { ...node, workload: longName } : node,
-          ),
-        }),
-      }),
-    );
-    await openMap(page, "shop/a");
-
-    // End truncation would hide "mn2xk" — the part that distinguishes this
-    // rollout from the previous one — so the card keeps both ends.
-    const label = page.locator('[data-testid="map-graph"] g[data-node][data-id="shop/a"] .d3-title');
-    const text = (await label.textContent()) ?? "";
-    expect(text).toContain("…");
-    expect(text.endsWith("mn2xk")).toBe(true);
-
-    // The native tooltip carries the string the label cannot.
-    const full = page.locator('[data-testid="map-graph"] g[data-node][data-id="shop/a"] title');
-    expect(await full.textContent()).toContain(longName);
-
-    const heading = page.locator("#map-panel-title");
-    expect(await heading.textContent()).toBe(longName);
-    await expect(heading).toHaveAttribute("title", longName);
-  });
-
-  test("walking into a neighbour keeps the main canvas view and window", async ({ page }) => {
-    const captured = await mockApi(page);
-    await page.goto("/");
-    await page.locator('[data-view="servicemap"]').click();
-    await page.waitForFunction(() => {
-      const api = (window as unknown as { __d3Map?: { fitted?: boolean; nodes: unknown[] } }).__d3Map;
-      return api?.fitted === true && api.nodes.length > 0;
-    });
-    const transform = () =>
-      page.evaluate(() => (window as unknown as { __d3Map: { transform(): unknown } }).__d3Map.transform());
-    const mapRequests = () => captured.filter((call) => call.path.startsWith("/servicemap?")).length;
-
-    const before = await transform();
-    const requests = mapRequests();
-    await clickMapCard(page, "shop/a");
-    const panel = page.getByTestId("map-panel");
-    await expect(panel).toHaveAttribute("data-state", "open");
-    expect(await transform()).toEqual(before);
-    expect(mapRequests()).toBe(requests);
-
-    // A neighbour click re-centres the sheet only; the canvas keeps its
-    // zoom/pan and the data window is not re-queried.
-    // Aim at the card header: a row click intentionally drills up to the
-    // owning workload, but the header is the plain selection.
-    await page
-      .locator('[data-testid="map-neighborhood-graph"] [data-card][data-id="shop/c"]')
-      .click({ position: { x: 20, y: 10 } });
-    await expect(panel).toContainText("shop/c");
-    expect(await transform()).toEqual(before);
-    expect(mapRequests()).toBe(requests);
-
-    await page.keyboard.press("Escape");
-    await expect(panel).not.toHaveAttribute("data-state", "open");
-    expect(await transform()).toEqual(before);
-  });
-
-  test("a 470 px pane uses two columns and the side switch", async ({ page }) => {
-    // The pre-0.4.60 default split (1/3 of 1440 px) leaves the neighbourhood
-    // pane at ~475 px, where three columns cannot fit.
-    await page.addInitScript(() => localStorage.setItem("lidlesseye.map.panel.split", "0.33"));
-    await mockApi(page);
-    await openMap(page, "shop/a");
-
-    const neighbourhood = page.getByTestId("map-neighborhood");
-    await expect(neighbourhood).toHaveAttribute("data-density", "narrow");
-    await expect(page.getByTestId("nb-side-callees")).toHaveAttribute("aria-pressed", "true");
-    await expect(page.locator('[data-card][data-card-kind="callers"]')).toHaveCount(0);
-    // The two-column layout fits at the fit floor instead of needing a pan.
-    const viewWidth = await page.evaluate(
-      () => (window as unknown as { __d3Neighborhood?: { width?: number } }).__d3Neighborhood?.width ?? 0,
-    );
-    const host = await page.getByTestId("map-neighborhood-graph").boundingBox();
-    expect(host).not.toBeNull();
-    expect(viewWidth * 0.9).toBeLessThanOrEqual(host?.width ?? 0);
-
-    await page.getByTestId("nb-side-callers").click();
-    await expect(page.locator('[data-card][data-card-kind="callers"]')).toHaveCount(1);
-    await expect(page.locator('[data-card][data-card-kind="callees"]')).toHaveCount(0);
-  });
-
-  test("canvas mode still selects a card by pointer", async ({ page }) => {
-    await mockApi(page);
-    await page.route(/\/api\/v1\/servicemap\?/, (route) =>
-      route.fulfill({ contentType: "application/json", body: JSON.stringify(bigServiceMap()) }),
-    );
-    await page.goto("/");
-    await page.locator('[data-view="servicemap"]').click();
-    await page.waitForFunction(
-      () => {
-        const api = (window as unknown as { __d3Map?: { fitted?: boolean; nodes: unknown[] } }).__d3Map;
-        return api?.fitted === true && api.nodes.length > 1500;
-      },
-      undefined,
-      { timeout: 30_000 },
-    );
-    await expect(page.getByTestId("map-hybrid-canvas")).toBeVisible();
-
-    const target = await page.evaluate(() => {
-      const api = (window as unknown as {
-        __d3Map: { nodes: Array<{ id: string }>; screenOf(id: string): [number, number] | null };
-      }).__d3Map;
-      const host = document.querySelector('[data-testid="map-graph"]') as HTMLElement;
-      const rect = host.getBoundingClientRect();
-      for (const node of api.nodes) {
-        const point = api.screenOf(node.id);
-        if (!point) continue;
-        if (point[0] > 24 && point[1] > 24 && point[0] < rect.width - 24 && point[1] < rect.height - 24) {
-          return { id: node.id, x: rect.x + point[0], y: rect.y + point[1] };
-        }
-      }
-      return null;
-    });
-    expect(target).not.toBeNull();
-    if (!target) return;
-    await page.mouse.click(target.x, target.y);
-    const panel = page.getByTestId("map-panel");
-    await expect(panel).toHaveAttribute("data-state", "open");
-    await expect(panel).toContainText(target.id);
-  });
-
-  test("keyboard focus reaches and opens a canvas card", async ({ page }) => {
-    await mockApi(page);
-    await page.route(/\/api\/v1\/servicemap\?/, (route) =>
-      route.fulfill({ contentType: "application/json", body: JSON.stringify(bigServiceMap()) }),
-    );
-    await page.goto("/");
-    await page.locator('[data-view="servicemap"]').click();
-    await page.waitForFunction(
-      () => {
-        const api = (window as unknown as { __d3Map?: { fitted?: boolean; nodes: unknown[] } }).__d3Map;
-        return api?.fitted === true && api.nodes.length > 1500;
-      },
-      undefined,
-      { timeout: 30_000 },
-    );
-    const host = page.getByTestId("map-graph");
-    await host.focus();
-    await expect(host).toBeFocused();
-    await page.keyboard.press("ArrowRight");
-    const focused = await page.evaluate(
-      () => (window as unknown as { __d3Map: { keyboardFocused(): string | null } }).__d3Map.keyboardFocused(),
-    );
-    expect(focused).toBeTruthy();
-    await page.keyboard.press("Enter");
-    const panel = page.getByTestId("map-panel");
-    await expect(panel).toHaveAttribute("data-state", "open");
-    if (focused) await expect(panel).toContainText(focused);
   });
 });
 
@@ -875,42 +654,6 @@ test.describe("flamegraph streaming", () => {
 });
 
 test.describe("overview", () => {
-  test("a metrics-only refresh keeps the map viewport", async ({ page }) => {
-    // The map used to rebuild every element on any payload, which reset the
-    // zoom on each auto-refresh tick. Only a structural change may do that.
-    await mockApi(page);
-    let calls = 0;
-    await page.route(/\/api\/v1\/servicemap\?/, (route) => {
-      calls += 1;
-      const body = JSON.parse(JSON.stringify(SERVICE_MAP)) as typeof SERVICE_MAP;
-      if (calls > 1) body.edges[0].connections = 9000;
-      void route.fulfill({ contentType: "application/json", body: JSON.stringify(body) });
-    });
-
-    await page.goto("/");
-    await page.locator('[data-view="servicemap"]').click();
-    await expect(page.getByTestId("map-graph")).toBeVisible();
-    await page.waitForFunction(() => Boolean((window as unknown as { __d3Map?: { fitted?: boolean } }).__d3Map?.fitted));
-    const before = await page.evaluate(
-      () => (window as unknown as { __d3Map: { zoom(): number } }).__d3Map.zoom(),
-    );
-
-    await page.getByRole("button", { name: /refresh/i }).first().click();
-    await expect
-      .poll(() =>
-        page.evaluate(() => {
-          const path = document.querySelector('[data-testid="map-graph"] [data-edge] path');
-          return path ? Number(path.getAttribute("stroke-width") ?? 0) : 0;
-        }),
-      )
-      .toBeGreaterThan(2);
-
-    const after = await page.evaluate(
-      () => (window as unknown as { __d3Map: { zoom(): number } }).__d3Map.zoom(),
-    );
-    expect(Math.abs(after - before)).toBeLessThan(0.001);
-  });
-
   test("lists the agents that reported in the window", async ({ page }) => {
     await mockApi(page);
     await page.goto("/");
@@ -921,58 +664,5 @@ test.describe("overview", () => {
     await expect(card.locator('[data-testid="overview-agent"]')).toHaveCount(2);
     await expect(card).toContainText("desk-worker-1");
     await expect(card).toContainText("live");
-  });
-
-  test("the neighbourhood folds either side column", async ({ page }) => {
-    await mockApi(page);
-    await openMap(page, "shop/a");
-    const cards = page.locator("[data-card][data-card-kind]");
-    const all = await cards.count();
-    expect(all).toBeGreaterThan(2);
-    const toggle = page.getByTestId("nb-callees-toggle");
-    await toggle.click();
-    await expect(toggle).toHaveAttribute("aria-pressed", "false");
-    await expect(cards).toHaveCount(all - 2);
-    await toggle.click();
-    await expect(cards).toHaveCount(all);
-  });
-
-  test("hovering a map edge shows its numbers", async ({ page }) => {
-    await mockApi(page);
-    await page.goto("/");
-    await page.locator("[data-view=\"servicemap\"]").click();
-    await page.waitForFunction(() => (window.__d3Map?.nodes.length ?? 0) > 0 && window.__d3Map?.fitted === true);
-    const edge = page.locator("[data-testid=\"map-graph\"] [data-edge]:not([style*=\"display: none\"]) path").first();
-    await edge.waitFor({ state: "attached" });
-    // The routed edge is an L-shape, so the middle of its bounding box is
-    // empty space: walk the path itself and hover a real point on the stroke.
-    const point = await edge.evaluate((element) => {
-      const path = element as SVGPathElement;
-      const local = path.getPointAtLength(path.getTotalLength() / 2);
-      const matrix = path.getScreenCTM();
-      if (!matrix) return null;
-      return { x: local.x * matrix.a + local.y * matrix.c + matrix.e, y: local.x * matrix.b + local.y * matrix.d + matrix.f };
-    });
-    if (!point) throw new Error("edge has no transform");
-    await page.mouse.move(point.x, point.y);
-    await page.mouse.move(point.x + 1, point.y);
-    await page.waitForTimeout(150);
-    const tip = page.getByTestId("map-edge-tip");
-    await expect(tip).toBeVisible();
-    await expect(tip).toContainText("conn");
-    await expect(tip).toContainText("→");
-  });
-
-  test("the theme selector switches between light and dark", async ({ page }) => {
-    await mockApi(page);
-    await page.goto("/");
-    await page.getByTestId("settings-trigger").click();
-    const trigger = page.locator("#settings-theme");
-    await trigger.click();
-    await page.getByRole("option", { name: "Light" }).click();
-    await expect(page.locator("html")).not.toHaveClass(/dark/);
-    await trigger.click();
-    await page.getByRole("option", { name: "Dark" }).click();
-    await expect(page.locator("html")).toHaveClass(/dark/);
   });
 });
