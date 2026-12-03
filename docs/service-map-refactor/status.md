@@ -32,7 +32,7 @@ This file tracks what shipped and what is still open.
 - Like-for-like renderer prototypes (workload cards, container rows, ports)
   for Sigma.js and PixiJS. Current comparison is points/lines vs cards, which
   the brief explicitly does not accept as final.
-- API contract test that pins `/api/v1/servicemap` JSON fields (the unit tests
-  pin the adapter, not the server response).
+- ~~API contract test~~ — added `service_map_payload_keeps_its_documented_shape` in
+  `crates/lidlesseye-server/tests/servicemap.rs`; it pins the map response and the history endpoint replica/container fields.
 - Optional: make the main-view edge cards carry protocol labels at low zoom;
   today edge width/opacity are the only metric channels on the canvas.

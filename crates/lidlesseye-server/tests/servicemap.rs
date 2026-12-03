@@ -83,6 +83,122 @@ async fn service_map_round_trips_and_sums_windows() {
 }
 
 #[tokio::test]
+async fn service_map_payload_keeps_its_documented_shape() {
+    // The dashboard's canonical layer reads these fields by name. Adding a
+    // field is fine; renaming or dropping one silently degrades the map, so
+    // this test pins the response the frontend was written against.
+    let dir = tempfile::tempdir().unwrap();
+    let app = router(dir.path()).await;
+    let now = lidlesseye_core::now_ns();
+    let start = now - 60_000_000_000;
+
+    let mut report = batch(start, 2);
+    report["nodes"][0]["pods"] = json!(2);
+    report["nodes"][0]["ready"] = json!(1);
+    report["nodes"][0]["instances"] = json!([
+        { "name": "checkout-1", "uid": "uid-1", "node": "node-a", "ready": true, "phase": "Running" },
+        { "name": "checkout-2", "uid": "uid-2", "node": "node-a", "ready": false, "phase": "Pending" }
+    ]);
+    report["nodes"][0]["containers"] = json!(["checkout", "istio-proxy"]);
+    report["edges"][0]["client_pod"] = json!("uid-1");
+    report["edges"][0]["server_pod"] = json!("uid-9");
+    report["edges"][0]["client_container"] = json!("istio-proxy");
+    report["edges"][0]["server_container"] = json!("payments");
+
+    let (status, body) = call(
+        &app,
+        "POST",
+        "/api/v1/servicemap/ingest",
+        Some(json!({ "batches": [report] })),
+        &[],
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let (status, body) = call(&app, "GET", "/api/v1/servicemap?from=now-5m", None, &[]).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    for key in ["from_ns", "until_ns", "nodes", "edges", "truncated"] {
+        assert!(body.get(key).is_some(), "response lost `{key}`: {body}");
+    }
+    assert!(body["truncated"].is_boolean(), "truncated is a flag: {body}");
+
+    let node = body["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|node| node["id"] == "shop/checkout")
+        .unwrap();
+    for key in [
+        "id",
+        "namespace",
+        "workload",
+        "service",
+        "kind",
+        "rx_bytes",
+        "tx_bytes",
+        "connections",
+        "retransmits",
+        "cpu_ns",
+        "pods",
+        "ready",
+        "instances",
+        "containers",
+        "runtime",
+    ] {
+        assert!(node.get(key).is_some(), "node lost `{key}`: {body}");
+    }
+    assert_eq!(node["pods"], 2);
+    assert_eq!(node["ready"], 1);
+    // The map payload intentionally carries no replica detail (it would be
+    // repeated for every card); the history endpoint answers it.
+    assert!(node["instances"].is_array(), "{body}");
+    assert!(node["containers"].is_array(), "{body}");
+    assert!(node["runtime"].is_null() || node["runtime"].is_string(), "{body}");
+
+    let (status, detail) = call(
+        &app,
+        "GET",
+        "/api/v1/servicemap/history?node=shop/checkout&from=now-5m",
+        None,
+        &[],
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{detail}");
+    for key in ["instances", "containers"] {
+        assert!(detail.get(key).is_some(), "history lost `{key}`: {detail}");
+    }
+    assert_eq!(detail["instances"][1]["uid"], "uid-2", "{detail}");
+    assert_eq!(detail["instances"][0]["ready"], true, "{detail}");
+    assert_eq!(detail["containers"][1], "istio-proxy", "{detail}");
+
+    let edge = &body["edges"][0];
+    for key in [
+        "client",
+        "server",
+        "protocol",
+        "client_container",
+        "server_container",
+        "client_pod",
+        "server_pod",
+        "connections",
+        "retransmits",
+        "tx_bytes",
+        "rx_bytes",
+        "rtt_us",
+        "rtt_samples",
+        "host",
+        "sql",
+    ] {
+        assert!(edge.get(key).is_some(), "edge lost `{key}`: {body}");
+    }
+    assert_eq!(edge["client_pod"], "uid-1", "{body}");
+    assert_eq!(edge["server_pod"], "uid-9", "{body}");
+    assert_eq!(edge["client_container"], "istio-proxy", "{body}");
+    assert_eq!(edge["server_container"], "payments", "{body}");
+}
+
+#[tokio::test]
 async fn service_map_ignores_windows_outside_the_range() {
     let dir = tempfile::tempdir().unwrap();
     let app = router(dir.path()).await;
