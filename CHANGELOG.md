@@ -1,3 +1,15 @@
+## [0.4.59] - 2026-12-03
+
+### Added
+- Design tokens for light and dark themes across the D3 service map, the settings selector, and token-driven card, edge, grid and health colours.
+- Edge hover tooltip with protocol, connections, bytes and RTT; viewport culling; a culled Canvas hybrid layer for maps above 1500 cards.
+
+### Changed
+- Layered left-to-right layout with per-level six-row packing, orthogonal edge lanes in column gutters, readable 0.72 fit floor, and a compositor pan preview.
+- Neighbour view rebuilt on the canonical topology: per-pod cards, per-container rows and ports, dashed unresolved hops, foldable side columns.
+
+### Fixed
+- Removed the hard-coded dark hex colours that made the light theme unreadable.
 ## [0.4.58] - 2026-12-03
 
 Added:

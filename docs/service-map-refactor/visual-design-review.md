@@ -71,3 +71,26 @@ Still open: 10k zoom is ~43 FPS (Canvas edge layer planned), lane bundles can cr
   state, traffic width and external styling are legible at that scale.
 - 30-minute stability run: see `benchmarks.md` notes after the run completes
   (FPS/heap/errors sampled every 30 s on the live OTel demo data).
+## Final state (0.4.59)
+
+Screenshots in this folder are captured from the live OTel demo data
+(`otel-demo` namespace, ~36 workloads) through the dev proxy.
+
+- Main view: layered left-to-right flow, six-row level packing, orthogonal
+  gutter lanes, readable 0.72 zoom floor, hover tooltip, focus lens,
+  kind spotlight, light/dark tokens.
+- Neighbour view: three columns (callers / self / callees), one card per pod,
+  one row per container, container ports, dashed unresolved hops, side-column
+  fold buttons.
+- Performance (measured, SwiftShader, no GPU): 1k/3k zoom and pan 50-60 FPS;
+  10k idle 60.3, zoom 60.2, pan 60.0 with the Canvas hybrid layer; 30-minute
+  stability 60 FPS, heap 77.6 -> 64.8 MB, 0 errors.
+
+Known limitations, stated rather than hidden:
+1. Above 1500 cards the map paints into a canvas, so node-level DOM selection
+   and keyboard focus are not available for those cards (search still centres).
+2. Peer-to-peer arcs are implemented but the live OTel dataset has no
+   peer-to-peer traffic to exercise them.
+3. Cards truncate long Kubernetes node names; the full id is in the tooltip.
+4. The 470 px sheet still needs horizontal panning for three neighbour columns
+   (fold buttons shrink it to two or one).
