@@ -50,3 +50,8 @@
 - Service map and neighbourhood reverted to the 0.4.49 hand-built SVG/Canvas renderer (graph-canvas/edge-layer/neighborhood); D3 and AntV G6 renderers and their dependencies removed.
 - Tests restored to the 0.4.49 e2e set: 12 passed, 3 gated benches skipped; topology unit 8 passed, 1 skipped; typecheck and build clean; bundle 356 kB.
 - Not in this renderer: canonical-topology density modes, Canvas hybrid, keyboard proxy, long-name truncation.
+
+## Round 18 checkpoint (0.4.63)
+
+- Every caller/callee is drawn; the six-peer column cap and its "+n more" footnote are gone. Tall columns fit their width, pan and zoom keep off-screen cards reachable, and an overflow note explains it.
+- New Playwright case "a tall caller column draws every peer, not just the first six" (eight extra callers, checks the eighth card is attached). Dashboard suite 12 passed.

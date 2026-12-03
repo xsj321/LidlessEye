@@ -443,6 +443,74 @@ test.describe("service map sheet", () => {
     ).toHaveCount(2);
   });
 
+  test("a tall caller column draws every peer, not just the first six", async ({ page }) => {
+    // The old layout cut each column at six peers and pushed the rest into a
+    // "+n more" line, so a busy workload's callers never got a card at all.
+    // Eight extra callers push the column past the six-peer cap and past the
+    // 440 px frame; all of them still have to be rendered.
+    await mockApi(page);
+    const extras = Array.from({ length: 8 }, (_, index) => ({
+      id: `bulk/k${index}`,
+      namespace: "bulk",
+      workload: `k${index}`,
+      kind: "workload" as const,
+      pods: 0,
+      ready: 0,
+      connections: 10 - index,
+    }));
+    await page.route(/\/api\/v1\/servicemap\?/, (route) =>
+      route.fulfill({
+        contentType: "application/json",
+        body: JSON.stringify({
+          ...SERVICE_MAP,
+          nodes: [...SERVICE_MAP.nodes, ...extras],
+          edges: [
+            ...SERVICE_MAP.edges,
+            ...extras.map((node, index) => ({
+              client: node.id,
+              server: "shop/a",
+              protocol: "tcp",
+              connections: 10 - index,
+              tx_bytes: 100,
+              rx_bytes: 100,
+            })),
+          ],
+        }),
+      }),
+    );
+    // The detail endpoint is asked for every visible card. The bulk callers have
+    // no pods; without this override the catch-all fixture would hand them
+    // shop/a's replicas and inflate the column.
+    await page.route(/\/api\/v1\/servicemap\/history\?/, (route) => {
+      const requested = new URL(route.request().url()).searchParams.get("node") ?? "";
+      if (!requested.startsWith("bulk/")) return route.fallback();
+      return route.fulfill({
+        contentType: "application/json",
+        body: JSON.stringify({
+          node: requested,
+          from_ns: SERVICE_MAP.from_ns,
+          until_ns: SERVICE_MAP.until_ns,
+          step_ns: 15_000_000_000,
+          points: [],
+          edges: [],
+          instances: [],
+          containers: [],
+          runtime: null,
+        }),
+      });
+    });
+    await openMap(page, "shop/a");
+
+    // The last caller past the old six-peer cap still has a card. Labels render
+    // as heading + namespace, so pin the card's accessible name; the exact peer
+    // count depends on which peers the detail fixtures give pods to.
+    await expect(
+      page.getByRole("button", { name: "Open the neighbourhood of k7 (caller)" }),
+    ).toBeAttached();
+    const peers = await page.locator('[data-testid="map-neighborhood-peer"]').count();
+    expect(peers).toBeGreaterThanOrEqual(12);
+  });
+
   test("a hop to a peer that has no card is not drawn", async ({ page }) => {
     // A peer can be present in the edge list but not renderable (no node in the
     // window). Its slot has no card, so the layout must not invent an anchor for

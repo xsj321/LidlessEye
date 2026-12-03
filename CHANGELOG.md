@@ -1,3 +1,8 @@
+## [0.4.63] - 2026-12-04
+
+### Fixed
+- The neighbourhood no longer cuts each column at six peers. Every caller and callee is drawn; when a column is taller than the frame the view fits its width at a readable scale and the rest is reachable by dragging or zooming out (`kindnet` and other busy peers used to disappear behind "+n more").
+
 ## [0.4.62] - 2026-12-03
 
 ### Changed

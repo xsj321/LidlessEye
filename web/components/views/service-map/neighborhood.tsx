@@ -39,8 +39,6 @@ import {
 } from "./neighbor-card";
 import type { NeighborContainer } from "./neighbor-card";
 
-/** How many peers a column shows before it says "+n more". */
-const MAX_PEERS = 6;
 /** Containers drawn inside one pod card, before a "+n more" row. */
 const MAX_CONTAINERS = 6;
 /** Pods drawn for one workload; the rest collapse into an overflow card. */
@@ -74,6 +72,8 @@ const ARC_STEP = 14;
 const MAX_ARCS = 6;
 const MAX_VIEW_HEIGHT = 440;
 const MIN_VIEW_HEIGHT = 260;
+/** Below this a whole-graph fit makes the labels unreadable; fit width instead. */
+const MIN_FIT_SCALE = 0.45;
 /** Breathing room kept around the fitted graph, in viewport pixels. */
 const FIT_MARGIN = 22;
 
@@ -282,8 +282,13 @@ export function Neighborhood({
 
   const allUp = useMemo(() => groupPeers(inbound, (edge) => edge.client), [inbound]);
   const allDown = useMemo(() => groupPeers(outbound, (edge) => edge.server), [outbound]);
-  const upGroups = useMemo(() => allUp.slice(0, MAX_PEERS), [allUp]);
-  const downGroups = useMemo(() => allDown.slice(0, MAX_PEERS), [allDown]);
+  // Every peer is drawn. The old renderer cut each column at six and pushed the
+  // rest into a "+n more" footnote, so a busy workload's callers (kindnet and
+  // friends) never appeared in the graph at all. When a column is taller than
+  // the frame the view fits its width, keeps a readable scale and lets the
+  // pointer pan — off-screen cards stay rendered and reachable.
+  const upGroups = allUp;
+  const downGroups = allDown;
   // A card per pod, not per workload. The agent's edge list used to carry only
   // the workload id, so a two-replica deployment drew one card and the traffic
   // of both pods was folded into it. Edges now carry pod UIDs; each replica gets
@@ -895,16 +900,28 @@ export function Neighborhood({
     // Keep a margin on all four sides. At 10px a card's border and an edge
     // label sat exactly on the clipping edge and read as cut off; the graph
     // has to look like it fits, not like it was cropped.
+    const fitAll = Math.min(
+      (available - FIT_MARGIN * 2) / layout.width,
+      (viewHeight - FIT_MARGIN * 2) / layout.height,
+    );
+    // A tall neighbour list used to be squeezed until the labels were dots.
+    // Below the readable threshold, fit the width only and let the drawing run
+    // past the bottom edge: every card is still rendered and pan reaches it.
     const k = clamp(
-      Math.min(
-        (available - FIT_MARGIN * 2) / layout.width,
-        (viewHeight - FIT_MARGIN * 2) / layout.height,
-      ),
+      fitAll >= MIN_FIT_SCALE
+        ? fitAll
+        : (available - FIT_MARGIN * 2) / layout.width,
       ZOOM.min,
       1,
     );
-    setView(confine(k, (available - layout.width * k) / 2, (viewHeight - layout.height * k) / 2));
-  }, [available, layout.width, layout.height, viewHeight, confine]);
+    const w = layout.width * k;
+    const h = layout.height * k;
+    setView({
+      k,
+      x: w <= available ? (available - w) / 2 : 0,
+      y: h <= viewHeight ? (viewHeight - h) / 2 : 0,
+    });
+  }, [available, layout.width, layout.height, viewHeight]);
 
   // The first fit, and every fit after the drawer or the topology changes size.
   // A zoom is left alone while the payload refreshes with the same geometry.
@@ -990,8 +1007,7 @@ export function Neighborhood({
   let cpuMax = 1;
   for (const slot of layout.slots) cpuMax = Math.max(cpuMax, nodes.get(slot.id)?.cpu_ns ?? 0);
 
-  const hiddenIn = allUp.length - upGroups.length;
-  const hiddenOut = allDown.length - downGroups.length;
+  const overflowing = layout.height * view.k > viewHeight + 1;
   const rate = (connections: number) => (windowSec > 0 ? Math.max(0, connections) / windowSec : 0);
 
   return (
@@ -1169,12 +1185,10 @@ export function Neighborhood({
           caller and a callee already meet through {nodeLabel(node)}.
         </p>
       ) : null}
-      {hiddenIn > 0 || hiddenOut > 0 ? (
-        <p className="mt-1 text-[10px] text-muted-foreground">
-          {hiddenIn > 0 ? `+${hiddenIn} more callers` : ""}
-          {hiddenIn > 0 && hiddenOut > 0 ? " · " : ""}
-          {hiddenOut > 0 ? `+${hiddenOut} more callees` : ""}
-          {" — the full lists are in the Net tab."}
+      {overflowing ? (
+        <p className="mt-1 text-[10px] text-muted-foreground" data-testid="map-neighborhood-overflow">
+          All {allUp.length} callers and {allDown.length} callees are drawn — drag or zoom out to
+          reach the ones outside the frame.
         </p>
       ) : null}
     </div>
