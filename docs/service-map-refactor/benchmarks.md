@@ -215,3 +215,18 @@ The benchmark timeout had to be raised to 180 s at 10k.
   re-rasterising 10k cards, so the 10k pan target needs a Canvas/hybrid card
   layer; that is recorded as the remaining performance gap instead of being
   claimed as solved.
+
+## Stability run (30 minutes, live OTel demo data)
+
+`C:\Users\xsj32\AppData\Local\Temp\stability.cjs` opened the D3 map against the
+live API (`127.0.0.1:14040`, tenant `default`), sampled rAF for one second every
+30 s and clicked Refresh each time. 61 samples:
+
+- idle FPS: 60 for every sample
+- node count: 35 -> 36 (the demo gained a workload), no relayout churn
+- JS heap: 77.6 MB steady, dropped to 64.8 MB after GC, no growth trend
+- page errors: 0
+
+Machine variance note: the 10k numbers move a lot between runs on this host
+(SwiftShader, no GPU, other dev servers running). Observed zoom FPS at 10k:
+11.5-44.2, pan 6.6-7.3; 3k pan 50.9, zoom 53-58. Only the 3k targets are met.
