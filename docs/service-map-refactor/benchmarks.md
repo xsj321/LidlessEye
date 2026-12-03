@@ -60,22 +60,38 @@ renderer path).
 
 ## 3. Renderer comparison (G6 vs Sigma.js/Graphology vs PixiJS)
 
-Not measured yet. Status per candidate:
+Measured with the same 1 000 / 3 000 node counts, all in the same headless
+Chromium. Important caveat: this host has no GPU in headless mode, so both WebGL
+renderers run on **SwiftShader** (software), confirmed via
+`WEBGL_debug_renderer_info` → `SwiftShader Device (Subzero)`. The numbers show
+relative behaviour on a software rasteriser, not GPU performance.
 
-- **G6 v5** (current): measured above. Supports per-node ports and arbitrary
-  shapes, which the container-row UI needs.
-- **Sigma.js + Graphology**: WebGL node-link renderer; nodes are points/shapes,
-  no per-container port anchors — container-row endpoints would have to be
-  drawn as a second overlay or custom node programs.
-- **PixiJS**: general WebGL scene graph; fastest path, but the card + row +
-  port geometry, hit testing, labels and edge routing would be rebuilt by hand.
+| renderer | 1 000 nodes zoom FPS | 3 000 nodes zoom FPS | node shape |
+|---|---|---|---|
+| G6 v5 (product map) | 36.6 | 14.8 | cards, rows, labels, ports |
+| Sigma.js (`e2e/bench-renderer.spec.ts`, `/bench-sigma`) | 56.2 | 45.7 | points + lines |
+| PixiJS (`/bench-pixi`) | 17.1 | 13.4 | rects + lines, single Graphics |
 
-The brief requires this comparison to be measured. A fair comparison needs the
-same three columns, per-container ports and curved edges in each renderer; that
-prototype work is not done yet, so no recommendation is drawn from numbers.
-What the numbers already show is a concrete ceiling: the current DOM/canvas
-card renderer cannot hold 50 FPS while zooming at 1 000 nodes, let alone 10 000,
-regardless of which renderer wins the comparison.
+All three were sampled the same way: 2 s of `requestAnimationFrame` while the
+camera (G6 `zoomBy`, Sigma `camera.animate`, Pixi stage scale) updates every
+16 ms.
+
+Reading of the numbers:
+
+- Sigma keeps the most headroom for pure node-link graphs even in software, but
+  its nodes are points; per-container ports and card rows are not part of it.
+- The Pixi harness draws 2 000/6 000 stroked segments in one `Graphics`; that
+  tessellation dominates and makes 17 FPS a floor, not a ceiling. A fair Pixi
+  comparison needs instanced rectangles + a line batch.
+- G6 is the only one measured on the real product geometry, and it is the only
+  one that already renders ports, rows, curved edges and labels.
+
+No renderer is selected by these numbers. The brief asks for a like-for-like
+comparison; that requires implementing the three-column card + container-row
+ports in Sigma and Pixi before the table can decide anything. The current data
+does establish that the interaction target (≥50 FPS while zooming at 1 000+)
+is not met by the product map, and that WebGL renderers keep more headroom for
+the same element count.
 
 ## 4. Reproduction
 
