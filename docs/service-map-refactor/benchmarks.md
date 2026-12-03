@@ -162,3 +162,24 @@ Findings:
 - The wheel preview makes the map blurry during the gesture and sharp ~160 ms
   after it. That trade is deliberate: without it the same gesture measured
   31.7 FPS at 1 000 workloads, because every wheel tick re-transformed the SVG.
+
+## Round 8 update - 10k zoom measurement
+
+The 10k workload benchmark now hides edge groups and the card meta line while the
+wheel preview transform is live (`.d3-previewing`), then restores them when the
+transform commits ~160 ms after the last tick.
+
+Measured with `BR_UI_BENCH=1 BR_UI_NODES=10000` (SwiftShader, no GPU):
+
+| nodes | idle FPS | zoom FPS | zoom p95 |
+| --- | --- | --- | --- |
+| 1 000 | 60.6 | 60.8 | 16.7 ms |
+| 3 000 | 60.5 | 53.3 | 33.3 ms |
+| 10 000 | 60.8 | 31.4 | 83.4 ms |
+
+So 1k and 3k clear the 50 FPS zoom target, 10k does not: the 10k SVG layer is
+50k path elements plus 10k cards and re-rasterising them during a scale transform
+is the limit. Edges alone are not the whole cost (hiding them only moved 25.4 to
+31.4 FPS), so the next step is a Canvas/hybrid card layer, not just a Canvas edge
+layer. Hiding the card text during the gesture made it worse (style recalc over
+10k elements), so that change was reverted.

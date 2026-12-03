@@ -319,6 +319,7 @@ export function D3Map(props: D3MapProps) {
     const commit = () => {
       if (preview === 1) return;
       select(svg).call(behaviour.scaleBy, preview);
+      svg.classList.remove("d3-previewing");
       svg.style.transform = "";
       svg.style.transformOrigin = "";
       preview = 1;
@@ -329,6 +330,7 @@ export function D3Map(props: D3MapProps) {
       preview = Math.min(3, Math.max(0.08, preview * factor));
       const rect = svg.getBoundingClientRect();
       svg.style.transformOrigin = `${event.clientX - rect.left}px ${event.clientY - rect.top}px`;
+      svg.classList.add("d3-previewing");
       svg.style.transform = `scale(${preview})`;
       if (timer) clearTimeout(timer);
       timer = setTimeout(commit, 160);

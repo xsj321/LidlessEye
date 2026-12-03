@@ -264,3 +264,7 @@ g[data-node]:hover .d3-card {
   letter-spacing: 0.04em;
   text-transform: uppercase;
 }
+
+/* Wheel-zoom preview: the compositor only has to scale cards while the gesture is live. Edges and their labels return when the transform commits (~160 ms after the last tick). */
+.d3-previewing [data-edge] { display: none; }
+.d3-previewing .d3-meta { display: none; }
