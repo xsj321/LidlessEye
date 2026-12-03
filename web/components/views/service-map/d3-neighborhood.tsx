@@ -158,8 +158,9 @@ export function D3Neighborhood({ topology, focusId, windowSec, onSelect, onPrefe
     // Below ~0.9 the container rows are unreadable, so the default view is
     // "readable and pannable" rather than "everything squeezed into 470 px".
     const scale = k < 0.9 ? 0.9 : k;
-    const selfX = view.selfX ?? CARD.width + COLUMN_GAP;
-    const tx = k < 0.9 ? (width - CARD.width * scale) / 2 - selfX * scale : (width - scale * view.width) / 2;
+    // Centre the whole layout so both side columns are reachable; below the
+    // fit threshold the map is wider than the pane and is panned.
+    const tx = (width - scale * view.width) / 2;
     const ty = PAD;
     select(svg).call(behaviour.transform, zoomIdentity.translate(tx, ty).scale(scale));
   }
@@ -234,6 +235,29 @@ function NeighborhoodContent({ view }: { view: View }) {
           </g>
         );
       })}
+      {view.arcs.map((arc) => {
+        const bow = 42;
+        const midX = arc.outward > 0 ? Math.max(arc.from.x, arc.to.x) + bow : Math.min(arc.from.x, arc.to.x) - bow;
+        const d = `M${arc.from.x},${arc.from.y} C${midX},${arc.from.y} ${midX},${arc.to.y} ${arc.to.x},${arc.to.y}`;
+        return (
+          <g
+            key={`arc-${arc.key}`}
+            data-arc=""
+            data-from={arc.client}
+            data-to={arc.server}
+            opacity={arc.unresolved ? 0.5 : 0.9}
+          >
+            <path
+              d={d}
+              fill="none"
+              stroke="var(--faint)"
+              strokeWidth={Math.min(2.2, 0.8 + Math.log2(1 + arc.connections) * 0.3)}
+              strokeDasharray={arc.unresolved ? "4 3" : undefined}
+              markerEnd="url(#nb-arrow)"
+            />
+          </g>
+        );
+      })}
       {view.cards.map((card) => (
         <g key={card.key} data-card="" data-card-key={card.key} data-card-kind={card.side} data-id={card.originalId} transform={`translate(${card.x},${card.y})`}>
           <rect width={CARD.width} height={card.h} rx={10} fill={card.side === "self" ? "var(--card)" : "var(--card)"} stroke={card.side === "self" ? "var(--ring)" : "var(--border)"} />
@@ -281,7 +305,7 @@ function buildCards(
   const ports = new Map<string, [number, number]>();
 
   if (!focus) {
-    return { cards, links: [], width: 0, height: 0, portPoint: () => null, selfX: 0 };
+    return { cards, links: [], arcs: [], width: 0, height: 0, portPoint: () => null, selfX: 0 };
   }
 
   const pods = [...(topology.childrenByParent.get(focus.id) ?? [])]
@@ -419,10 +443,46 @@ function buildCards(
     });
   }
 
+  // Peer-to-peer traffic inside one column is common (a caller calling a
+  // sibling caller, two callees talking to each other). Hop curves would run
+  // through the column, so those pairs are drawn as arcs in the gutter.
+  const cardPaths = new Map<string, Card>();
+  for (const card of cards) {
+    cardPaths.set(card.key, card);
+  }
+  const peerAccum = new Map<string, { a: Card; b: Card; connections: number; unresolved: boolean }>();
+  for (const edge of topology.edges.values()) {
+    const a = cardForNode(edge.sourceId);
+    const b = cardForNode(edge.targetId);
+    if (!a || !b || a.key === b.key) continue;
+    if (a.x !== b.x) continue;
+    if (a.side === "self") continue;
+    const [first, second] = a.y <= b.y ? [a, b] : [b, a];
+    const key = `${first.key}~>${second.key}`;
+    const entry = peerAccum.get(key) ?? { a: first, b: second, connections: 0, unresolved: false };
+    entry.connections += edge.metrics?.connections ?? 0;
+    entry.unresolved = entry.unresolved || Boolean(edge.metadata?.unresolved);
+    peerAccum.set(key, entry);
+  }
+  const arcs = [...peerAccum.values()]
+    .sort((left, right) => right.connections - left.connections)
+    .slice(0, 12)
+    .map((entry) => ({
+      key: `${entry.a.key}~>${entry.b.key}`,
+      from: { x: entry.a.side === "callers" ? entry.a.x + CARD.width : entry.a.x, y: entry.a.y + entry.a.h / 2 },
+      to: { x: entry.b.side === "callers" ? entry.b.x + CARD.width : entry.b.x, y: entry.b.y + entry.b.h / 2 },
+      outward: entry.a.side === "callers" ? 1 : -1,
+      connections: entry.connections,
+      unresolved: entry.unresolved,
+      client: entry.a.originalId,
+      server: entry.b.originalId,
+    }));
+
   const width = rightColumnX + CARD.width;
   return {
     cards,
     links,
+    arcs,
     width,
     height,
     skipped,

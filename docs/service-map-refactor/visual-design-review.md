@@ -53,3 +53,9 @@ Changes in this round:
 Verified: `tsc --noEmit` clean, Playwright **16 passed / 3 skipped**, `next build` 6.0 s. Screenshots `main-dark.png`, `main-light.png`, `neighbor-dark.png`, `neighbor-light.png` regenerated from the OTel demo data (36 workloads, 59 edges).
 
 Still open: 10k zoom is ~43 FPS (Canvas edge layer planned), lane bundles can crowd past ~9 edges per gutter, peer↔peer arcs in the neighbourhood are not drawn yet, and the 30-minute stability run has not been executed.
+
+## Round 7 update — peer arcs and a centred neighbourhood
+
+- The neighbourhood now draws same-column peer traffic as arcs in the gutter: every pair of caller cards (or callee cards) connected by any canonical edge becomes one aggregated arc outside the column, sorted by connection count, capped at 12. Unresolved pairs stay dashed. The data is exposed as `[data-arc]` with `data-from`/`data-to`.
+- The default transform centres the whole three-column layout instead of the self column, so both side columns are reachable by panning when the pane is narrower than the graph (self column stays centred for wide layouts).
+- Verified: `tsc` 0, Playwright **16 passed / 3 skipped**, `next build` 6.3 s. The OTel demo traffic has no peer-to-peer pairs in the probed window, so the arcs have not been exercised by real data yet; the mock suite covers card/edge/port rendering and the fold toggles.
