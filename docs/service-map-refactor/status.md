@@ -31,3 +31,11 @@
 - 邻居默认三列空间 — 部分
 - 大扇出 lane 分组 — 未完成
 - 30 分钟稳定性 — 未完成
+
+## Round 14 checkpoint (0.4.59 live)
+
+- Main view: layered flow, gutter lanes, hover tooltip, spotlight, focus lens, light/dark tokens, Canvas hybrid above 1500 cards.
+- Neighbour view: canonical projection, per-pod cards, per-container ports, dashed unresolved hops, side-column fold.
+- Tests: Playwright 16 e2e (+3 gated benches), 8 topology unit tests, Rust servicemap contract test in CI.
+- Measured: 1k/3k 50-60 FPS; 10k 60/60/60; 30 min stability 60 FPS, heap flat.
+- Known gaps: neighbour three columns need pan in a 470 px pane; Canvas mode has no node-level DOM selection; peer arcs have no live traffic in the demo dataset; view-state preservation across Main<->Neighbour has no automated test yet.
