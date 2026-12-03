@@ -29,9 +29,11 @@ This file tracks what shipped and what is still open.
 
 ## Open items
 
-- Like-for-like renderer prototypes (workload cards, container rows, ports)
-  for Sigma.js and PixiJS. Current comparison is points/lines vs cards, which
-  the brief explicitly does not accept as final.
+- PixiJS now has a card-fidelity prototype (`/bench-pixi?mode=cards`: rect,
+  two container rows, ports, label): 29.8 FPS at 1 000 cards, 17.6 at 3 000,
+  versus G6 at 60/60. Sigma.js has no card geometry (points + lines only), so
+  it cannot be compared at card fidelity; it stays a point-renderer upper
+  bound.
 - ~~API contract test~~ — added `service_map_payload_keeps_its_documented_shape` in
   `crates/lidlesseye-server/tests/servicemap.rs`; it pins the map response and the history endpoint replica/container fields.
 - Optional: make the main-view edge cards carry protocol labels at low zoom;

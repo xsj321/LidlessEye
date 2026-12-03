@@ -84,9 +84,10 @@ relative behaviour on a software rasteriser, not GPU performance.
 | G6 v5, re-render per event (before) | 36.6 | 14.8 | cards, rows, labels, ports |
 | G6 v5, CSS preview + one commit (now) | 60.3 | 60.4 | cards, rows, labels, ports |
 | Sigma.js (`e2e/bench-renderer.spec.ts`, `/bench-sigma`) | 56.2 | 45.7 | points + lines |
-| PixiJS (`/bench-pixi`) | 17.1 | 13.4 | rects + lines, single Graphics |
+| PixiJS primitives (`/bench-pixi`) | 17.1 | 13.4 | rects + lines, single Graphics |
+| PixiJS cards (`/bench-pixi?mode=cards`) | 29.8 | 17.6 | 232 px cards, two rows, ports, labels |
 
-All three were sampled the same way: 2 s of `requestAnimationFrame` while the
+All renderers were sampled the same way: 2 s of `requestAnimationFrame` while the
 camera updates every 16 ms. G6's preview row is not a like-for-like render cost
 — it scales the painted canvas rather than re-rendering — which is exactly the
 interaction optimisation that makes the product meet the 50 FPS floor at these
@@ -96,6 +97,11 @@ Reading of the numbers:
 
 - Sigma keeps the most headroom for pure node-link graphs even in software, but
   its nodes are points; per-container ports and card rows are not part of it.
+- The Pixi card prototype draws the same furniture (rect, two container rows,
+  ports, one label per card) and lands at **29.8 / 17.6 FPS** — G6 keeps 60 FPS
+  at both sizes with the same furniture, because the wheel gesture only scales
+  the painted canvas. A GPU-backed host would change the absolute numbers, not
+  the ordering.
 - The Pixi harness draws 2 000/6 000 stroked segments in one `Graphics`; that
   tessellation dominates and makes 17 FPS a floor, not a ceiling. A fair Pixi
   comparison needs instanced rectangles + a line batch.
