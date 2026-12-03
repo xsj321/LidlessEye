@@ -113,16 +113,25 @@ function layoutNodes(nodes: ServiceMapNode[], edges: ServiceMapEdge[]): Map<stri
   }
 
   const largest = Math.max(1, ...sortedLevels.map((level) => (columns.get(level) ?? []).length));
-  const totalHeight = (largest - 1) * (CARD.height + CARD.gapY);
-  for (const column of sortedLevels) {
-    const bucket = columns.get(column) ?? [];
-    const height = (bucket.length - 1) * (CARD.height + CARD.gapY);
-    bucket.forEach((node, index) => {
-      const x = column * (CARD.width + CARD.gapX);
-      const y = (totalHeight - height) / 2 + index * (CARD.height + CARD.gapY);
-      boxes.set(node.id, { x, y, w: CARD.width, h: CARD.height });
-    });
-  }
+  // Pack cards into short blocks ordered by layer instead of one block per
+  // layer: a deep mesh used to become a 12-column strip that fit() shrank to
+  // ~30%, where nothing is readable. Six rows keeps a 24-workload graph inside
+  // four blocks and at a legible scale.
+  const ROWS_PER_BLOCK = 6;
+  const rows = Math.min(largest, ROWS_PER_BLOCK);
+  const totalHeight = (rows - 1) * (CARD.height + CARD.gapY);
+  const blockWidth = CARD.width + CARD.gapX;
+  const ordered: ServiceMapNode[] = [];
+  for (const column of sortedLevels) ordered.push(...(columns.get(column) ?? []));
+  ordered.forEach((node, index) => {
+    const block = Math.floor(index / ROWS_PER_BLOCK);
+    const rowIndex = index % ROWS_PER_BLOCK;
+    const blockRows = Math.min(ROWS_PER_BLOCK, ordered.length - block * ROWS_PER_BLOCK);
+    const height = (blockRows - 1) * (CARD.height + CARD.gapY);
+    const x = block * blockWidth;
+    const y = (totalHeight - height) / 2 + rowIndex * (CARD.height + CARD.gapY);
+    boxes.set(node.id, { x, y, w: CARD.width, h: CARD.height });
+  });
   return boxes;
 }
 

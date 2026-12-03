@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useRef } from "react";
 import { select, zoom as d3Zoom, zoomIdentity, type ZoomTransform } from "d3";
 
-import type { CanonicalTopology, TopologyNode } from "@/lib/topology/types";
+import type { CanonicalTopology, TopologyEdge, TopologyNode } from "@/lib/topology/types";
 import { projectNeighbor } from "@/lib/topology/projections";
 
 const CARD = { width: 240, header: 32, row: 22, pad: 8, gap: 16 };
@@ -133,6 +133,12 @@ export function D3Neighborhood({ topology, focusId, windowSec, onSelect, onPrefe
     });
   });
 
+  function zoomBy(factor: number) {
+    const svg = svgRef.current;
+    const behaviour = zoomRef.current;
+    if (svg && behaviour) select(svg).call(behaviour.scaleBy, factor);
+  }
+
   function fit() {
     const svg = svgRef.current;
     const behaviour = zoomRef.current;
@@ -143,8 +149,11 @@ export function D3Neighborhood({ topology, focusId, windowSec, onSelect, onPrefe
     // Fit the width only; the pane is short and cards must stay legible, so
     // vertical overflow is panned rather than shrunk into unreadable slivers.
     const k = Math.min((width - PAD * 2) / view.width, 1.2);
-    const scale = Math.max(0.45, k);
-    const tx = (width - scale * view.width) / 2;
+    // Below ~0.9 the container rows are unreadable, so the default view is
+    // "readable and pannable" rather than "everything squeezed into 470 px".
+    const scale = k < 0.9 ? 0.9 : k;
+    const selfX = CARD.width + COLUMN_GAP;
+    const tx = k < 0.9 ? (width - CARD.width * scale) / 2 - selfX * scale : (width - scale * view.width) / 2;
     const ty = PAD;
     select(svg).call(behaviour.transform, zoomIdentity.translate(tx, ty).scale(scale));
   }
@@ -154,11 +163,22 @@ export function D3Neighborhood({ topology, focusId, windowSec, onSelect, onPrefe
       <div className="flex items-center justify-between px-3 py-1.5 text-[10px] font-medium uppercase tracking-[0.14em] text-muted-foreground">
         <span>callers</span>
         <span>
-          self · {windowSec}s
+          self 路 {windowSec}s
         </span>
         <span>callees</span>
       </div>
       <div ref={hostRef} className="relative min-h-0 flex-1" data-testid="map-neighborhood-graph">
+        <div className="absolute right-2 top-2 z-10 flex items-center gap-1 rounded-md border border-border/60 bg-background/80 p-0.5 backdrop-blur">
+          <button type="button" aria-label="Zoom out" className="h-6 w-6 rounded text-xs text-muted-foreground hover:text-foreground" onClick={() => zoomBy(0.8)}>
+            -
+          </button>
+          <button type="button" aria-label="Zoom in" className="h-6 w-6 rounded text-xs text-muted-foreground hover:text-foreground" onClick={() => zoomBy(1.25)}>
+            +
+          </button>
+          <button type="button" aria-label="Fit neighbourhood" className="h-6 rounded px-1.5 text-[10px] text-muted-foreground hover:text-foreground" onClick={fit}>
+            fit
+          </button>
+        </div>
         <svg ref={svgRef} className="h-full w-full select-none" role="img" aria-label="neighbourhood">
           <g ref={worldRef}>
             <NeighborhoodContent view={view} />
@@ -264,9 +284,42 @@ function buildCards(topology: CanonicalTopology, focusId: string) {
     }
   }
 
-  const projection = projectNeighbor(topology, focus.id);
-  const callers = projection?.callers ?? [];
-  const callees = projection?.callees ?? [];
+  // Resolve neighbours by the wire identity as well: the same workload can
+  // arrive as a service node when its pods are outside the window, and the
+  // projection then has no pods to anchor on.
+  const selfOriginal = new Set<string>();
+  const selfIds = new Set<string>([focus.id]);
+  const queue = [focus.id];
+  while (queue.length > 0) {
+    const id = queue.pop()!;
+    const node = topology.nodes.get(id);
+    if (!node) continue;
+    selfOriginal.add(node.originalId);
+    for (const childId of topology.childrenByParent.get(id) ?? []) {
+      if (!selfIds.has(childId)) {
+        selfIds.add(childId);
+        queue.push(childId);
+      }
+    }
+  }
+  const callers: TopologyNode[] = [];
+  const callees: TopologyNode[] = [];
+  const incident: TopologyEdge[] = [];
+  for (const edge of topology.edges.values()) {
+    const source = topology.nodes.get(edge.sourceId);
+    const target = topology.nodes.get(edge.targetId);
+    if (!source || !target) continue;
+    const sourceInside = selfIds.has(source.id) || selfOriginal.has(source.originalId);
+    const targetInside = selfIds.has(target.id) || selfOriginal.has(target.originalId);
+    if (sourceInside && targetInside) continue;
+    if (sourceInside) {
+      callees.push(target);
+      incident.push(edge);
+    } else if (targetInside) {
+      callers.push(source);
+      incident.push(edge);
+    }
+  }
 
   const left = buildColumn(topology, callers, "callers");
   const center = selfCards.map(({ node, rows }) => makeCard(node, rows, "self", focus));
@@ -313,7 +366,7 @@ function buildCards(topology: CanonicalTopology, focusId: string) {
 
   const links: Link[] = [];
   const skipped: Array<[string, string]> = [];
-  for (const edge of projection?.edges ?? []) {
+  for (const edge of incident) {
     const from = rowFor.get(edge.sourceId);
     const to = rowFor.get(edge.targetId);
     const fromCard = from?.card ?? cardForNode(edge.sourceId);
@@ -433,3 +486,4 @@ declare global {
     };
   }
 }
+
