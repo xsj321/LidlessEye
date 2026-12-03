@@ -6,8 +6,8 @@ import { select, zoom as d3Zoom, zoomIdentity, type ZoomTransform } from "d3";
 import type { CanonicalTopology, TopologyNode } from "@/lib/topology/types";
 import { projectNeighbor } from "@/lib/topology/projections";
 
-const CARD = { width: 300, header: 35, row: 24, pad: 10, gap: 18 };
-const COLUMN_GAP = 130;
+const CARD = { width: 240, header: 32, row: 22, pad: 8, gap: 16 };
+const COLUMN_GAP = 64;
 const PAD = 26;
 
 type Row = { key: string; label: string; nodeId: string; inKey: string; outKey: string };
@@ -140,10 +140,12 @@ export function D3Neighborhood({ topology, focusId, windowSec, onSelect, onPrefe
     const rect = svg.getBoundingClientRect();
     const width = Math.max(240, rect.width);
     const height = Math.max(200, rect.height);
-    const k = Math.min((width - PAD * 2) / view.width, (height - PAD * 2) / Math.max(1, view.height), 1.15);
-    const scale = Math.max(0.3, k);
+    // Fit the width only; the pane is short and cards must stay legible, so
+    // vertical overflow is panned rather than shrunk into unreadable slivers.
+    const k = Math.min((width - PAD * 2) / view.width, 1.2);
+    const scale = Math.max(0.45, k);
     const tx = (width - scale * view.width) / 2;
-    const ty = (height - scale * view.height) / 2;
+    const ty = PAD;
     select(svg).call(behaviour.transform, zoomIdentity.translate(tx, ty).scale(scale));
   }
 
