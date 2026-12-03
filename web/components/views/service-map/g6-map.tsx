@@ -120,7 +120,7 @@ export function G6ServiceMap({
       container: host.current,
       padding: 24,
       animation: false,
-      behaviors: ["drag-canvas", "zoom-canvas", "click-select"],
+      behaviors: ["drag-canvas", "click-select"],
       node: {
         type: "rect",
         style: {
@@ -175,7 +175,46 @@ export function G6ServiceMap({
       if (id) onSelect?.(id);
     });
     instance.on("canvas:click", () => onFocusChange?.(false));
+
+    // Wheel zoom is previewed as a CSS transform of the canvas and committed to
+    // G6 once the gesture settles. Re-rendering every node on each wheel event
+    // cost 14–36 FPS at 1–3k cards (docs/service-map-refactor/benchmarks.md);
+    // scaling the already painted canvas keeps the gesture at display refresh
+    // rate, and the single commit re-renders sharp.
+    const canvas = host.current.querySelector("canvas");
+    let preview = 1;
+    let origin: [number, number] = [0, 0];
+    let timer: number | undefined;
+    const commit = () => {
+      const ratio = preview;
+      const centre = origin;
+      preview = 1;
+      if (canvas) {
+        canvas.style.transform = "";
+        canvas.style.transformOrigin = "";
+      }
+      if (ratio === 1) return;
+      void graph.current?.zoomBy(ratio, false, centre);
+    };
+    const onWheel = (event: WheelEvent) => {
+      const current = graph.current;
+      if (!current || !canvas) return;
+      event.preventDefault();
+      const rect = host.current!.getBoundingClientRect();
+      origin = [event.clientX - rect.left, event.clientY - rect.top];
+      const factor = Math.exp(-event.deltaY * 0.0015);
+      const next = Math.min(4, Math.max(0.05, preview * factor));
+      preview = next;
+      canvas.style.transformOrigin = `${origin[0]}px ${origin[1]}px`;
+      canvas.style.transform = `scale(${next})`;
+      if (timer) window.clearTimeout(timer);
+      timer = window.setTimeout(commit, 160);
+    };
+    host.current.addEventListener("wheel", onWheel, { passive: false });
+
     return () => {
+      if (timer) window.clearTimeout(timer);
+      host.current?.removeEventListener("wheel", onWheel);
       instance.destroy();
       graph.current = null;
     };

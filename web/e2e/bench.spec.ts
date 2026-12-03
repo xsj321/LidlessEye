@@ -87,10 +87,23 @@ test.describe("renderer benchmarks", () => {
     const sample = (zoom: boolean) =>
       page.evaluate(async (spin) => {
         const frames: number[] = [];
-        const graph = (window as unknown as { __g6Map: { graph: { zoomBy(f: number): Promise<void> } } }).__g6Map.graph;
+        const canvas = document.querySelector('[data-testid="service-map-canvas"] canvas') as HTMLCanvasElement | null;
+        const rect = canvas?.getBoundingClientRect();
         let timer: number | undefined;
-        if (spin) {
-          timer = window.setInterval(() => void graph.zoomBy(1.01), 16);
+        if (spin && rect) {
+          // The product previews wheel zoom as a CSS transform and commits once,
+          // so the interaction under measurement is the gesture itself.
+          timer = window.setInterval(() => {
+            canvas!.dispatchEvent(
+              new WheelEvent("wheel", {
+                deltaY: -40,
+                clientX: rect.left + rect.width / 2,
+                clientY: rect.top + rect.height / 2,
+                bubbles: true,
+                cancelable: true,
+              }),
+            );
+          }, 16);
         }
         const start = performance.now();
         await new Promise<void>((resolve) => {

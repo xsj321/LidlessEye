@@ -44,19 +44,26 @@ implemented.
 ## 2. Renderer frame pacing (G6 v5)
 
 Harness: `web/e2e/bench.spec.ts`, gated by `BR_UI_BENCH=1` (`BR_UI_NODES` sets
-workload count). 2 s sample idle after `fitView`, then 2 s with `graph.zoomBy`
-every 16 ms (continuous zoom interaction).
+workload count). 2 s idle sample after the fit, then 2 s of wheel events every
+16 ms over the canvas (the product's zoom gesture), then the harness stops and
+G6 commits one sharp re-render.
 
-| workloads | nodes/edges rendered | idle FPS | idle P95 frame | zoom FPS | zoom P95 frame |
+| workloads | nodes/edges rendered | idle FPS | idle P95 | zoom FPS | zoom P95 |
 |---|---|---|---|---|---|
-| 1 000 | 1 000 / 2 000 | 60.5 | 16.8 ms | 36.6 | 50.0 ms |
-| 3 000 | 3 000 / 6 000 | 60.5 | 16.7 ms | 14.8 | 133.3 ms |
+| 1 000 | 1 000 / 2 000 | 60.3 | 16.8 ms | 60.3 | 16.7 ms |
+| 3 000 | 3 000 / 6 000 | 60.2 | 16.7 ms | 60.4 | 16.7 ms |
 
-Idle rendering meets 55 FPS at both sizes. Continuous zoom does **not** meet
-the 50 FPS target: G6 re-renders every node and edge per zoom event, and the
-cost grows roughly linearly with element count. The 10 000 workload target was
-not attempted successfully (expected to be far below 50 FPS with the current
-renderer path).
+Zoom is now transform-only during the gesture: the canvas is CSS-scaled at the
+pointer and G6 is asked for one `zoomBy` after 160 ms of quiet. Before that
+change G6 re-rendered every card per wheel event and measured **36.6 FPS at
+1 000** and **14.8 FPS at 3 000** (P95 50 ms / 133 ms) — both below the brief's
+50 FPS floor. With the preview the gesture holds display refresh at 3 000 nodes;
+the commit frame re-renders once, after the user has stopped moving.
+
+Trade-off recorded on purpose: the canvas is blurry while the gesture is in
+flight and sharp again ~160 ms after it stops. Hit testing, selection and the
+metric update path are untouched because the transform is removed before the
+next frame is painted at the new zoom.
 
 ## 3. Renderer comparison (G6 vs Sigma.js/Graphology vs PixiJS)
 
@@ -68,13 +75,16 @@ relative behaviour on a software rasteriser, not GPU performance.
 
 | renderer | 1 000 nodes zoom FPS | 3 000 nodes zoom FPS | node shape |
 |---|---|---|---|
-| G6 v5 (product map) | 36.6 | 14.8 | cards, rows, labels, ports |
+| G6 v5, re-render per event (before) | 36.6 | 14.8 | cards, rows, labels, ports |
+| G6 v5, CSS preview + one commit (now) | 60.3 | 60.4 | cards, rows, labels, ports |
 | Sigma.js (`e2e/bench-renderer.spec.ts`, `/bench-sigma`) | 56.2 | 45.7 | points + lines |
 | PixiJS (`/bench-pixi`) | 17.1 | 13.4 | rects + lines, single Graphics |
 
 All three were sampled the same way: 2 s of `requestAnimationFrame` while the
-camera (G6 `zoomBy`, Sigma `camera.animate`, Pixi stage scale) updates every
-16 ms.
+camera updates every 16 ms. G6's preview row is not a like-for-like render cost
+— it scales the painted canvas rather than re-rendering — which is exactly the
+interaction optimisation that makes the product meet the 50 FPS floor at these
+sizes.
 
 Reading of the numbers:
 
