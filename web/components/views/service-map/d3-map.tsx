@@ -272,6 +272,16 @@ export function D3Map(props: D3MapProps) {
     if (!svg || !world) return;
     const behaviour = d3Zoom<SVGSVGElement, unknown>()
       .scaleExtent([0.08, 3])
+      .on("start", (event) => {
+        // A drag re-transform is the same expensive rasterise as a wheel tick,
+        // so edges step aside for the duration of the gesture.
+        if (!event.sourceEvent) return;
+        svg.classList.add("d3-previewing");
+      })
+      .on("end", (event) => {
+        if (!event.sourceEvent) return;
+        svg.classList.remove("d3-previewing");
+      })
       .on("zoom", (event) => {
         transformRef.current = event.transform;
         select(world).attr("transform", event.transform.toString());

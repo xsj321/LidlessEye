@@ -183,3 +183,20 @@ is the limit. Edges alone are not the whole cost (hiding them only moved 25.4 to
 31.4 FPS), so the next step is a Canvas/hybrid card layer, not just a Canvas edge
 layer. Hiding the card text during the gesture made it worse (style recalc over
 10k elements), so that change was reverted.
+
+## Round 9 update - pan measurement at 10k
+
+The benchmark now measures panning too (real pointer drag, the plain d3 zoom
+transform, no CSS preview). With `BR_UI_BENCH=1 BR_UI_NODES=10000`:
+
+| nodes | idle | zoom | pan |
+| --- | --- | --- | --- |
+| 1 000 | 60.6 | 60.8 | not measured |
+| 3 000 | 60.5 | 53.3 | not measured |
+| 10 000 | 60.5 | 34.3 | **6.9 FPS** (p95 1 017 ms) |
+
+Edges are hidden for the duration of a pan gesture (`d3-previewing` on zoom
+start), so 6.9 FPS is the 10k SVG cards alone being re-rasterised every frame.
+That confirms the limit is the SVG card layer, not the edges: meeting the
+10k pan target needs a Canvas/hybrid card layer, which is not implemented yet.
+The benchmark timeout had to be raised to 180 s at 10k.

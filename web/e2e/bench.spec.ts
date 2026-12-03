@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 
 /**
- * Renderer measurement for the G6 service map. Gated: `BR_UI_BENCH=1`.
+ * Renderer measurement for the D3 service map. Gated: `BR_UI_BENCH=1`.
  * Reports frame pacing at the fitted view and while zooming continuously, which
  * is the interaction that must stay above 50 FPS per the refactor brief.
  */
@@ -72,7 +72,8 @@ async function mock(page: Page, body: ReturnType<typeof map>) {
 
 test.describe("renderer benchmarks", () => {
   test.skip(!process.env.BR_UI_BENCH, "set BR_UI_BENCH=1 to run");
-  test("G6 frame pacing at 1000 workloads", async ({ page }) => {
+  test("D3 frame pacing at 1000 workloads", async ({ page }) => {
+    test.setTimeout(180_000);
     const workloads = Number(process.env.BR_UI_NODES ?? 1000);
     await mock(page, map(workloads));
     await page.goto("/");
@@ -126,10 +127,46 @@ test.describe("renderer benchmarks", () => {
         };
       }, zoom);
 
+    // Panning uses the plain d3 zoom transform (no CSS preview), so it
+    // re-renders the world each frame; measure it with a real pointer drag.
+    const svgBox = await page.locator('[data-testid="service-map-canvas"] svg').boundingBox();
+    await page.evaluate(() => {
+      const win = window as unknown as { __pan?: { frames: number[]; until: number } };
+      win.__pan = { frames: [], until: performance.now() + 2400 };
+      const step = (now: number) => {
+        win.__pan!.frames.push(now);
+        if (now < win.__pan!.until) requestAnimationFrame(step);
+      };
+      requestAnimationFrame(step);
+    });
+    if (svgBox) {
+      await page.mouse.move(svgBox.x + svgBox.width / 2, svgBox.y + svgBox.height / 2);
+      await page.mouse.down();
+      for (let step = 0; step < 50; step += 1) {
+        await page.mouse.move(svgBox.x + svgBox.width / 2 - step * 6, svgBox.y + svgBox.height / 2, { steps: 1 });
+        await page.waitForTimeout(16);
+      }
+      await page.mouse.up();
+    }
+    const panning = await page.evaluate(() => {
+      const win = window as unknown as { __pan?: { frames: number[] } };
+      const frames = win.__pan?.frames ?? [];
+      const deltas: number[] = [];
+      for (let index = 1; index < frames.length; index += 1) deltas.push(frames[index] - frames[index - 1]);
+      deltas.sort((left, right) => left - right);
+      const avg = deltas.reduce((sum, value) => sum + value, 0) / Math.max(1, deltas.length);
+      return {
+        fps: +(1000 / avg).toFixed(1),
+        p95: +(deltas[Math.floor(deltas.length * 0.95)] ?? 0).toFixed(1),
+        frames: deltas.length,
+      };
+    });
+
     const idle = await sample(false);
     const zooming = await sample(true);
-    console.log("BENCH_UI " + JSON.stringify({ workloads, idle, zooming }));
+    console.log("BENCH_UI " + JSON.stringify({ workloads, idle, zooming, panning }));
     expect(idle.fps).toBeGreaterThan(1);
     expect(zooming.fps).toBeGreaterThan(1);
+    expect(panning.fps).toBeGreaterThan(1);
   });
 });
