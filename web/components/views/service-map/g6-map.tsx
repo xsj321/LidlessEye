@@ -171,25 +171,41 @@ export function G6ServiceMap({
       const data = cardData(node, edges);
       return { node, data, height: cardHeight(data.rows) };
     });
-    const columns: Record<string, number> = { workload: 0, service: 1, external: 2 };
-    const cursor: Record<string, number> = { workload: 0, service: 0, external: 0 };
-    const span = Math.max(160, ...prepared.map((item) => item.height)) + 48;
-    const place = (kind: string | null | undefined) => {
-      const key = kind ?? "workload";
-      const column = columns[key] ?? 0;
-      const row = cursor[key] ?? 0;
-      cursor[key] = row + 1;
-      return { x: column * (CARD.width + 140), y: row * span };
-    };
+    // Layout: one column per kind, wrapped every six cards into the next
+    // column. A single tall column made a 25-node cluster a 4 000 px strip that
+    // had to be shrunk to illegibility before the sheet had even opened.
+    const ROWS_PER_COLUMN = 6;
+    const span = Math.max(150, Math.max(...prepared.map((item) => item.height)) + 24);
+    const byKind = new Map<string, typeof prepared>();
+    for (const item of prepared) {
+      const key = item.node.kind ?? "workload";
+      const list = byKind.get(key) ?? [];
+      list.push(item);
+      byKind.set(key, list);
+    }
+    const position = new Map<string, { x: number; y: number }>();
+    let blockOffset = 0;
+    for (const key of ["workload", "service", "external"]) {
+      const list = byKind.get(key);
+      if (!list) continue;
+      list.forEach((item, index) => {
+        const block = Math.floor(index / ROWS_PER_COLUMN);
+        position.set(item.node.id, {
+          x: (blockOffset + block) * (CARD.width + 140),
+          y: (index % ROWS_PER_COLUMN) * span,
+        });
+      });
+      blockOffset += Math.ceil(list.length / ROWS_PER_COLUMN);
+    }
 
     const gNodes = prepared.map(({ node, data, height }) => {
       const dim = highlightKind != null && node.kind !== highlightKind;
-      const position = place(node.kind);
+      const at = position.get(node.id) ?? { x: 0, y: 0 };
       return {
         id: node.id,
         style: {
-          x: position.x,
-          y: position.y,
+          x: at.x,
+          y: at.y,
           size: [CARD.width, height] as [number, number],
           fill: KIND_FILL[node.kind ?? "workload"] ?? KIND_FILL.workload,
           stroke: node.id === selected ? "#f59e0b" : KIND_STROKE[node.kind ?? "workload"],

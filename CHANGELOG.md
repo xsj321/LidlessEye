@@ -6,6 +6,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html): the
 `0.x` series may still change the HTTP surface between minor versions, and the
 Rust API follows the same rule.
 
+## [0.4.52] - 2026-12-03
+
+### Changed
+
+- Map cards wrap into a new column every six entries. A busy cluster used to
+  form one very tall strip that had to shrink to a few percent before the drawer
+  had opened; now the graph stays legible while still showing every node.
+
 ## [0.4.51] - 2026-12-03
 
 ### Fixed
