@@ -296,6 +296,31 @@ export function D3Map(props: D3MapProps) {
         select(world).selectAll<SVGGElement, unknown>("[data-node]").each(function () {
           select(this).classed("d3-lod-compact", !showMeta);
         });
+        // Viewport culling: at 10k cards the raster cost of the whole SVG is
+        // what caps pan and zoom, so only cards intersecting the viewport are
+        // painted. The transform preview then moves a small layer around; the
+        // offscreen cards come back when the viewport reaches them.
+        const rect = svg.getBoundingClientRect();
+        const [vx0, vy0] = event.transform.invert([0, 0]);
+        const [vx1, vy1] = event.transform.invert([rect.width, rect.height]);
+        const margin = 160 / event.transform.k;
+        const visible = new Set<string>();
+        boxesRef.current.forEach((box, id) => {
+          if (
+            box.x + box.w >= vx0 - margin &&
+            box.x <= vx1 + margin &&
+            box.y + box.h >= vy0 - margin &&
+            box.y <= vy1 + margin
+          ) {
+            visible.add(id);
+          }
+        });
+        select(world).selectAll<SVGGElement, ServiceMapNode>("[data-node]").each(function (node) {
+          this.style.display = visible.has(node.id) ? "" : "none";
+        });
+        select(world).selectAll<SVGGElement, ServiceMapEdge>("[data-edge]").each(function (edge) {
+          this.style.display = visible.has(edge.client) && visible.has(edge.server) ? "" : "none";
+        });
       });
     zoomRef.current = behaviour;
     const selection = select(svg);

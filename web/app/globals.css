@@ -282,3 +282,7 @@ g[data-node]:hover .d3-card {
   will-change: transform;
   backface-visibility: hidden;
 }
+
+.d3-panning [data-edge] {
+  display: none;
+}

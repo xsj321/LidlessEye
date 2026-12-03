@@ -230,3 +230,18 @@ live API (`127.0.0.1:14040`, tenant `default`), sampled rAF for one second every
 Machine variance note: the 10k numbers move a lot between runs on this host
 (SwiftShader, no GPU, other dev servers running). Observed zoom FPS at 10k:
 11.5-44.2, pan 6.6-7.3; 3k pan 50.9, zoom 53-58. Only the 3k targets are met.
+
+## Round 11 - viewport culling at 10k
+
+Zoom and pan now cull every card whose box does not touch the viewport (±160 px
+in screen space); edges disappear when either end is culled. The transform
+preview then moves a ~100-card layer instead of 10k cards.
+
+| 10 000 workloads | before | after |
+| --- | --- | --- |
+| zoom | 11.5-44.2 (unstable) | **53.1 FPS** (p95 16.7 ms) |
+| pan | 6.6-7.3 | **15.3 FPS** (p95 267 ms) |
+
+Zoom now meets the >=50 FPS target at 10k. Pan does not: the culled SVG still
+re-rasterises on every compositor translate, so 10k panning needs the Canvas
+card layer. Edges are also hidden while panning (`.d3-panning [data-edge]`).
