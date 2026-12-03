@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { select, zoom as d3Zoom, zoomIdentity, type ZoomTransform } from "d3";
 
 import type { CanonicalTopology, TopologyEdge, TopologyNode } from "@/lib/topology/types";
@@ -64,7 +64,13 @@ export function D3Neighborhood({ topology, focusId, windowSec, onSelect, onPrefe
   const transformRef = useRef<ZoomTransform>(zoomIdentity);
   const fittedRef = useRef(false);
 
-  const view = useMemo(() => buildCards(topology, focusId), [topology, focusId]);
+  const [callersOpen, setCallersOpen] = useState(true);
+  const [calleesOpen, setCalleesOpen] = useState(true);
+
+  const view = useMemo(
+    () => buildCards(topology, focusId, { callers: callersOpen, callees: calleesOpen }),
+    [topology, focusId, callersOpen, calleesOpen],
+  );
 
   // Zoom and pan.
   useEffect(() => {
@@ -152,7 +158,7 @@ export function D3Neighborhood({ topology, focusId, windowSec, onSelect, onPrefe
     // Below ~0.9 the container rows are unreadable, so the default view is
     // "readable and pannable" rather than "everything squeezed into 470 px".
     const scale = k < 0.9 ? 0.9 : k;
-    const selfX = CARD.width + COLUMN_GAP;
+    const selfX = view.selfX ?? CARD.width + COLUMN_GAP;
     const tx = k < 0.9 ? (width - CARD.width * scale) / 2 - selfX * scale : (width - scale * view.width) / 2;
     const ty = PAD;
     select(svg).call(behaviour.transform, zoomIdentity.translate(tx, ty).scale(scale));
@@ -161,11 +167,27 @@ export function D3Neighborhood({ topology, focusId, windowSec, onSelect, onPrefe
   return (
     <div className="relative flex h-full min-h-0 w-full flex-col" data-testid="map-neighborhood">
       <div className="flex items-center justify-between px-3 py-1.5 text-[10px] font-medium uppercase tracking-[0.14em] text-muted-foreground">
-        <span>callers</span>
+        <button
+          type="button"
+          aria-pressed={callersOpen}
+          data-testid="nb-callers-toggle"
+          className="rounded px-1 hover:text-foreground"
+          onClick={() => setCallersOpen((open) => !open)}
+        >
+          callers {callersOpen ? "−" : "+"}
+        </button>
         <span>
           self 路 {windowSec}s
         </span>
-        <span>callees</span>
+        <button
+          type="button"
+          aria-pressed={calleesOpen}
+          data-testid="nb-callees-toggle"
+          className="rounded px-1 hover:text-foreground"
+          onClick={() => setCalleesOpen((open) => !open)}
+        >
+          callees {calleesOpen ? "−" : "+"}
+        </button>
       </div>
       <div ref={hostRef} className="relative min-h-0 flex-1" data-testid="map-neighborhood-graph">
         <div className="absolute right-2 top-2 z-10 flex items-center gap-1 rounded-md border border-border/60 bg-background/80 p-0.5 backdrop-blur">
@@ -246,7 +268,11 @@ function NeighborhoodContent({ view }: { view: View }) {
   );
 }
 
-function buildCards(topology: CanonicalTopology, focusId: string) {
+function buildCards(
+  topology: CanonicalTopology,
+  focusId: string,
+  show: { callers: boolean; callees: boolean } = { callers: true, callees: true },
+) {
   const focus =
     topology.nodes.get(focusId) ??
     [...topology.nodes.values()].find((node) => node.originalId === focusId) ??
@@ -255,7 +281,7 @@ function buildCards(topology: CanonicalTopology, focusId: string) {
   const ports = new Map<string, [number, number]>();
 
   if (!focus) {
-    return { cards, links: [], width: 0, height: 0, portPoint: () => null };
+    return { cards, links: [], width: 0, height: 0, portPoint: () => null, selfX: 0 };
   }
 
   const pods = [...(topology.childrenByParent.get(focus.id) ?? [])]
@@ -321,9 +347,9 @@ function buildCards(topology: CanonicalTopology, focusId: string) {
     }
   }
 
-  const left = buildColumn(topology, callers, "callers");
+  const left = show.callers ? buildColumn(topology, callers, "callers") : [];
   const center = selfCards.map(({ node, rows }) => makeCard(node, rows, "self", focus));
-  const right = buildColumn(topology, callees, "callees");
+  const right = show.callees ? buildColumn(topology, callees, "callees") : [];
 
   const maxCenter = center.reduce((sum, card) => sum + card.h, 0) + (center.length - 1) * CARD.gap;
   const maxLeft = left.reduce((sum, card) => sum + card.h, 0) + (left.length - 1) * CARD.gap;
@@ -331,7 +357,7 @@ function buildCards(topology: CanonicalTopology, focusId: string) {
   const tallest = Math.max(maxCenter, maxLeft, maxRight, 80);
   const height = tallest;
 
-  const centreColumnX = CARD.width + COLUMN_GAP;
+  const centreColumnX = left.length > 0 ? CARD.width + COLUMN_GAP : 0;
   const rightColumnX = centreColumnX + CARD.width + COLUMN_GAP;
   const centreTop = (tallest - maxCenter) / 2;
   const topLeft = (tallest - maxLeft) / 2;
@@ -403,6 +429,7 @@ function buildCards(topology: CanonicalTopology, focusId: string) {
     rowIds: cards.flatMap((card) => card.rows.map((row) => row.nodeId)),
     portPoint: (key: string) => ports.get(key) ?? null,
     cardByOriginal,
+    selfX: centreColumnX,
   };
 }
 

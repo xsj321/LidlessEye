@@ -709,6 +709,20 @@ test.describe("overview", () => {
     await expect(card).toContainText("live");
   });
 
+  test("the neighbourhood folds either side column", async ({ page }) => {
+    await mockApi(page);
+    await openMap(page, "shop/a");
+    const cards = page.locator("[data-card][data-card-kind]");
+    const all = await cards.count();
+    expect(all).toBeGreaterThan(2);
+    const toggle = page.getByTestId("nb-callees-toggle");
+    await toggle.click();
+    await expect(toggle).toHaveAttribute("aria-pressed", "false");
+    await expect(cards).toHaveCount(all - 2);
+    await toggle.click();
+    await expect(cards).toHaveCount(all);
+  });
+
   test("the theme selector switches between light and dark", async ({ page }) => {
     await mockApi(page);
     await page.goto("/");

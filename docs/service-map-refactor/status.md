@@ -27,3 +27,7 @@
 - 邻居视图列折叠 / 紧凑卡 — 未完成
 - 10k 缩放 Canvas 边层 — 未完成
 - 服务端内存：OTel demo 下 2Gi 会 OOMKilled，本地 limit 提到 4Gi
+- 邻居视图 callers/callees 列折叠（手动）— 已完成
+- 邻居默认三列空间 — 部分
+- 大扇出 lane 分组 — 未完成
+- 30 分钟稳定性 — 未完成
