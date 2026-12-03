@@ -6,6 +6,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html): the
 `0.x` series may still change the HTTP surface between minor versions, and the
 Rust API follows the same rule.
 
+## [0.4.56] - 2026-12-03
+
+### Fixed
+
+- The automation handle is published together with the G6 instance, so a
+  `fitted` flag left over from a previous mount can no longer be observed while
+  `window.__g6Map.graph` is still null.
+
 ## [0.4.55] - 2026-12-03
 
 ### Fixed

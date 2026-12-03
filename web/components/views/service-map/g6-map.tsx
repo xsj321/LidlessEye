@@ -146,6 +146,25 @@ export function G6ServiceMap({
       },
     });
     graph.current = instance;
+    // Publish the automation handle together with the instance: from here the
+    // graph getter already points at the live graph, so automation that saw a
+    // `fitted` flag from a previous mount cannot read a null graph.
+    const handle = {
+      nodes: [] as unknown[],
+      edges: [] as unknown[],
+      fitted: false,
+      screenOf: (id: string) => {
+        const current = graph.current;
+        if (!current) return [0, 0];
+        return current.getViewportByCanvas(current.getElementPosition(id));
+      },
+    } as unknown as MapHandle;
+    Object.defineProperty(handle, "graph", {
+      enumerable: true,
+      get: () => graph.current,
+    });
+    exposedRef.current = handle;
+    (window as unknown as { __g6Map?: unknown }).__g6Map = handle;
     // A fresh G6 instance starts empty; forget the previous structure so the
     // first data effect after (re)mount takes the full `setData` path.
     lastStructure.current = null;
