@@ -6,6 +6,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html): the
 `0.x` series may still change the HTTP surface between minor versions, and the
 Rust API follows the same rule.
 
+## [0.4.53] - 2026-12-03
+
+### Fixed
+
+- A hop into a node that only ever names one container of its own is completed
+  with that container, even when no reverse edge exists (a ClusterIP hides the
+  pod that accepted the connection). Where a node names two containers, or none,
+  the field stays empty rather than guessing.
+
 ## [0.4.52] - 2026-12-03
 
 ### Changed

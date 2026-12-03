@@ -654,6 +654,70 @@ impl ServiceMap {
     }
 }
 
+/// Fill container names the agents could not see directly.
+///
+/// Two honest rules, no guessing:
+///
+/// 1. An agent only names the container on its own side: the one that opened the
+///    socket. The container that accepted it lives in the other pod, so it is
+///    that pod's agent, writing the reverse direction, that names it. The two
+///    directed edges are complementary, and a missing `server_container` can be
+///    taken from the peer's `client_container` — same address pair, opposite
+///    direction.
+/// 2. A ClusterIP hides the pod that accepted the connection, so the client's
+///    edge cannot name its container. The same node does name its own container
+///    as the client on other edges; where that set has exactly one member, a hop
+///    into it is completed with it. Nodes with no container at all (a service
+///    that never initiates, the outside world) stay empty.
+fn fill_missing_containers(edges: &mut [MapEdge]) {
+    let mut declared: HashMap<(String, String), String> = HashMap::new();
+    for edge in edges.iter() {
+        if !edge.client_container.is_empty() {
+            declared.insert(
+                (edge.client.clone(), edge.server.clone()),
+                edge.client_container.clone(),
+            );
+        }
+    }
+    for edge in edges.iter_mut() {
+        if edge.server_container.is_empty()
+            && let Some(container) = declared.get(&(edge.server.clone(), edge.client.clone()))
+        {
+            edge.server_container = container.clone();
+        }
+    }
+
+    let mut own: HashMap<String, Option<String>> = HashMap::new();
+    let note = |node: &str, container: &str, own: &mut HashMap<String, Option<String>>| {
+        if container.is_empty() {
+            return;
+        }
+        own.entry(node.to_string())
+            .and_modify(|slot| {
+                if slot.as_deref() != Some(container) {
+                    *slot = None;
+                }
+            })
+            .or_insert_with(|| Some(container.to_string()));
+    };
+    for edge in edges.iter() {
+        note(&edge.client, &edge.client_container, &mut own);
+        note(&edge.server, &edge.server_container, &mut own);
+    }
+    for edge in edges.iter_mut() {
+        if edge.client_container.is_empty()
+            && let Some(Some(container)) = own.get(&edge.client)
+        {
+            edge.client_container = container.clone();
+        }
+        if edge.server_container.is_empty()
+            && let Some(Some(container)) = own.get(&edge.server)
+        {
+            edge.server_container = container.clone();
+        }
+    }
+}
+
 /// Query the map for a window, joining per-service CPU from the profiles.
 pub fn servicemap<S: ServiceMapStore>(
     store: &S,
@@ -664,30 +728,7 @@ pub fn servicemap<S: ServiceMapStore>(
     let mut truncated = nodes.len() > MAX_NODES;
     let mut edges = store.net_edges(from_ns, until_ns)?;
 
-    // An agent only names the container on its own side: the one that opened
-    // the socket. The container that accepted it lives in the other pod, so it
-    // is that pod's agent, writing the reverse direction, that names it. The
-    // two directed edges are therefore complementary, and a missing
-    // `server_container` can be filled from the peer's `client_container`
-    // without inventing anything: same address pair, opposite direction.
-    {
-        let mut declared: HashMap<(String, String), String> = HashMap::new();
-        for edge in &edges {
-            if !edge.client_container.is_empty() {
-                declared.insert(
-                    (edge.client.clone(), edge.server.clone()),
-                    edge.client_container.clone(),
-                );
-            }
-        }
-        for edge in edges.iter_mut() {
-            if edge.server_container.is_empty()
-                && let Some(container) = declared.get(&(edge.server.clone(), edge.client.clone()))
-            {
-                edge.server_container = container.clone();
-            }
-        }
-    }
+    fill_missing_containers(&mut edges);
 
     // External traffic is split by the destination the client asked for.
     //
@@ -1065,6 +1106,50 @@ pub fn protocol_for_port(port: u16) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn container_names_are_filled_without_guessing() {
+        let edge = |client: &str, server: &str, cc: &str, sc: &str| MapEdge {
+            client: client.into(),
+            server: server.into(),
+            client_container: cc.into(),
+            server_container: sc.into(),
+            ..Default::default()
+        };
+
+        // The reverse direction names the container that accepted the sockets.
+        let mut edges = vec![
+            edge("shop/a", "shop/b", "app", ""),
+            edge("shop/b", "shop/a", "sidecar", ""),
+        ];
+        fill_missing_containers(&mut edges);
+        assert_eq!(edges[0].server_container, "sidecar");
+        assert_eq!(edges[1].server_container, "app");
+
+        // A node that only ever names one container of its own completes a hop
+        // into it, even when no reverse edge exists (a ClusterIP hides the pod
+        // that accepted the connection).
+        let mut edges = vec![
+            edge("shop/gateway", "shop/frontend", "envoy", ""),
+            edge("shop/frontend", "shop/api", "frontend", ""),
+        ];
+        fill_missing_containers(&mut edges);
+        assert_eq!(edges[0].server_container, "frontend");
+
+        // Two candidate containers are not a fact: the field stays empty.
+        let mut edges = vec![
+            edge("shop/gateway", "shop/api", "envoy", ""),
+            edge("shop/api", "shop/x", "a", ""),
+            edge("shop/api", "shop/y", "b", ""),
+        ];
+        fill_missing_containers(&mut edges);
+        assert_eq!(edges[0].server_container, "");
+
+        // The outside world has no container, and nothing is invented for it.
+        let mut edges = vec![edge("shop/api", "192.0.2.1", "api", "")];
+        fill_missing_containers(&mut edges);
+        assert_eq!(edges[0].server_container, "");
+    }
 
     #[test]
     fn node_ids_are_namespaced_only_inside_a_cluster() {
