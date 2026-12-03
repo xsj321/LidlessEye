@@ -26,7 +26,7 @@ import type { ServiceMapNode } from "@/lib/types";
 import { useDashboard } from "@/lib/use-dashboard";
 import { cn } from "@/lib/utils";
 
-import { ServiceGraph } from "./service-map/graph-canvas";
+import { G6ServiceMap } from "./service-map/g6-map";
 import { NodePanel } from "./service-map/node-panel";
 
 function LegendSwatch({ kind }: { kind: keyof typeof KIND }) {
@@ -442,18 +442,17 @@ export function ServiceMapView() {
       </div>
 
       <div className="min-h-0 flex-1" data-testid="service-map-canvas">
-        <ServiceGraph
+        <G6ServiceMap
           nodes={map.nodes}
           edges={map.edges}
-          windowSec={windowSec}
           selected={selected}
           onSelect={onSelect}
           focus={focus}
           onFocusChange={setFocus}
-          center={center}
-          highlight={highlight}
           highlightKind={kindFilter}
           insetBottom={panelHeight}
+          center={center}
+          testId="map-graph"
         />
       </div>
 

@@ -39,7 +39,7 @@ import { iso } from "@/lib/time";
 import type { ServiceInstance, ServiceMapEdge, ServiceMapNode } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
-import { Neighborhood } from "./neighborhood";
+import { G6Neighborhood } from "./g6-neighborhood";
 import {
   CpuTab,
   DnsTab,
@@ -636,8 +636,8 @@ export function NodePanel({
                     <ChevronLeft />
                   </Button>
                 </div>
-                <div className="min-h-0 flex-1 overflow-auto px-3 py-2">
-                  <Neighborhood
+                <div className="min-h-0 flex-1 overflow-hidden px-3 py-2">
+                  <G6Neighborhood
                     node={detailed ?? current}
                     nodes={nodesWithDetail}
                     edges={edges}

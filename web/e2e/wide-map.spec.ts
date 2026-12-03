@@ -4,11 +4,11 @@ import type { Page } from "@playwright/test";
 // ---------------------------------------------------------------------------
 // A wide service map.
 //
-// The map used to fit only down to 72 % and let everything past the right edge
-// run off-canvas: cards disappeared, and their edges still drew, so a line
-// crossed the map and stopped in mid-air. The user read that as "the node is
-// not displayed". The fit floor is now 32 %, and this test locks in the rule
-// that every card the server returns actually lands inside the canvas.
+// The hand-rolled map used to clamp the fit at 72 % and let everything past the
+// right edge run off-canvas: cards disappeared, and their edges still drew, so a
+// line crossed the map and stopped in mid-air. The G6 renderer fits without a
+// floor, and this test locks in the rule that every card the server returns
+// lands inside the canvas.
 // ---------------------------------------------------------------------------
 
 const WORKLOADS = Array.from({ length: 10 }, (_, index) => ({
@@ -71,25 +71,57 @@ test("a wide graph keeps every card inside the canvas", async ({ page }) => {
   await mockWideMap(page);
   await page.goto("/");
   await page.locator('[data-view="servicemap"]').click();
+  await expect(page.getByTestId("map-graph")).toBeVisible();
 
-  const cards = page.locator('[data-testid="map-node"]');
-  await expect(cards).toHaveCount(WORKLOADS.length + 1);
+  const ids = [...WORKLOADS.map((node) => node.id), EXTERNAL.id];
+  await page.waitForFunction(
+    (expected) => {
+      const api = (window as unknown as { __g6Map?: { nodes: Array<{ id: string }> } }).__g6Map;
+      return api ? expected.every((id) => api.nodes.some((node) => node.id === id)) : false;
+    },
+    ids,
+  );
 
   const canvas = page.locator('[data-testid="service-map-canvas"]');
   const area = await canvas.boundingBox();
   expect(area).not.toBeNull();
   if (!area) return;
 
-  for (let index = 0; index < (await cards.count()); index += 1) {
-    const box = await cards.nth(index).boundingBox();
-    expect(box).not.toBeNull();
-    if (!box) continue;
-    const id = await cards.nth(index).getAttribute("data-node");
+  // The fit runs after a short settle; positions read before it lands are the
+  // pre-fit ones.
+  await page.waitForFunction(
+    () => (window as unknown as { __g6Map?: { fitted: boolean } }).__g6Map?.fitted === true,
+  );
 
-    // A pixel of slack for the border, and for the zoom control's rounding.
-    expect(box.x, `left edge of ${id}`).toBeGreaterThanOrEqual(area.x - 1);
-    expect(box.y, `top edge of ${id}`).toBeGreaterThanOrEqual(area.y - 1);
-    expect(box.x + box.width, `right edge of ${id}`).toBeLessThanOrEqual(area.x + area.width + 1);
-    expect(box.y + box.height, `bottom edge of ${id}`).toBeLessThanOrEqual(area.y + area.height + 1);
+  // Every node is inside the canvas after fitView; a node's card is centred on
+  // its graph position, so the centre plus the card half-size must fit too.
+  const points = await page.evaluate((nodeIds) => {
+    const host = document.querySelector('[data-testid="map-graph"]');
+    const api = (
+      window as unknown as {
+        __g6Map?: {
+          screenOf: (id: string) => unknown;
+          graph: { getZoom: () => number };
+        };
+      }
+    ).__g6Map;
+    if (!host || !api) return [];
+    const rect = host.getBoundingClientRect();
+    const zoom = api.graph.getZoom();
+    return nodeIds.map((id) => {
+      const raw = api.screenOf(id) as number[] | { x: number; y: number };
+      const x = Array.isArray(raw) ? raw[0] : raw.x;
+      const y = Array.isArray(raw) ? raw[1] : raw.y;
+      return { id, x: rect.x + x, y: rect.y + y, halfWidth: (232 * zoom) / 2, halfHeight: (80 * zoom) / 2 };
+    });
+  }, ids);
+
+  expect(points).toHaveLength(ids.length);
+  for (const point of points) {
+    // A few pixels of slack for the border and the half-size estimate.
+    expect(point.x - point.halfWidth, `left edge of ${point.id}`).toBeGreaterThanOrEqual(area.x - 4);
+    expect(point.y - point.halfHeight, `top edge of ${point.id}`).toBeGreaterThanOrEqual(area.y - 4);
+    expect(point.x + point.halfWidth, `right edge of ${point.id}`).toBeLessThanOrEqual(area.x + area.width + 4);
+    expect(point.y + point.halfHeight, `bottom edge of ${point.id}`).toBeLessThanOrEqual(area.y + area.height + 4);
   }
 });

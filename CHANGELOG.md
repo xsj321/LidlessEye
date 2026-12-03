@@ -6,6 +6,34 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html): the
 `0.x` series may still change the HTTP surface between minor versions, and the
 Rust API follows the same rule.
 
+## [0.4.50] - 2026-12-03
+
+### Changed
+
+- The service map and the one-hop neighbourhood are rebuilt on AntV G6. G6 owns
+  pan, zoom, hit-testing, curved edges and arrow heads; the cards are real graph
+  nodes with one port per container row, so every hop runs container → container
+  by construction instead of through a hand-rolled anchor table.
+- Same-column peer arcs bow outside their column and sit above the cards, so
+  sibling traffic no longer hides under the card bodies.
+
+### Added
+
+- Zoom in / zoom out / fit controls on the service map, and search results
+  recentre the graph on the chosen node.
+- The map exposes a `fitted` flag after its post-layout fit, which the browser
+  tests use instead of racing the settle delay.
+
+### Removed
+
+- The hand-rolled SVG map, edge layer, semantic layout and card components
+  (`graph-canvas`, `edge-layer`, `neighborhood`, `neighbor-card`, `node-card`).
+
+### Fixed
+
+- A wide map fits inside the canvas and is centred after the drawer opens; the
+  graph no longer starts at a stale zoom or half off-canvas.
+
 ## [0.4.49] - 2026-12-03
 
 ### Fixed

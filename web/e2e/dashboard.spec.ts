@@ -313,15 +313,90 @@ async function mockApi(page: Page, captured: Captured[] = []): Promise<Captured[
   return captured;
 }
 
+async function clickMapCard(page: Page, nodeId: string) {
+  await page.waitForFunction(
+    (id) => Boolean((window as unknown as { __g6Map?: { screenOf?: (id: string) => unknown } }).__g6Map?.screenOf?.(id)),
+    nodeId,
+  );
+  const point = await page.evaluate((id) => {
+    const host = document.querySelector('[data-testid="map-graph"]');
+    const api = (window as unknown as { __g6Map?: { screenOf: (id: string) => unknown } }).__g6Map;
+    if (!host || !api) return null;
+    const raw = api.screenOf(id) as number[] | { x: number; y: number };
+    const x = Array.isArray(raw) ? raw[0] : raw.x;
+    const y = Array.isArray(raw) ? raw[1] : raw.y;
+    const rect = host.getBoundingClientRect();
+    return { x: rect.x + x, y: rect.y + y };
+  }, nodeId);
+  expect(point).not.toBeNull();
+  if (!point) return;
+  await page.mouse.click(point.x, point.y);
+}
+
+async function mapModel(page: Page) {
+  return page.evaluate(() => {
+    const api = (
+      window as unknown as {
+        __g6Map?: {
+          nodes: Array<{ id: string }>;
+          edges: Array<{ style?: { opacity?: number }; data: { edge: { client: string; server: string } } }>;
+        };
+      }
+    ).__g6Map;
+    if (!api) return null;
+    return {
+      nodes: api.nodes.map((node) => node.id),
+      edges: api.edges.map((edge) => ({
+        from: edge.data.edge.client,
+        to: edge.data.edge.server,
+        opacity: edge.style?.opacity ?? 1,
+      })),
+    };
+  });
+}
+
 async function openMap(page: Page, nodeId: string) {
   await page.goto("/");
   await page.locator('[data-view="servicemap"]').click();
-  const card = page.locator(`[data-testid="map-node"][data-node="${nodeId}"]`);
-  await expect(card).toBeVisible();
-  await card.click();
+  await expect(page.getByTestId("map-graph")).toBeVisible();
+  await clickMapCard(page, nodeId);
   const panel = page.locator('[data-testid="map-panel"]');
   await expect(panel).toHaveAttribute("data-state", "open");
   return panel;
+}
+
+async function neighborhoodModel(page: Page) {
+  await page.waitForFunction(
+    () => Boolean((window as unknown as { __g6Neighborhood?: unknown }).__g6Neighborhood),
+  );
+  return page.evaluate(() => {
+    const api = (
+      window as unknown as {
+        __g6Neighborhood?: {
+          nodes: Array<{ id: string; data?: { card?: string }; style?: { ports?: Array<{ key: string }> } }>;
+          edges: Array<{
+            sourcePort?: string;
+            targetPort?: string;
+            data: { edge: { client: string; server: string } };
+          }>;
+        };
+      }
+    ).__g6Neighborhood;
+    if (!api) return null;
+    return {
+      nodes: api.nodes.map((node) => ({
+        id: node.id,
+        node: node.data?.card,
+        ports: (node.style?.ports ?? []).map((port) => port.key),
+      })),
+      edges: api.edges.map((edge) => ({
+        from: edge.data.edge.client,
+        to: edge.data.edge.server,
+        sourcePort: edge.sourcePort,
+        targetPort: edge.targetPort,
+      })),
+    };
+  });
 }
 
 test.describe("service map sheet", () => {
@@ -367,17 +442,16 @@ test.describe("service map sheet", () => {
     await mockApi(page);
     await openMap(page, "shop/a");
 
-    const edges = page.locator('[data-testid="map-edges"] path[data-from]');
-    await expect(edges).toHaveCount(4);
+    const before = await mapModel(page);
+    expect(before?.edges).toHaveLength(4);
 
     await page.locator('[data-testid="map-focus"]').click();
 
     // `a → b`, `c → a`, and `a → external` remain; the peer-to-peer `c → b`
-    // must be gone.
-    await expect(edges).toHaveCount(3);
-    await expect(
-      page.locator('[data-testid="map-edges"] path[data-from="shop/c"][data-to="shop/b"]'),
-    ).toHaveCount(0);
+    // must be gone. The lens is applied in the graph model, so poll the model.
+    await expect.poll(async () => (await mapModel(page))?.edges.length).toBe(3);
+    const after = await mapModel(page);
+    expect(after?.edges.some((edge) => edge.from === "shop/c" && edge.to === "shop/b")).toBe(false);
   });
 
   test("the profiling tab draws a sized flamegraph", async ({ page }) => {
@@ -412,42 +486,52 @@ test.describe("service map sheet", () => {
     await openMap(page, "shop/a");
 
     // Every edge is drawn before any spotlight is chosen.
-    const edge = page.locator('[data-testid="map-edges"] path[data-from="shop/c"][data-to="shop/a"]');
-    await expect(edge).toHaveCount(1);
-    expect(Number(await edge.getAttribute("stroke-opacity"))).toBeGreaterThan(0.5);
+    const first = (await mapModel(page))?.edges.find(
+      (edge) => edge.from === "shop/c" && edge.to === "shop/a",
+    );
+    expect(first?.opacity).toBeGreaterThan(0.5);
 
     const external = page.locator('[data-testid="map-kind-external"]');
     await external.click();
     await expect(external).toHaveAttribute("aria-pressed", "true");
 
     // The workload-only edge steps back; the edge into the external node stays.
-    expect(Number(await edge.getAttribute("stroke-opacity"))).toBeLessThan(0.2);
-    const toExternal = page.locator(
-      '[data-testid="map-edges"] path[data-from="shop/a"][data-to="192.0.2.10"]',
+    await expect
+      .poll(async () => {
+        const model = await mapModel(page);
+        return model?.edges.find((edge) => edge.from === "shop/c" && edge.to === "shop/a")?.opacity ?? 1;
+      })
+      .toBeLessThan(0.2);
+    const toExternal = (await mapModel(page))?.edges.find(
+      (edge) => edge.from === "shop/a" && edge.to === "192.0.2.10",
     );
-    expect(Number(await toExternal.getAttribute("stroke-opacity"))).toBeGreaterThan(0.5);
+    expect(toExternal?.opacity).toBeGreaterThan(0.5);
 
     await external.click();
     await expect(external).toHaveAttribute("aria-pressed", "false");
-    expect(Number(await edge.getAttribute("stroke-opacity"))).toBeGreaterThan(0.5);
+    await expect
+      .poll(async () => {
+        const model = await mapModel(page);
+        return model?.edges.find((edge) => edge.from === "shop/c" && edge.to === "shop/a")?.opacity ?? 0;
+      })
+      .toBeGreaterThan(0.5);
   });
 
   test("the neighbourhood draws one card per pod", async ({ page }) => {
     await mockApi(page);
     await openMap(page, "shop/a");
+    await expect(page.getByTestId("map-neighborhood-graph")).toBeVisible();
 
     // `shop/a` has two replicas; each pod gets its own card (and therefore its
     // own container rows) instead of both being folded into one workload card.
-    await expect(
-      page.locator('[data-testid="map-neighborhood-self"][data-pod-uid]'),
-    ).toHaveCount(2);
+    const model = await neighborhoodModel(page);
+    expect(model?.nodes.filter((node) => node.node === "shop/a")).toHaveLength(2);
   });
 
   test("a hop to a peer that has no card is not drawn", async ({ page }) => {
     // A peer can be present in the edge list but not renderable (no node in the
-    // window). Its slot has no card, so the layout must not invent an anchor for
-    // it: the curve would otherwise stop in empty space, which is what a
-    // "line without a destination" is.
+    // window). It gets no card and therefore no ports, so the model must not
+    // hold a link for it; otherwise G6 would route a curve into empty space.
     await mockApi(page);
     await page.route(/\/api\/v1\/servicemap\?/, (route) =>
       route.fulfill({
@@ -471,97 +555,29 @@ test.describe("service map sheet", () => {
       }),
     );
     await openMap(page, "shop/a");
-    await expect(
-      page.locator('[data-testid="map-neighborhood-edges"] path[data-from]').first(),
-    ).toBeAttached();
+    await expect(page.getByTestId("map-neighborhood-graph")).toBeVisible();
 
-    const stray = await page.evaluate(() => {
-      const rects = [
-        ...document.querySelectorAll(
-          '[data-testid="map-neighborhood-self"], [data-testid="map-neighborhood-peer"]',
-        ),
-      ].map((el) => el.getBoundingClientRect());
-      const ports = [...document.querySelectorAll("[data-container-port]")].map((el) => {
-        const rect = el.getBoundingClientRect();
-        return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
-      });
-      const inside = (p: { x: number; y: number }) =>
-        rects.some((r) => p.x >= r.x - 2 && p.x <= r.right + 2 && p.y >= r.y - 2 && p.y <= r.bottom + 2) ||
-        ports.some((port) => Math.hypot(port.x - p.x, port.y - p.y) < 2);
-      return [
-        ...document.querySelectorAll<SVGPathElement>(
-          '[data-testid="map-neighborhood-edges"] path[data-from]',
-        ),
-      ].flatMap((path) => {
-        const matrix = path.getScreenCTM();
-        if (!matrix) return [];
-        return ["data-start", "data-end"].flatMap((attribute) => {
-          const [x, y] = (path.getAttribute(attribute) ?? "").split(",").map(Number);
-          if (!Number.isFinite(x) || !Number.isFinite(y)) return [];
-          const p = { x: matrix.a * x + matrix.c * y + matrix.e, y: matrix.b * x + matrix.d * y + matrix.f };
-          return inside(p)
-            ? []
-            : [{ from: path.getAttribute("data-from"), to: path.getAttribute("data-to"), attribute }];
-        });
-      });
-    });
-
-    expect(stray).toEqual([]);
-    await expect(page.locator('[data-testid="map-neighborhood-edges"] path[data-to*="ghost"]')).toHaveCount(0);
+    const model = await neighborhoodModel(page);
+    expect(model?.edges.some((edge) => edge.to === "shop/ghost" || edge.from === "shop/ghost")).toBe(false);
+    expect(model?.nodes.some((node) => node.node === "shop/ghost")).toBe(false);
   });
 
   test("the neighbourhood draws every hop from container to container", async ({ page }) => {
     await mockApi(page);
     await openMap(page, "shop/a");
-    await expect(
-      page.locator('[data-testid="map-neighborhood-edges"] path[data-from]').first(),
-    ).toBeAttached();
+    await expect(page.getByTestId("map-neighborhood-graph")).toBeVisible();
 
-    // `shop/c → shop/a` carries `app` on both ends and both cards draw an `app`
-    // row, so the curve has to start and end on those rows' port dots. A line
-    // ending on a card's header port means the panel lost the container — the
-    // misalignment this pins down.
-    const report = await page.evaluate(() => {
-      const ports = [...document.querySelectorAll("[data-container-port]")].map((el) => {
-        const rect = el.getBoundingClientRect();
-        return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
-      });
-      const onPort = (point: { x: number; y: number }) =>
-        ports.some((port) => Math.hypot(port.x - point.x, port.y - point.y) < 1.6);
-      const paths = [
-        ...document.querySelectorAll('[data-testid="map-neighborhood-edges"] path[data-from]'),
-      ];
-      return paths.map((el) => {
-        const path = el as SVGPathElement;
-        const matrix = path.getScreenCTM();
-        const pointOf = (attribute: string) => {
-          const [x, y] = (path.getAttribute(attribute) ?? "")
-            .split(",")
-            .map(Number);
-          if (!matrix || !Number.isFinite(x) || !Number.isFinite(y)) return { x: NaN, y: NaN };
-          return {
-            x: matrix.a * x + matrix.c * y + matrix.e,
-            y: matrix.b * x + matrix.d * y + matrix.f,
-          };
-        };
-        return {
-          from: path.getAttribute("data-from") ?? "",
-          to: path.getAttribute("data-to") ?? "",
-          startOnPort: onPort(pointOf("data-start")),
-          endOnPort: onPort(pointOf("data-end")),
-        };
-      });
-    });
-
-    expect(report.length).toBeGreaterThan(0);
-    for (const hop of report) {
-      // The external peer has no container rows, so its card header is the only
-      // possible endpoint; every in-cluster hop must land on a row.
-      if (hop.to.includes("192.0.2.10")) continue;
-      expect(hop.from, JSON.stringify(hop)).toContain("::app");
-      expect(hop.to, JSON.stringify(hop)).toContain("::app");
-      expect(hop.startOnPort, JSON.stringify(hop)).toBe(true);
-      expect(hop.endOnPort, JSON.stringify(hop)).toBe(true);
+    // `shop/c → shop/a` carries `app` on both ends, and both cards declare an
+    // `app` row, so the link must name those ports. A `:card` port means the
+    // container was lost — the misalignment this pins down.
+    const model = await neighborhoodModel(page);
+    expect(model?.edges.length).toBeGreaterThan(0);
+    for (const hop of model?.edges ?? []) {
+      // The external peer declares no containers, so its header port is the
+      // only honest endpoint.
+      if (hop.to === "192.0.2.10") continue;
+      expect(hop.sourcePort, JSON.stringify(hop)).toContain(":app");
+      expect(hop.targetPort, JSON.stringify(hop)).toContain(":app");
     }
   });
 });
