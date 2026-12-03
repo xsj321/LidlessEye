@@ -231,6 +231,9 @@ export function D3Map(props: D3MapProps) {
   const transformRef = useRef<ZoomTransform>(zoomIdentity);
   const suppressClickRef = useRef(false);
   const boxesRef = useRef<Map<string, Box>>(new Map());
+  const stageRef = useRef<HTMLDivElement | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const drawHybridRef = useRef<(() => void) | null>(null);
   const sizeRef = useRef({ width: 0, height: 0 });
   const fittedRef = useRef(false);
   const structureRef = useRef("");
@@ -321,6 +324,7 @@ export function D3Map(props: D3MapProps) {
         select(world).selectAll<SVGGElement, ServiceMapEdge>("[data-edge]").each(function (edge) {
           this.style.display = visible.has(edge.client) && visible.has(edge.server) ? "" : "none";
         });
+        drawHybridRef.current?.();
       });
     zoomRef.current = behaviour;
     const selection = select(svg);
@@ -360,22 +364,28 @@ export function D3Map(props: D3MapProps) {
       if (preview === 1) return;
       select(svg).call(behaviour.scaleBy, preview);
       svg.classList.remove("d3-previewing");
-      svg.style.transform = "";
-      svg.style.transformOrigin = "";
+      if (stageRef.current) {
+        stageRef.current.style.transform = "";
+        stageRef.current.style.transformOrigin = "";
+      }
       preview = 1;
     };
     const onWheel = (event: WheelEvent) => {
       event.preventDefault();
       const factor = Math.exp(-event.deltaY * 0.0015);
       preview = Math.min(3, Math.max(0.08, preview * factor));
+      const stage = stageRef.current;
       const rect = svg.getBoundingClientRect();
-      svg.style.transformOrigin = `${event.clientX - rect.left}px ${event.clientY - rect.top}px`;
-      svg.classList.add("d3-previewing");
-      svg.style.transform = `scale(${preview})`;
+      if (stage) {
+        stage.style.transformOrigin = `${event.clientX - rect.left}px ${event.clientY - rect.top}px`;
+        stage.classList.add("d3-previewing");
+        stage.style.transform = `scale(${preview})`;
+      }
       if (timer) clearTimeout(timer);
       timer = setTimeout(commit, 160);
     };
-    svg.addEventListener("wheel", onWheel, { passive: false });
+    const host = hostRef.current;
+    host?.addEventListener("wheel", onWheel, { passive: false });
 
     let drag: { x: number; y: number; dx: number; dy: number; k: number; moved: boolean } | null = null;
     const onPointerDown = (event: PointerEvent) => {
@@ -390,33 +400,33 @@ export function D3Map(props: D3MapProps) {
       if (!drag.moved) {
         if (Math.hypot(drag.dx, drag.dy) < 4) return;
         drag.moved = true;
-        svg.classList.add("d3-panning");
+        stageRef.current?.classList.add("d3-panning");
       }
-      svg.style.transform = `translate(${drag.dx}px, ${drag.dy}px)`;
+      if (stageRef.current) stageRef.current.style.transform = `translate(${drag.dx}px, ${drag.dy}px)`;
     };
     const onPointerUp = () => {
       if (!drag) return;
       const gesture = drag;
       drag = null;
       if (!gesture.moved) return;
-      svg.classList.remove("d3-panning");
-      svg.style.transform = "";
+      stageRef.current?.classList.remove("d3-panning");
+      if (stageRef.current) stageRef.current.style.transform = "";
       suppressClickRef.current = true;
       window.setTimeout(() => { suppressClickRef.current = false; }, 0);
       select(svg).call(behaviour.translateBy, gesture.dx, gesture.dy);
     };
-    svg.addEventListener("pointerdown", onPointerDown);
-    svg.addEventListener("pointermove", onPointerMove);
-    svg.addEventListener("pointerup", onPointerUp);
-    svg.addEventListener("pointercancel", onPointerUp);
+    host?.addEventListener("pointerdown", onPointerDown);
+    host?.addEventListener("pointermove", onPointerMove);
+    host?.addEventListener("pointerup", onPointerUp);
+    host?.addEventListener("pointercancel", onPointerUp);
     return () => {
       selection.on(".zoom", null);
       svg.removeEventListener("mousemove", onMove);
-      svg.removeEventListener("wheel", onWheel);
-      svg.removeEventListener("pointerdown", onPointerDown);
-      svg.removeEventListener("pointermove", onPointerMove);
-      svg.removeEventListener("pointerup", onPointerUp);
-      svg.removeEventListener("pointercancel", onPointerUp);
+      host?.removeEventListener("wheel", onWheel);
+      host?.removeEventListener("pointerdown", onPointerDown);
+      host?.removeEventListener("pointermove", onPointerMove);
+      host?.removeEventListener("pointerup", onPointerUp);
+      host?.removeEventListener("pointercancel", onPointerUp);
       if (timer) clearTimeout(timer);
     };
   }, []);
@@ -574,6 +584,10 @@ export function D3Map(props: D3MapProps) {
     } else {
       syncExposed();
     }
+
+    // Hybrid maps paint into the canvas; keeping 10k invisible SVG groups
+    // would still cost a style recalc on every pointermove.
+    if (shown.nodes.length > 1500) select(world).selectAll("*").remove();
 
     function edgeWidth(edge: ServiceMapEdge): number {
       const connections = edge.connections ?? 0;
@@ -741,6 +755,107 @@ export function D3Map(props: D3MapProps) {
     window.__d3Map = exposed;
   }
 
+  // Canvas hybrid for very large graphs: the SVG keeps interaction, but 10k
+  // cards rasterise too slowly, so cards and edges are painted into one canvas
+  // culled to the viewport. Small maps keep the DOM cards.
+  useEffect(() => {
+    const host = hostRef.current;
+    const canvas = canvasRef.current;
+    if (!host || !canvas) return;
+    const hybrid = shown.nodes.length > 1500;
+    host.classList.toggle("d3-hybrid", hybrid);
+    canvas.style.display = hybrid ? "block" : "none";
+    if (!hybrid) {
+      drawHybridRef.current = null;
+      return;
+    }
+    const draw = () => {
+      const rect = host.getBoundingClientRect();
+      const dpr = window.devicePixelRatio || 1;
+      const width = Math.max(1, Math.round(rect.width));
+      const height = Math.max(1, Math.round(rect.height));
+      if (canvas.width !== Math.round(width * dpr) || canvas.height !== Math.round(height * dpr)) {
+        canvas.width = Math.round(width * dpr);
+        canvas.height = Math.round(height * dpr);
+        canvas.style.width = width + "px";
+        canvas.style.height = height + "px";
+      }
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return;
+      const css = getComputedStyle(host);
+      const token = (name: string, fallback: string) => css.getPropertyValue(name).trim() || fallback;
+      const card = token("--card", "#111827");
+      const border = token("--border", "#334155");
+      const fg = token("--foreground", "#e5e7eb");
+      const muted = token("--muted-foreground", "#94a3b8");
+      const chart1 = token("--chart-1", "#f59e0b");
+      const chart2 = token("--chart-2", "#38bdf8");
+      const chart5 = token("--chart-5", "#a78bfa");
+      const ring = token("--ring", "#f59e0b");
+      const t = transformRef.current;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, width, height);
+      const screen = new Map<string, { x: number; y: number; w: number; h: number }>();
+      boxesRef.current.forEach((box, id) => {
+        const r = { x: t.applyX(box.x), y: t.applyY(box.y), w: box.w * t.k, h: box.h * t.k };
+        if (r.x + r.w >= -40 && r.x <= width + 40 && r.y + r.h >= -40 && r.y <= height + 40) screen.set(id, r);
+      });
+      ctx.lineWidth = 1;
+      ctx.strokeStyle = border;
+      ctx.globalAlpha = 0.55;
+      for (const edge of shown.edges) {
+        const a = screen.get(edge.client);
+        const b = screen.get(edge.server);
+        if (!a || !b) continue;
+        const ax = a.x + a.w;
+        const ay = a.y + a.h / 2;
+        const bx = b.x;
+        const by = b.y + b.h / 2;
+        const mid = ax + (bx - ax) / 2;
+        ctx.beginPath();
+        ctx.moveTo(ax, ay);
+        ctx.bezierCurveTo(mid, ay, mid, by, bx, by);
+        ctx.stroke();
+      }
+      ctx.globalAlpha = 1;
+      const radius = Math.min(8, 4 + t.k * 4);
+      const showTitle = t.k > 0.5;
+      const showMeta = t.k > 0.75;
+      for (const node of shown.nodes) {
+        const r = screen.get(node.id);
+        if (!r) continue;
+        ctx.fillStyle = card;
+        ctx.strokeStyle = selected === node.id ? ring : border;
+        ctx.lineWidth = selected === node.id ? 1.6 : 1;
+        ctx.beginPath();
+        ctx.roundRect(r.x, r.y, r.w, r.h, radius);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = node.kind === "external" ? chart5 : node.kind === "service" ? chart2 : chart1;
+        ctx.beginPath();
+        ctx.roundRect(r.x + 1, r.y + 5, 3, Math.max(0, r.h - 10), 2);
+        ctx.fill();
+        if (showTitle) {
+          ctx.fillStyle = fg;
+          ctx.font = "600 " + Math.max(9, Math.min(13, 12 * t.k)) + "px ui-sans-serif, system-ui";
+          ctx.textBaseline = "top";
+          ctx.fillText(node.id.split("/").pop() ?? node.id, r.x + 12, r.y + 8);
+        }
+        if (showMeta) {
+          ctx.fillStyle = muted;
+          ctx.font = Math.max(8, Math.min(11, 10 * t.k)) + "px ui-monospace, monospace";
+          const pods = node.pods ?? node.instances?.length ?? 0;
+          ctx.fillText(node.kind + " · " + (node.ready ?? 0) + "/" + pods + " pods", r.x + 12, r.y + 26);
+        }
+      }
+    };
+    drawHybridRef.current = draw;
+    draw();
+    return () => {
+      drawHybridRef.current = null;
+    };
+  }, [shown, boxes, selected]);
+
   // Keep the exposed handle fresh after zoom changes.
   useEffect(() => {
     const svg = svgRef.current;
@@ -754,6 +869,8 @@ export function D3Map(props: D3MapProps) {
 
   return (
     <div ref={hostRef} className="relative h-full w-full" data-testid={props.testId ?? "map-graph"}>
+      <div ref={stageRef} className="absolute inset-0">
+      <canvas ref={canvasRef} data-testid="map-hybrid-canvas" className="d3-hybrid-canvas pointer-events-none absolute inset-0" />
       <svg ref={svgRef} className="h-full w-full select-none" role="img" aria-label="service map">
         <defs>
           <pattern id="d3-grid" width="32" height="32" patternUnits="userSpaceOnUse">
@@ -766,6 +883,7 @@ export function D3Map(props: D3MapProps) {
         <rect width="100%" height="100%" fill="url(#d3-grid)" opacity="0.5" />
         <g ref={worldRef} />
       </svg>
+      </div>
       {edgeTip ? (
         <div
           data-testid="map-edge-tip"

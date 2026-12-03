@@ -286,3 +286,13 @@ g[data-node]:hover .d3-card {
 .d3-panning [data-edge] {
   display: none;
 }
+
+.d3-hybrid svg g[data-node],
+.d3-hybrid svg g[data-edge],
+.d3-hybrid svg rect[fill="url(#d3-grid)"] {
+  display: none;
+}
+
+.d3-panning svg {
+  visibility: hidden;
+}

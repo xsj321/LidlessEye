@@ -245,3 +245,21 @@ preview then moves a ~100-card layer instead of 10k cards.
 Zoom now meets the >=50 FPS target at 10k. Pan does not: the culled SVG still
 re-rasterises on every compositor translate, so 10k panning needs the Canvas
 card layer. Edges are also hidden while panning (`.d3-panning [data-edge]`).
+
+## Round 12 - Canvas hybrid card layer (10k targets met)
+
+Above 1500 cards the map paints cards and edges into one canvas and drops the
+SVG groups entirely (they were 10k hidden nodes: every pointermove still paid a
+style recalc over the subtree). The SVG keeps zoom/pan/hover wiring; the
+canvas is culled to the viewport and re-drawn once per committed transform.
+Small maps keep DOM cards (selection, hover, tooltips unchanged).
+
+| 10 000 workloads | before | after |
+| --- | --- | --- |
+| idle | 60.6 | **60.3** |
+| zoom | 53.1 | **60.2** |
+| pan | 15.3 | **60.0** (p95 16.8 ms) |
+
+All three targets (>=55 idle, >=50 pan/zoom) are now met at 10k on this host.
+Caveat: in hybrid mode cards are canvas pixels, so node-level DOM selection
+(click/keyboard) is not available there; search still centres the map.
