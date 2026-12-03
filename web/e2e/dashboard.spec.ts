@@ -625,6 +625,38 @@ test.describe("service map sheet", () => {
     await expect(page.locator('[data-nedge][data-server="192.0.2.10"][data-client="shop/b"]')).toHaveCount(0);
   });
 
+  test("long node names keep their tail and expose the full name", async ({ page }) => {
+    const longName = "checkoutservice-canary-v2-7d9f8b6c4-mn2xk";
+    await mockApi(page);
+    await page.route(/\/api\/v1\/servicemap\?/, (route) =>
+      route.fulfill({
+        contentType: "application/json",
+        body: JSON.stringify({
+          ...SERVICE_MAP,
+          nodes: SERVICE_MAP.nodes.map((node) =>
+            node.id === "shop/a" ? { ...node, workload: longName } : node,
+          ),
+        }),
+      }),
+    );
+    await openMap(page, "shop/a");
+
+    // End truncation would hide "mn2xk" — the part that distinguishes this
+    // rollout from the previous one — so the card keeps both ends.
+    const label = page.locator('[data-testid="map-graph"] g[data-node][data-id="shop/a"] .d3-title');
+    const text = (await label.textContent()) ?? "";
+    expect(text).toContain("…");
+    expect(text.endsWith("mn2xk")).toBe(true);
+
+    // The native tooltip carries the string the label cannot.
+    const full = page.locator('[data-testid="map-graph"] g[data-node][data-id="shop/a"] title');
+    expect(await full.textContent()).toContain(longName);
+
+    const heading = page.locator("#map-panel-title");
+    expect(await heading.textContent()).toBe(longName);
+    await expect(heading).toHaveAttribute("title", longName);
+  });
+
   test("walking into a neighbour keeps the main canvas view and window", async ({ page }) => {
     const captured = await mockApi(page);
     await page.goto("/");

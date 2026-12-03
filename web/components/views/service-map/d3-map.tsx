@@ -561,6 +561,9 @@ export function D3Map(props: D3MapProps) {
     nodeEnter.append("text").attr("class", "d3-health-label");
     nodeEnter.append("rect").attr("class", "d3-select-ring");
     nodeEnter.append("rect").attr("class", "d3-kb-ring");
+    // Full name for the native tooltip: the card label is middle-truncated, so
+    // the title has to carry the string the label cannot.
+    nodeEnter.append("title");
     const merged = nodeEnter.merge(nodeSelection);
 
     merged.each(function (node) {
@@ -573,6 +576,7 @@ export function D3Map(props: D3MapProps) {
       group.style("display", null).attr("transform", `translate(${box.x},${box.y})`);
       const kind = node.kind && node.kind in KIND_FILL ? node.kind : "workload";
       group.attr("data-kind", kind);
+      group.select<SVGTitleElement>("title").text(`${labelText(node)}\n${metaText(node)}`);
       const health = healthOf(node);
       group
         .select<SVGRectElement>(".d3-card")
@@ -594,12 +598,12 @@ export function D3Map(props: D3MapProps) {
         .select<SVGTextElement>(".d3-title")
         .attr("x", 38)
         .attr("y", 26)
-        .text(truncate(labelText(node), 24));
+        .text(middleTruncate(labelText(node), 26));
       group
         .select<SVGTextElement>(".d3-meta")
         .attr("x", 38)
         .attr("y", 44)
-        .text(truncate(metaText(node), 30));
+        .text(middleTruncate(metaText(node), 30));
       group
         .select<SVGCircleElement>(".d3-health")
         .attr("cx", box.w - 18)
@@ -1024,16 +1028,29 @@ export function D3Map(props: D3MapProps) {
         ctx.roundRect(r.x + 1, r.y + 5, 3, Math.max(0, r.h - 10), 2);
         ctx.fill();
         if (showTitle) {
+          const size = Math.max(9, Math.min(13, 12 * t.k));
+          const budget = Math.max(6, Math.floor((r.w - 26) / (size * 0.62)));
           ctx.fillStyle = fg;
-          ctx.font = "600 " + Math.max(9, Math.min(13, 12 * t.k)) + "px ui-sans-serif, system-ui";
+          ctx.font = "600 " + size + "px ui-sans-serif, system-ui";
           ctx.textBaseline = "top";
-          ctx.fillText(node.id.split("/").pop() ?? node.id, r.x + 12, r.y + 8);
+          ctx.save();
+          ctx.beginPath();
+          ctx.rect(r.x + 9, r.y, r.w - 18, r.h);
+          ctx.clip();
+          ctx.fillText(middleTruncate(labelText(node), budget), r.x + 12, r.y + 8);
+          ctx.restore();
         }
         if (showMeta) {
+          const size = Math.max(8, Math.min(11, 10 * t.k));
+          const budget = Math.max(6, Math.floor((r.w - 26) / (size * 0.62)));
           ctx.fillStyle = muted;
-          ctx.font = Math.max(8, Math.min(11, 10 * t.k)) + "px ui-monospace, monospace";
-          const pods = node.pods ?? node.instances?.length ?? 0;
-          ctx.fillText(node.kind + " · " + (node.ready ?? 0) + "/" + pods + " pods", r.x + 12, r.y + 26);
+          ctx.font = size + "px ui-monospace, monospace";
+          ctx.save();
+          ctx.beginPath();
+          ctx.rect(r.x + 9, r.y, r.w - 18, r.h);
+          ctx.clip();
+          ctx.fillText(middleTruncate(metaText(node), budget), r.x + 12, r.y + 26);
+          ctx.restore();
         }
       }
     };
@@ -1107,9 +1124,17 @@ export function D3Map(props: D3MapProps) {
   );
 }
 
-function truncate(text: string, max: number): string {
+/**
+ * Keep both ends of a long name: a deployment hash or a workload suffix is the
+ * part that tells two cards apart, and end-truncation throws exactly that away.
+ */
+function middleTruncate(text: string, max: number): string {
   if (text.length <= max) return text;
-  return `${text.slice(0, max - 1)}...`;
+  if (max <= 1) return "…";
+  const keep = max - 1;
+  const tail = Math.max(3, Math.floor(keep * 0.45));
+  const head = keep - tail;
+  return `${text.slice(0, head)}…${text.slice(text.length - tail)}`;
 }
 
 function iconPath(kind: string): string {

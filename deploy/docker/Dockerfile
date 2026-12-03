@@ -31,7 +31,12 @@ RUN npm run build && npm run sync
 # the runtime stage can install it next to the binary.
 FROM rust:1.98-bookworm AS builder
 
-RUN apt-get update \
+# The default mirror is the official one; a build arg lets a network that
+# struggles with Fastly use a regional mirror instead.
+ARG APT_MIRROR=deb.debian.org
+
+RUN sed -i "s|deb.debian.org|${APT_MIRROR}|g" /etc/apt/sources.list.d/debian.sources \
+    && apt-get update \
     && apt-get install -y --no-install-recommends \
         clang \
         llvm \
@@ -69,11 +74,14 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
 # eBPF runtime, so there is no libelf/libstdc++/glibc-2.38 dependency left.
 FROM debian:bookworm-slim
 
+ARG APT_MIRROR=deb.debian.org
+
 LABEL org.opencontainers.image.title="LidlessEye" \
       org.opencontainers.image.description="Continuous eBPF profiling server and agent" \
       org.opencontainers.image.licenses="Apache-2.0"
 
-RUN apt-get update \
+RUN sed -i "s|deb.debian.org|${APT_MIRROR}|g" /etc/apt/sources.list.d/debian.sources \
+    && apt-get update \
     && apt-get install -y --no-install-recommends \
         ca-certificates tini libelf1 \
     && rm -rf /var/lib/apt/lists/*

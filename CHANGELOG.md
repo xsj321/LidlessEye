@@ -1,3 +1,9 @@
+## [0.4.61] - 2026-12-03
+
+### Fixed
+- Long node names are middle-truncated instead of losing their tail, so deployment hashes such as `...-mn2xk` stay visible in the service map, the neighbourhood cards and the hybrid Canvas labels.
+- Hovering a card, row, search hit, selected node or the sheet title reveals the full untruncated name through a native tooltip; the neighbourhood and Canvas text budgets now follow the measured card width instead of fixed character counts.
+
 ## [0.4.60] - 2026-12-03
 
 ### Added

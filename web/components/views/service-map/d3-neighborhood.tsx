@@ -307,6 +307,12 @@ type View = ReturnType<typeof buildCards>;
 function NeighborhoodContent({ view }: { view: View }) {
   const layout = view.layout;
   const wide = layout.width >= 220;
+  const titleFont = wide ? 12 : 11;
+  const rowFont = wide ? 10.5 : 10;
+  // Character budget derived from the card width so compact columns do not
+  // clip mid-glyph; middle truncation keeps the distinguishing suffix.
+  const titleMax = Math.max(10, Math.floor((layout.width - 30) / (titleFont * 0.58)));
+  const rowMax = Math.max(10, Math.floor((layout.width - 34) / (rowFont * 0.58)));
   return (
     <>
       {view.links.map((link) => {
@@ -352,10 +358,11 @@ function NeighborhoodContent({ view }: { view: View }) {
       })}
       {view.cards.map((card) => (
         <g key={card.key} data-card="" data-card-key={card.key} data-card-kind={card.side} data-id={card.originalId} transform={`translate(${card.x},${card.y})`}>
+          <title>{card.meta ? `${card.title} — ${card.meta}` : card.title}</title>
           <rect width={layout.width} height={card.h} rx={10} fill="var(--card)" stroke={card.side === "self" ? "var(--ring)" : "var(--border)"} />
           <rect x={0} y={10} width={3} height={card.h - 20} rx={1.5} fill={card.side === "self" ? "var(--chart-1)" : card.side === "callers" ? "var(--chart-2)" : "var(--chart-3)"} />
-          <text x={12} y={21} fill="var(--foreground)" fontSize={wide ? 12 : 11} fontWeight={600}>
-            {truncate(card.title, wide ? 34 : 26)}
+          <text x={12} y={21} fill="var(--foreground)" fontSize={titleFont} fontWeight={600}>
+            {middleTruncate(card.title, titleMax)}
           </text>
           <text x={12} y={21} fill="transparent" fontSize={1}>
             {card.meta}
@@ -364,9 +371,10 @@ function NeighborhoodContent({ view }: { view: View }) {
             const y = layout.header + layout.pad + index * layout.row;
             return (
               <g key={row.key} data-row="" data-port={row.key} data-container={row.label}>
+                <title>{row.label}</title>
                 <rect x={8} y={y - 10} width={layout.width - 16} height={layout.row - 3} rx={4} fill="transparent" />
-                <text x={16} y={y + 5} fill="var(--muted-foreground)" fontSize={wide ? 10.5 : 10}>
-                  {truncate(row.label, wide ? 36 : 28)}
+                <text x={16} y={y + 5} fill="var(--muted-foreground)" fontSize={rowFont}>
+                  {middleTruncate(row.label, rowMax)}
                 </text>
                 <circle cx={0} cy={y} r={3.2} fill="var(--muted-foreground)" stroke="var(--card)" strokeWidth={1} />
                 <circle cx={layout.width} cy={y} r={3.2} fill="var(--muted-foreground)" stroke="var(--card)" strokeWidth={1} />
@@ -674,9 +682,14 @@ function offsetY(cards: Card[], index: number, layout: Layout): number {
   return offset;
 }
 
-function truncate(text: string, max: number): string {
+/** Preserve the suffix: pod hashes and container names live at the end. */
+function middleTruncate(text: string, max: number): string {
   if (text.length <= max) return text;
-  return `${text.slice(0, max - 1)}...`;
+  if (max <= 1) return "…";
+  const keep = max - 1;
+  const tail = Math.max(3, Math.floor(keep * 0.45));
+  const head = keep - tail;
+  return `${text.slice(0, head)}…${text.slice(text.length - tail)}`;
 }
 
 declare global {

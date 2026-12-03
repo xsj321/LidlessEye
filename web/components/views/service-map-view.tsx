@@ -432,7 +432,9 @@ export function ServiceMapView() {
                     onPointerEnter={() => setCursor(index)}
                     onClick={() => locate(node)}
                   >
-                    <span className="min-w-0 flex-1 truncate">{nodeLabel(node)}</span>
+                    <span className="min-w-0 flex-1 truncate" title={nodeLabel(node)}>
+                      {nodeLabel(node)}
+                    </span>
                     <span className="shrink-0 truncate font-mono text-[9px] text-muted-foreground">
                       {node.namespace || node.kind}
                     </span>
@@ -448,7 +450,7 @@ export function ServiceMapView() {
         </div>
         {selectedNode ? (
           <span className="flex items-center gap-2 text-[10px]">
-            <span className="text-foreground">{nodeLabel(selectedNode)}</span>
+            <span className="text-foreground" title={nodeLabel(selectedNode)}>{nodeLabel(selectedNode)}</span>
             {cpuOfSelected ? <span>· CPU {formatDuration(cpuOfSelected)}</span> : null}
             <span>
               · {selectedNode.connections ?? 0} {t("connections")}

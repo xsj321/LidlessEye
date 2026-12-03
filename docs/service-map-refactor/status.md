@@ -19,7 +19,7 @@
 ## 剩余
 
 - peer↔peer 弧线：已实现并由 fixture e2e 覆盖；live OTel 数据没有 peer 流量。
-- 卡片上的长 Kubernetes 名称仍截断（tooltip 里有完整 id）。
+- 长 Kubernetes 名称：中段截断保留部署哈希后缀，悬停用原生 tooltip 显示全名（0.4.61）。
 - 服务端内存：OTel demo 下 2Gi 会 OOMKilled，本地 limit 提到 4Gi。
 
 ## Round 14 checkpoint (0.4.59 live)
@@ -38,3 +38,9 @@
 - Caller column: endpoint classification no longer treats every container named "app" as part of the focus workload; the callers of `shop/a` are back.
 - Tests: Playwright 20 in `dashboard.spec.ts` (five new service-map cases: peer arc, view-state, narrow pane, hybrid pointer, hybrid keyboard), typecheck clean.
 - Still open: live OTel traffic has no peer-to-peer pairs (fixtures cover the arc), and long Kubernetes names still truncate on cards.
+
+## Round 16 checkpoint (0.4.61)
+
+- Long names: middle truncation keeps the deployment hash tail on SVG, Canvas and neighbourhood labels; `middleTruncate` replaced the tail-dropping helper. Full names are exposed through `<title>` tooltips on cards, container rows, search hits, the selected node and the sheet header.
+- Canvas hybrid labels now use the real `labelText`/`metaText` clipped to the card rect instead of the pod segment; the card still shows title above k=0.5 and meta above k=0.75.
+- Tests: new Playwright case "long node names keep their tail and expose the full name" (`checkoutservice-canary-v2-7d9f8b6c4-mn2xk`); full dashboard suite 20 passed, whole e2e 22 passed + 3 gated benches, build clean.

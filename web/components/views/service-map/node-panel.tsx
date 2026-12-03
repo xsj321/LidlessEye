@@ -465,7 +465,11 @@ export function NodePanel({
             />
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-1.5">
-                <span id="map-panel-title" className="truncate text-sm font-medium">
+                <span
+                  id="map-panel-title"
+                  className="truncate text-sm font-medium"
+                  title={nodeLabel(current)}
+                >
                   {nodeLabel(current)}
                 </span>
                 <Badge variant="secondary" className="shrink-0 text-[9px] uppercase">
