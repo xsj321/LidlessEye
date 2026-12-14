@@ -1,3 +1,13 @@
+## [0.4.64] - 2026-12-14
+
+### Fixed
+- The node sheet no longer flickers or draws arrows that point at nothing when it opens. The neighbourhood and the trend charts were rebuilt every time one of their several answers landed: a peer card grew a pod row, the column moved, every edge that ended on it was re-measured against a layout that no longer existed. Both now wait for their payloads and mount once, so a drawing is made from a complete layout.
+- The neighbour fetch no longer loops. A peer that answered with no instances stayed "missing" forever, so every settled answer re-ran the effect and started another query for it; the pane now records that a peer has settled whether or not it had pods to show.
+- The trend charts no longer re-animate on every parent render. `setOption` runs only when the option actually changes; the option object is rebuilt on each render, so it was being re-applied — and re-animated — several times a second.
+
+### Added
+- While those reads are in flight the pane and the tab body show a determinate progress bar with the fraction of peers or payloads that have answered, instead of an empty drawing that fills in piecemeal.
+
 ## [0.4.63] - 2026-12-04
 
 ### Fixed

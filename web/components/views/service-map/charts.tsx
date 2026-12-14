@@ -53,6 +53,15 @@ export function Chart({
 }) {
   const element = useRef<HTMLDivElement | null>(null);
   const instance = useRef<echarts.ECharts | null>(null);
+  // The option object is rebuilt with every parent render — the panel re-renders
+  // while its neighbour queries land — so object identity says nothing about
+  // whether the numbers changed. Setting the same option again restarts the
+  // entry animation, and a line chart that redraws itself from zero ten times a
+  // second is the flicker an operator sees when a node opens. The signature is
+  // what actually differs. Formatters are functions and do not serialise; they
+  // close over the same `format` prop for the life of the chart, so dropping
+  // them from the signature cannot hide a real change.
+  const signature = useRef<string>("");
 
   useEffect(() => {
     const node = element.current;
@@ -65,11 +74,17 @@ export function Chart({
       observer.disconnect();
       chart.dispose();
       instance.current = null;
+      signature.current = "";
     };
   }, []);
 
   useEffect(() => {
-    instance.current?.setOption(option, { notMerge: true });
+    const chart = instance.current;
+    if (!chart) return;
+    const next = JSON.stringify(option);
+    if (next === signature.current) return;
+    signature.current = next;
+    chart.setOption(option, { notMerge: true });
   }, [option]);
 
   return (

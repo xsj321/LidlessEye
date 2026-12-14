@@ -29,6 +29,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { Progress } from "@/components/ui/progress";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Separator } from "@/components/ui/separator";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -112,6 +113,86 @@ function storedSplit(): number {
     // fall through to the default
   }
   return DEFAULT_SPLIT;
+}
+
+/**
+ * What the neighbourhood draws while it is still reading its peers.
+ *
+ * The cards are sized by the pods behind them, so a peer whose answer lands
+ * halfway through moves every card below it and every edge that ends on one.
+ * That is the flicker, and the stray arrows: an edge measured against a layout
+ * that no longer exists. Drawing nothing until the answers are in is the fix;
+ * this bar is what says the pane is working rather than empty.
+ */
+function NeighbourProgress({
+  peers,
+  pending,
+  progress,
+}: {
+  peers: number;
+  pending: number;
+  progress: number;
+}) {
+  const t = useT();
+  return (
+    <div
+      data-testid="map-neighborhood-progress"
+      data-pending={pending}
+      role="status"
+      aria-live="polite"
+      className="flex flex-col gap-2 px-1 py-3"
+    >
+      <div className="flex items-baseline justify-between gap-2">
+        <span className="text-[11px] font-medium">{t("Waiting for the neighbourhood")}</span>
+        <span className="font-mono text-[10px] text-muted-foreground">
+          {peers - pending}/{peers}
+        </span>
+      </div>
+      <Progress value={progress} aria-label={t("Waiting for the neighbourhood")} />
+      <p className="text-[10px] text-muted-foreground">
+        {t("Drawing once every peer is in")}
+      </p>
+    </div>
+  );
+}
+
+/**
+ * Stand-in for a tab that has not got its payload yet.
+ *
+ * ECharts animates from whatever option it already holds, so a chart mounted on
+ * an empty series and re-fed as answers arrive re-animates on every feed. That
+ * is the flicker in the trend charts. Mounting the chart once, on settled data,
+ * costs one bar-shaped wait instead.
+ */
+function PanelProgress({
+  label,
+  progress,
+  testId,
+}: {
+  label: string;
+  progress: number | null;
+  testId: string;
+}) {
+  const t = useT();
+  return (
+    <div
+      data-testid={testId}
+      role="status"
+      aria-live="polite"
+      className="flex flex-col gap-2 py-6"
+    >
+      <div className="flex items-baseline justify-between gap-2">
+        <span className="text-[11px] font-medium">{t(label)}</span>
+        {progress === null ? null : (
+          <span className="font-mono text-[10px] text-muted-foreground">{progress}%</span>
+        )}
+      </div>
+      <Progress value={progress ?? null} aria-label={t(label)} />
+      <p className="text-[10px] text-muted-foreground">
+        {t("Drawing once the data is in")}
+      </p>
+    </div>
+  );
 }
 
 export interface NodePanelProps {
@@ -393,12 +474,26 @@ export function NodePanel({
   const [neighbourDetail, setNeighbourDetail] = useState<
     Record<string, { instances: ServiceInstance[]; containers: string[] }>
   >({});
+  // Peers the loop has finished with, empty answer included. Without this an
+  // id whose history carries no pods stays "missing" forever: every settled
+  // answer re-ran the effect, found it missing again and started another
+  // query, so a busy node issued its neighbour requests in a loop and the
+  // drawing kept re-rendering underneath the operator.
+  const [neighbourSettled, setNeighbourSettled] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+
+  // A different node is a different set of peers; the answers for the previous
+  // one are still valid cache entries, but they are not this node's progress.
+  useEffect(() => {
+    setNeighbourSettled(new Set());
+  }, [current?.id]);
 
   useEffect(() => {
     if (!current || !open) return;
     const controller = new AbortController();
     const params = { from: iso(range.from), until: iso(range.until), buckets: 72 };
-    const missing = neighbourIds.filter((id) => !neighbourDetail[id]);
+    const missing = neighbourIds.filter((id) => !neighbourSettled.has(id));
     if (missing.length === 0) return;
     // One at a time. The drawer is narrow and the map already keeps the
     // clicked node's history in flight; a burst of parallel node queries only
@@ -406,24 +501,34 @@ export function NodePanel({
     void (async () => {
       for (const id of missing) {
         if (controller.signal.aborted) return;
+        let settled: { instances: ServiceInstance[]; containers: string[] } | null = null;
         try {
           const payload = await api.serviceMapHistory(
             { ...params, node: id },
             controller.signal,
           );
           const instances = payload.instances ?? [];
-          if (controller.signal.aborted || instances.length === 0) continue;
-          setNeighbourDetail((previous) => ({
-            ...previous,
-            [id]: { instances, containers: payload.containers ?? [] },
-          }));
+          if (instances.length > 0) {
+            settled = { instances, containers: payload.containers ?? [] };
+          }
         } catch {
-          // Superseded or gone; the next open tries again.
+          // Superseded or gone. Marked settled anyway: the next open asks
+          // again, and one failed peer must not hold the drawing back.
         }
+        if (controller.signal.aborted) return;
+        if (settled) {
+          setNeighbourDetail((previous) => ({ ...previous, [id]: settled }));
+        }
+        setNeighbourSettled((previous) => {
+          if (previous.has(id)) return previous;
+          const next = new Set(previous);
+          next.add(id);
+          return next;
+        });
       }
     })();
     return () => controller.abort();
-  }, [current, open, neighbourIds, neighbourDetail, range.from, range.until]);
+  }, [current, open, neighbourIds, neighbourSettled, range.from, range.until]);
 
   const nodesWithDetail = useMemo(() => {
     const merged = new Map(nodes);
@@ -447,8 +552,18 @@ export function NodePanel({
 
   const palette = current ? (KIND[current.kind ?? "workload"] ?? KIND.workload) : KIND.workload;
   const pods = current?.pods ?? 0;
-  const ready = Math.min(current?.ready ?? 0, pods);
+  const readyPods = Math.min(current?.ready ?? 0, pods);
   const tone = current ? healthTone(current) : "muted";
+
+  // The neighbourhood draws every peer at the size its pods require, so a card
+  // that gains a container row an inch taller moves the whole column and every
+  // edge endpoint with it. Waiting for the peers is what stops the drawing from
+  // being rebuilt under the reader; the bars below say how far along that is.
+  const pendingPeers = neighbourIds.filter((id) => !neighbourSettled.has(id)).length;
+  const peersSettled = pendingPeers === 0;
+  const peerProgress = neighbourIds.length
+    ? Math.round(((neighbourIds.length - pendingPeers) / neighbourIds.length) * 100)
+    : 100;
 
   const panelNode = (
     <aside
@@ -530,7 +645,7 @@ export function NodePanel({
                 </Badge>
                 {pods ? (
                   <span className={cn("shrink-0 font-mono text-[10px]", TONE_TEXT[tone])}>
-                    {ready}/{pods}
+                    {readyPods}/{pods}
                   </span>
                 ) : null}
               </div>
@@ -637,13 +752,21 @@ export function NodePanel({
                   </Button>
                 </div>
                 <div className="min-h-0 flex-1 overflow-auto px-3 py-2">
-                  <Neighborhood
-                    node={detailed ?? current}
-                    nodes={nodesWithDetail}
-                    edges={edges}
-                    windowSec={windowSec}
-                    onSelect={onSelect}
-                  />
+                  {peersSettled ? (
+                    <Neighborhood
+                      node={detailed ?? current}
+                      nodes={nodesWithDetail}
+                      edges={edges}
+                      windowSec={windowSec}
+                      onSelect={onSelect}
+                    />
+                  ) : (
+                    <NeighbourProgress
+                      peers={neighbourIds.length}
+                      pending={pendingPeers}
+                      progress={peerProgress}
+                    />
+                  )}
                 </div>
                 <div
                   role="separator"
@@ -699,29 +822,37 @@ export function NodePanel({
                 <ScrollArea className="min-h-0 flex-1">
                   <div className="p-3">
                     {tabProps ? (
-                      <>
-                        <TabsContent value="slo">
-                          <SloTab {...tabProps} />
-                        </TabsContent>
-                        <TabsContent value="instances">
-                          <InstanceTab {...tabProps} />
-                        </TabsContent>
-                        <TabsContent value="cpu">
-                          <CpuTab {...tabProps} />
-                        </TabsContent>
-                        <TabsContent value="memory">
-                          <MemoryTab {...tabProps} />
-                        </TabsContent>
-                        <TabsContent value="net">
-                          <NetTab {...tabProps} />
-                        </TabsContent>
-                        <TabsContent value="dns">
-                          <DnsTab {...tabProps} />
-                        </TabsContent>
-                        <TabsContent value="profiling">
-                          <ProfilingTab {...tabProps} />
-                        </TabsContent>
-                      </>
+                      data.ready ? (
+                        <>
+                          <TabsContent value="slo">
+                            <SloTab {...tabProps} />
+                          </TabsContent>
+                          <TabsContent value="instances">
+                            <InstanceTab {...tabProps} />
+                          </TabsContent>
+                          <TabsContent value="cpu">
+                            <CpuTab {...tabProps} />
+                          </TabsContent>
+                          <TabsContent value="memory">
+                            <MemoryTab {...tabProps} />
+                          </TabsContent>
+                          <TabsContent value="net">
+                            <NetTab {...tabProps} />
+                          </TabsContent>
+                          <TabsContent value="dns">
+                            <DnsTab {...tabProps} />
+                          </TabsContent>
+                          <TabsContent value="profiling">
+                            <ProfilingTab {...tabProps} />
+                          </TabsContent>
+                        </>
+                      ) : (
+                        <PanelProgress
+                          label="Reading the node"
+                          progress={data.progress}
+                          testId="map-panel-progress"
+                        />
+                      )
                     ) : null}
                   </div>
                 </ScrollArea>

@@ -56,6 +56,19 @@ export interface NodeData {
   flamegraph: FlamegraphPayload | null;
   loading: boolean;
   profileLoading: boolean;
+  /** The history/DNS/types answer has landed (or failed). */
+  baseSettled: boolean;
+  /** The profile for the selected type has landed (or failed, or none asked). */
+  profileSettled: boolean;
+  /**
+   * Every payload the drawn views read has arrived. Charts mount on `ready`
+   * rather than on the first partial answer: ECharts animates from the option
+   * it already holds, so a chart mounted on an empty series and re-fed three
+   * times a second re-animates each time, which reads as a flicker.
+   */
+  ready: boolean;
+  /** 0–100 for the bar that stands in for the drawings while they wait. */
+  progress: number;
   error: string | null;
   setProfileType: (name: string) => void;
 }
@@ -86,6 +99,10 @@ const EMPTY: NodeData = {
   flamegraph: null,
   loading: false,
   profileLoading: false,
+  baseSettled: false,
+  profileSettled: false,
+  ready: false,
+  progress: 0,
   error: null,
   setProfileType: () => {},
 };
@@ -200,6 +217,10 @@ export function useNodeData(
   const [profileData, setProfileData] = useState<ProfileData | null>(null);
   const [baseLoading, setBaseLoading] = useState(false);
   const [profileLoading, setProfileLoading] = useState(false);
+  // "Settled" is not the same as "has data": a node with no profiles settles
+  // with nothing to draw, and that is a finished state, not a pending one.
+  const [baseSettled, setBaseSettled] = useState(false);
+  const [profileSettled, setProfileSettled] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const selector = node ? selectorOf(node) : "";
@@ -218,6 +239,8 @@ export function useNodeData(
     setProfileTypeState(null);
     setProfileData(null);
     setError(null);
+    setBaseSettled(false);
+    setProfileSettled(false);
   }, [key]);
 
   useEffect(() => {
@@ -225,6 +248,7 @@ export function useNodeData(
     const cached = baseCache.get(key);
     if (cached) {
       setBase(cached);
+      setBaseSettled(true);
       setProfileTypeState((current) =>
         current && cached.units.some((unit) => unit.name === current)
           ? current
@@ -314,7 +338,9 @@ export function useNodeData(
         setError(err instanceof Error ? err.message : String(err));
       })
       .finally(() => {
-        if (!signal.aborted) setBaseLoading(false);
+        if (signal.aborted) return;
+        setBaseLoading(false);
+        setBaseSettled(true);
       });
 
     return () => controller.abort();
@@ -323,12 +349,14 @@ export function useNodeData(
   useEffect(() => {
     if (!node || !selector || !profileType) {
       setProfileData(null);
+      setProfileSettled(true);
       return;
     }
     const profileKey = `${key}|${profileType}`;
     const cached = profileCache.get(profileKey);
     if (cached) {
       setProfileData(cached);
+      setProfileSettled(true);
       return;
     }
 
@@ -378,7 +406,9 @@ export function useNodeData(
         setError(err instanceof Error ? err.message : String(err));
       })
       .finally(() => {
-        if (!signal.aborted) setProfileLoading(false);
+        if (signal.aborted) return;
+        setProfileLoading(false);
+        setProfileSettled(true);
       });
 
     return () => controller.abort();
@@ -390,6 +420,12 @@ export function useNodeData(
   const top =
     profileData?.top ??
     (profileType ? prefetchedTops.get(`${key}|${profileType}`) ?? null : null);
+
+  // Two answers, equal weight: the bar is a real fraction of what the tabs
+  // read, not a fake timer.
+  const progress = Math.round(
+    (((baseSettled ? 1 : 0) + (profileSettled ? 1 : 0)) / 2) * 100,
+  );
 
   return {
     history: base?.history ?? null,
@@ -403,6 +439,13 @@ export function useNodeData(
     flamegraph: profileData?.flamegraph ?? null,
     loading: baseLoading || Boolean(profileType && profileLoading),
     profileLoading,
+    baseSettled,
+    profileSettled,
+    // The base answers first and decides the profile type; the profile answer
+    // is what the CPU/Memory/Profiling charts are waiting for. Both have to be
+    // in before anything graph-shaped is mounted.
+    ready: baseSettled && profileSettled,
+    progress,
     error,
     setProfileType,
   };

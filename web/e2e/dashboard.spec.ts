@@ -511,6 +511,56 @@ test.describe("service map sheet", () => {
     expect(peers).toBeGreaterThanOrEqual(12);
   });
 
+  test("the panel waits for its payloads before it draws anything", async ({ page }) => {
+    // Both drawings the reader watches — the neighbourhood cards and the tab
+    // charts — used to be rebuilt every time one of their several answers
+    // landed. Cards grew a pod row, columns shifted, edge endpoints moved, and
+    // ECharts re-animated from an empty option on every feed. The pane and the
+    // tabs now say how far along their reads are and mount once, on settled
+    // data.
+    await mockApi(page);
+    // Hold the neighbour and profile answers open so the waiting states are
+    // observable instead of flashing past.
+    let open = false;
+    const waiting: Array<() => void> = [];
+    const gate = new Promise<void>((resolve) => {
+      waiting.push(resolve);
+    });
+    const release = () => {
+      if (open) return;
+      open = true;
+      for (const resolve of waiting) resolve();
+    };
+    await page.route(/\/api\/v1\/servicemap\/history\?/, async (route) => {
+      const requested = new URL(route.request().url()).searchParams.get("node") ?? "";
+      if (!requested.startsWith("shop/")) return route.fallback();
+      await gate;
+      return route.fallback();
+    });
+    await page.route(/\/api\/v1\/timeseries\?/, async (route) => {
+      await gate;
+      return route.fallback();
+    });
+
+    await openMap(page, "shop/a");
+
+    // Waiting: a bar with a real fraction, no cards, no chart yet.
+    const progress = page.locator('[data-testid="map-neighborhood-progress"]');
+    await expect(progress).toBeVisible();
+    await expect(progress.locator('[data-slot="progress-indicator"]')).toBeAttached();
+    await expect(page.locator('[data-testid="map-neighborhood-peer"]')).toHaveCount(0);
+    await expect(page.locator('[data-testid="map-panel-progress"]')).toBeVisible();
+    await expect(page.getByText("Success proxy")).toHaveCount(0);
+
+    release();
+
+    // Settled: the bar is gone and the drawings exist exactly once.
+    await expect(progress).toHaveCount(0);
+    await expect(page.locator('[data-testid="map-neighborhood-peer"]').first()).toBeAttached();
+    await expect(page.getByText("Success proxy")).toBeVisible();
+    await expect(page.locator('[data-testid="map-panel-progress"]')).toHaveCount(0);
+  });
+
   test("a hop to a peer that has no card is not drawn", async ({ page }) => {
     // A peer can be present in the edge list but not renderable (no node in the
     // window). Its slot has no card, so the layout must not invent an anchor for

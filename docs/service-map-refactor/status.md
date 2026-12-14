@@ -55,3 +55,11 @@
 
 - Every caller/callee is drawn; the six-peer column cap and its "+n more" footnote are gone. Tall columns fit their width, pan and zoom keep off-screen cards reachable, and an overflow note explains it.
 - New Playwright case "a tall caller column draws every peer, not just the first six" (eight extra callers, checks the eighth card is attached). Dashboard suite 12 passed.
+
+## Round 19 checkpoint (0.4.64)
+
+- Flicker: the node sheet waited on nothing. Neighbour histories landed one at a time, each grew a card's pod rows, moved the column, and re-measured every edge endpoint against a layout that had already changed — so the drawing jumped and some hops were drawn toward a card that had moved (the "wrong arrows"). The neighbourhood now mounts once, after every peer has settled, and the ECharts panels mount once on `data.ready`.
+- Waiting state: `NeighbourProgress` and `PanelProgress` show a determinate bar (`components/ui/progress.tsx`, Radix) with the fraction of peers or payloads that answered, plus one line saying the drawing starts when the data is in.
+- Loop: a peer that answered with no pods stayed "missing", so each settled answer re-ran the effect and issued the same query again. `neighbourSettled` now records the answer whether or not it had instances, and resets when the node changes.
+- Charts: `Chart` compares a JSON signature of the option before calling `setOption`, so the option rebuilt on every parent render no longer re-applies (and re-animates) the series.
+- Tests: new Playwright case "the panel waits for its payloads before it draws anything" (holds history/timeseries behind a gate, asserts the bars and the absence of cards/charts, then releases). Dashboard 12 passed + wide map, whole e2e 14 passed, typecheck clean.

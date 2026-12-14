@@ -190,6 +190,12 @@ const ZH: Record<string, string> = {
 
   // Node panel
   Neighbours: "上下游",
+  "Waiting for the neighbourhood": "正在加载上下游",
+  "peer answered": "个对端已就绪",
+  "peers answered": "个对端已就绪",
+  "Drawing once every peer is in": "全部到齐后再开始绘制",
+  "Reading the node": "正在读取节点数据",
+  "Drawing once the data is in": "数据到齐后再开始绘制",
   "Close panel": "关闭面板",
   "Resize node panel": "调整节点面板宽度",
   "Drag to resize · arrow keys to nudge": "拖动调整宽度 · 方向键微调",
