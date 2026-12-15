@@ -163,7 +163,7 @@ export function Toolbar() {
                 size="icon-sm"
                 id="apply"
                 aria-label={t("Re-run the query (R)")}
-                onClick={() => void dashboardStore.reload()}
+                onClick={() => void dashboardStore.reload({ force: true })}
               >
                 <RefreshCw className="size-3.5" />
               </Button>

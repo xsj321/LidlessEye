@@ -1,3 +1,15 @@
+## [0.4.65] - 2026-12-15
+
+### Added
+- The service map is cached in the browser for the tab and reused when switching views. The payload is keyed by tenant and time-window configuration, so returning to the map does not re-query `/api/v1/servicemap` or replace the drawing with a late answer; changing the range or tenant, or clicking Refresh/`R`, still asks the server again.
+- When the neighbourhood pane is folded, the expand rail sits at the far left of the node sheet instead of in its header.
+
+### Changed
+- Neighbour detail reads run six at a time instead of one after another, so a hub with many callers settles in a few round trips without firing an unbounded burst.
+
+### Fixed
+- Nodes with no edges are left out of the service-map drawing. The backend keeps them for other views, and a payload with no edges at all still shows its nodes.
+
 ## [0.4.64] - 2026-12-14
 
 ### Fixed

@@ -153,7 +153,21 @@ export function ServiceGraph({
     // pair for the panel, and drawing all of them puts four identical curves on
     // the same pixels.
     const merged = mergeParallelEdges(edges);
-    if (!focusing || !selected) return { nodes, edges: merged };
+    if (!focusing || !selected) {
+      // A node with no edge has nothing to say on a map of who talks to whom:
+      // it cannot be reached from any other card, and a lone card parked in
+      // the corner only makes the layout wider. The backend keeps it because
+      // other views count it; the drawing does not need it. When there are no
+      // edges at all the whole payload is kept so an empty map stays an empty
+      // map rather than turning into "No traffic" while nodes exist.
+      if (merged.length === 0) return { nodes, edges: merged };
+      const linked = new Set<string>();
+      for (const edge of merged) {
+        linked.add(edge.client);
+        linked.add(edge.server);
+      }
+      return { nodes: nodes.filter((node) => linked.has(node.id)), edges: merged };
+    }
     // Peer-to-peer edges are deliberately *not* kept. They cross the middle of
     // the lens and run under the cards on the far side, which reads as a line
     // that ends nowhere. The lens answers "what does this node talk to", so

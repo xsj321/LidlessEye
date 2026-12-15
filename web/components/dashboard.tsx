@@ -118,7 +118,7 @@ export function Dashboard() {
                   variant="ghost"
                   size="xs"
                   onClick={() => {
-                    void dashboardStore.reload();
+                    void dashboardStore.reload({ force: true });
                     void dashboardStore.loadHistogram();
                   }}
                 >

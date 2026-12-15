@@ -84,6 +84,14 @@ const SPLIT_KEY = "lidlesseye.map.panel.split";
 const DEFAULT_SPLIT = 1 / 3;
 const MIN_SPLIT = 0.18;
 const MAX_SPLIT = 0.62;
+/**
+ * Peers read at the same time. The old loop waited for each answer before it
+ * asked the next question, so a workload with a dozen callers spent
+ * `12 × round-trip` in the progress state. Six in flight cuts that wait
+ * without letting a busy hub fire a hundred requests at once.
+ */
+const NEIGHBOUR_CONCURRENCY = 6;
+const NO_SETTLED: ReadonlySet<string> = new Set();
 
 function clampedHeight(value: number): number {
   if (typeof window === "undefined") return 480;
@@ -480,55 +488,83 @@ export function NodePanel({
   // query, so a busy node issued its neighbour requests in a loop and the
   // drawing kept re-rendering underneath the operator.
   const [neighbourSettled, setNeighbourSettled] = useState<ReadonlySet<string>>(
-    () => new Set(),
+    () => NO_SETTLED,
   );
+  // The effect below must not list the settled set in its dependencies: every
+  // settled answer would re-run it, tear down the shared AbortController and
+  // restart the workers. The ref is the authoritative record for deciding what
+  // still needs asking; the state exists only so progress renders.
+  const settledRef = useRef<Set<string>>(new Set());
+  const inflightRef = useRef<Set<string>>(new Set());
 
-  // A different node is a different set of peers; the answers for the previous
-  // one are still valid cache entries, but they are not this node's progress.
+  // A different node or window is a different set of peers; the answers for
+  // the previous one are still valid cache entries, but they are not this
+  // node's progress.
   useEffect(() => {
-    setNeighbourSettled(new Set());
-  }, [current?.id]);
+    settledRef.current = new Set();
+    inflightRef.current = new Set();
+    setNeighbourSettled(NO_SETTLED);
+  }, [current?.id, range.from, range.until]);
 
   useEffect(() => {
     if (!current || !open) return;
     const controller = new AbortController();
     const params = { from: iso(range.from), until: iso(range.until), buckets: 72 };
-    const missing = neighbourIds.filter((id) => !neighbourSettled.has(id));
+    const missing = neighbourIds.filter(
+      (id) => !settledRef.current.has(id) && !inflightRef.current.has(id),
+    );
     if (missing.length === 0) return;
-    // One at a time. The drawer is narrow and the map already keeps the
-    // clicked node's history in flight; a burst of parallel node queries only
-    // makes the server interrupt its own answers.
+    // Bounded concurrency instead of one-at-a-time: the old loop spent
+    // `peers × round-trip` in the progress state, which on a hub with a dozen
+    // callers is the whole wait the operator sees. Six in flight keeps the
+    // drawer busy without turning a busy hub into a hundred simultaneous
+    // node queries.
+    for (const id of missing) inflightRef.current.add(id);
     void (async () => {
-      for (const id of missing) {
-        if (controller.signal.aborted) return;
-        let settled: { instances: ServiceInstance[]; containers: string[] } | null = null;
-        try {
-          const payload = await api.serviceMapHistory(
-            { ...params, node: id },
-            controller.signal,
-          );
-          const instances = payload.instances ?? [];
-          if (instances.length > 0) {
-            settled = { instances, containers: payload.containers ?? [] };
+      let next = 0;
+      const worker = async () => {
+        for (;;) {
+          if (controller.signal.aborted) return;
+          const id = missing[next];
+          next += 1;
+          if (id === undefined) return;
+          let settled: { instances: ServiceInstance[]; containers: string[] } | null = null;
+          try {
+            const payload = await api.serviceMapHistory(
+              { ...params, node: id },
+              controller.signal,
+            );
+            const instances = payload.instances ?? [];
+            if (instances.length > 0) {
+              settled = { instances, containers: payload.containers ?? [] };
+            }
+          } catch {
+            // Superseded or gone. Marked settled anyway: the next open asks
+            // again, and one failed peer must not hold the drawing back.
           }
-        } catch {
-          // Superseded or gone. Marked settled anyway: the next open asks
-          // again, and one failed peer must not hold the drawing back.
+          inflightRef.current.delete(id);
+          if (controller.signal.aborted) return;
+          if (settled) {
+            setNeighbourDetail((previous) => ({ ...previous, [id]: settled }));
+          }
+          settledRef.current.add(id);
+          setNeighbourSettled((previous) => {
+            if (previous.has(id)) return previous;
+            const nextSettled = new Set(previous);
+            nextSettled.add(id);
+            return nextSettled;
+          });
         }
-        if (controller.signal.aborted) return;
-        if (settled) {
-          setNeighbourDetail((previous) => ({ ...previous, [id]: settled }));
-        }
-        setNeighbourSettled((previous) => {
-          if (previous.has(id)) return previous;
-          const next = new Set(previous);
-          next.add(id);
-          return next;
-        });
-      }
+      };
+      await Promise.all(
+        Array.from({ length: Math.min(NEIGHBOUR_CONCURRENCY, missing.length) }, () => worker()),
+      );
     })();
-    return () => controller.abort();
-  }, [current, open, neighbourIds, neighbourSettled, range.from, range.until]);
+    return () => {
+      controller.abort();
+      for (const id of missing) inflightRef.current.delete(id);
+    };
+  }, [current, open, neighbourIds, range.from, range.until]);
 
   const nodesWithDetail = useMemo(() => {
     const merged = new Map(nodes);
@@ -662,23 +698,9 @@ export function NodePanel({
             {/* Memory profiling is a per-workload decision with a cost the
                 operator should see before it is switched on, so the switch
                 asks first and says what it does. */}
-            {/* The folding control lives next to the thing it folds; when the
-                pane is hidden the only affordance left is this header button,
-                so it appears exactly then. */}
-            {collapsed ? (
-              <Button
-                variant="ghost"
-                size="xs"
-                data-testid="map-neighborhood-toggle"
-                aria-pressed={false}
-                aria-label={t("Show the neighbourhood")}
-                title={t("Show the neighbourhood")}
-                onClick={() => setCollapsed(false)}
-                className="shrink-0"
-              >
-                <ChevronRight />
-              </Button>
-            ) : null}
+            {/* The folding control lives next to the thing it folds. When the
+                pane is hidden, the rail at the far left of the sheet body is
+                the affordance to bring it back. */}
             <Button
               variant={memoryOn ? "secondary" : "ghost"}
               size="xs"
@@ -727,6 +749,25 @@ export function NodePanel({
               already draws the boundary, and two rules one hairline apart read
               as a box inside a box rather than as two regions. */}
           <div className="flex min-h-0 flex-1">
+            {collapsed ? (
+              <button
+                type="button"
+                data-testid="map-neighborhood-toggle"
+                aria-pressed={false}
+                aria-label={t("Show the neighbourhood")}
+                title={t("Show the neighbourhood")}
+                onClick={() => setCollapsed(false)}
+                className="flex w-8 shrink-0 flex-col items-center gap-2 border-r py-3 text-muted-foreground outline-none transition-colors hover:bg-accent/40 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                <ChevronRight className="h-4 w-4" />
+                <span
+                  className="text-[9px] font-medium uppercase tracking-wide"
+                  style={{ writingMode: "vertical-rl", textOrientation: "mixed" }}
+                >
+                  {t("Neighbours")}
+                </span>
+              </button>
+            ) : null}
             {collapsed ? null : (
               <div
                 ref={pane}

@@ -63,3 +63,11 @@
 - Loop: a peer that answered with no pods stayed "missing", so each settled answer re-ran the effect and issued the same query again. `neighbourSettled` now records the answer whether or not it had instances, and resets when the node changes.
 - Charts: `Chart` compares a JSON signature of the option before calling `setOption`, so the option rebuilt on every parent render no longer re-applies (and re-animates) the series.
 - Tests: new Playwright case "the panel waits for its payloads before it draws anything" (holds history/timeseries behind a gate, asserts the bars and the absence of cards/charts, then releases). Dashboard 12 passed + wide map, whole e2e 14 passed, typecheck clean.
+
+## Round 20 checkpoint (0.4.65)
+
+- Map reuse: `lib/service-map-cache.ts` keeps up to four rendered payloads in memory per tab, keyed by tenant plus the configured time window. Switching views reuses the payload until the window or tenant changes; Refresh, `R`, the toolbar retry, the debug handle and the auto-refresh tick force a fresh read and replace the entry. Leaving the map no longer waits for a late answer that redraws the layout.
+- Orphans: nodes with no edge are filtered out of `ServiceGraph`'s drawing (the backend keeps them; a payload with no edges at all keeps its nodes). The filtered set feeds layout, cards and edge rendering.
+- Neighbour reads: a bounded worker pool fetches at most six peers at a time instead of strictly serially. Settled and in-flight ids live in refs, so progress updates no longer re-run the effect or restart the pool; a failed peer settles without holding the drawing back.
+- Sheet: the collapsed neighbourhood expand control is a slim rail at the far left of the sheet body, with the header toggle gone in that state.
+- Tests: new Playwright cases "a node with no edges is left out of the drawing", "the neighbourhood reads peers concurrently without an unbounded burst" and "switching views reuses the cached service map until the range changes"; the fold test now asserts the rail sits at the sheet's left edge. Dashboard 16 passed + wide map, whole e2e 17 passed (2 gated benches skipped), typecheck, topology unit and production build clean.

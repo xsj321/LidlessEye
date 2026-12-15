@@ -356,9 +356,14 @@ test.describe("service map sheet", () => {
     await expect(page.locator('[data-testid="map-split-resize"]')).toBeVisible();
     await expect(page.locator('[data-testid="map-tab-profiling"]')).toBeVisible();
 
-    // Fold and restore.
+    // Fold and restore. The collapsed rail sits at the far left of the sheet,
+    // where it is the first thing the reader sees on the way back into the
+    // neighbourhood.
     await page.locator('[data-testid="map-neighborhood-toggle"]').click();
     await expect(page.locator('[data-testid="map-neighborhood-pane"]')).toHaveCount(0);
+    const rail = await page.locator('[data-testid="map-neighborhood-toggle"]').boundingBox();
+    expect(rail).not.toBeNull();
+    if (rail) expect(Math.abs(rail.x - box.x)).toBeLessThanOrEqual(1);
     await page.locator('[data-testid="map-neighborhood-toggle"]').click();
     await expect(page.locator('[data-testid="map-neighborhood-pane"]')).toBeVisible();
   });
@@ -377,6 +382,37 @@ test.describe("service map sheet", () => {
     await expect(edges).toHaveCount(3);
     await expect(
       page.locator('[data-testid="map-edges"] path[data-from="shop/c"][data-to="shop/b"]'),
+    ).toHaveCount(0);
+  });
+
+  test("a node with no edges is left out of the drawing", async ({ page }) => {
+    await mockApi(page);
+    const orphan = {
+      id: "orphan/lone",
+      namespace: "orphan",
+      workload: "lone",
+      kind: "workload" as const,
+      pods: 0,
+      ready: 0,
+      connections: 0,
+    };
+    await page.route(/\/api\/v1\/servicemap\?/, (route) =>
+      route.fulfill({
+        contentType: "application/json",
+        body: JSON.stringify({
+          ...SERVICE_MAP,
+          nodes: [...SERVICE_MAP.nodes, orphan],
+        }),
+      }),
+    );
+    await page.goto("/");
+    await page.locator('[data-view="servicemap"]').click();
+
+    await expect(
+      page.locator('[data-testid="map-node"][data-node="shop/a"]'),
+    ).toBeVisible();
+    await expect(
+      page.locator('[data-testid="map-node"][data-node="orphan/lone"]'),
     ).toHaveCount(0);
   });
 
@@ -511,6 +547,91 @@ test.describe("service map sheet", () => {
     expect(peers).toBeGreaterThanOrEqual(12);
   });
 
+  test("the neighbourhood reads peers concurrently without an unbounded burst", async ({
+    page,
+  }) => {
+    await mockApi(page);
+    const extras = Array.from({ length: 8 }, (_, index) => ({
+      id: `bulk/k${index}`,
+      namespace: "bulk",
+      workload: `k${index}`,
+      kind: "workload" as const,
+      pods: 0,
+      ready: 0,
+      connections: 10 - index,
+    }));
+    await page.route(/\/api\/v1\/servicemap\?/, (route) =>
+      route.fulfill({
+        contentType: "application/json",
+        body: JSON.stringify({
+          ...SERVICE_MAP,
+          nodes: [...SERVICE_MAP.nodes, ...extras],
+          edges: [
+            ...SERVICE_MAP.edges,
+            ...extras.map((node, index) => ({
+              client: node.id,
+              server: "shop/a",
+              protocol: "tcp",
+              connections: 10 - index,
+              tx_bytes: 100,
+              rx_bytes: 100,
+            })),
+          ],
+        }),
+      }),
+    );
+
+    let open = false;
+    let active = 0;
+    let peak = 0;
+    let started = 0;
+    const waiting: Array<() => void> = [];
+    const release = () => {
+      open = true;
+      for (const resolve of waiting.splice(0)) resolve();
+    };
+    await page.route(/\/api\/v1\/servicemap\/history\?/, async (route) => {
+      const requested = new URL(route.request().url()).searchParams.get("node") ?? "";
+      if (!requested.startsWith("bulk/")) return route.fallback();
+      started += 1;
+      active += 1;
+      peak = Math.max(peak, active);
+      try {
+        if (!open) await new Promise<void>((resolve) => waiting.push(resolve));
+        return await route.fulfill({
+          contentType: "application/json",
+          body: JSON.stringify({
+            node: requested,
+            from_ns: SERVICE_MAP.from_ns,
+            until_ns: SERVICE_MAP.until_ns,
+            step_ns: 15_000_000_000,
+            points: [],
+            edges: [],
+            instances: [],
+            containers: [],
+            runtime: null,
+          }),
+        });
+      } finally {
+        active -= 1;
+      }
+    });
+
+    await openMap(page, "shop/a");
+    // Six peers are enough to fill the worker pool; the remaining two wait
+    // instead of joining the burst.
+    await expect.poll(() => started).toBe(6);
+    await page.waitForTimeout(100);
+    expect(started).toBe(6);
+    expect(peak).toBe(6);
+
+    release();
+    await expect.poll(() => started).toBe(8);
+    await expect(
+      page.getByRole("button", { name: "Open the neighbourhood of k7 (caller)" }),
+    ).toBeAttached();
+  });
+
   test("the panel waits for its payloads before it draws anything", async ({ page }) => {
     // Both drawings the reader watches — the neighbourhood cards and the tab
     // charts — used to be rebuilt every time one of their several answers
@@ -559,6 +680,31 @@ test.describe("service map sheet", () => {
     await expect(page.locator('[data-testid="map-neighborhood-peer"]').first()).toBeAttached();
     await expect(page.getByText("Success proxy")).toBeVisible();
     await expect(page.locator('[data-testid="map-panel-progress"]')).toHaveCount(0);
+  });
+
+  test("switching views reuses the cached service map until the range changes", async ({ page }) => {
+    const captured = await mockApi(page);
+    await page.goto("/");
+    await page.locator('[data-view="servicemap"]').click();
+    const card = page.locator('[data-testid="map-node"][data-node="shop/a"]');
+    await expect(card).toBeVisible();
+
+    const mapCalls = () => captured.filter((call) => call.path === "/servicemap").length;
+    const before = mapCalls();
+    expect(before).toBeGreaterThan(0);
+
+    // Leaving and coming back inside the same window reuses the payload: no
+    // request, no late answer replacing the drawing.
+    await page.locator('[data-view="overview"]').click();
+    await page.locator('[data-view="servicemap"]').click();
+    await expect(card).toBeVisible();
+    expect(mapCalls()).toBe(before);
+
+    // A different window is a different map, so it is read again.
+    await page.locator('[data-testid="relative-range"]').click();
+    await page.locator('[data-range="6h"]').click();
+    await expect.poll(mapCalls).toBe(before + 1);
+    await expect(card).toBeVisible();
   });
 
   test("a hop to a peer that has no card is not drawn", async ({ page }) => {

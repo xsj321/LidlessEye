@@ -17,7 +17,7 @@ function installDebugHandle() {
     get state() {
       return dashboardStore.getSnapshot();
     },
-    reload: () => dashboardStore.reload(),
+    reload: () => dashboardStore.reload({ force: true }),
     setView: (view: View) => dashboardStore.setView(view),
     switchTenant: (tenant: string) => dashboardStore.setTenantId(tenant),
     setAbsoluteDomain: (from: number, until: number) =>

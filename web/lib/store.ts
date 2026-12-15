@@ -14,6 +14,12 @@ import { ApiError, api, getTenant, setTenant } from "./api";
 import { buildHash, parseHash } from "./hash";
 import type { HashPatch } from "./hash";
 import { composeSelector, parseSelector } from "./selector";
+import {
+  cacheServiceMap,
+  clearServiceMapCache,
+  getCachedServiceMap,
+  serviceMapCacheKey,
+} from "./service-map-cache";
 import { settingsStore } from "./settings";
 import {
   defaultBaseline,
@@ -337,7 +343,7 @@ export class DashboardStore {
   private onGlobalKeyDown = (event: KeyboardEvent) => {
     if ((event.target as HTMLElement | null)?.matches?.("input, select, textarea")) return;
     if (event.key === "r" || event.key === "R") {
-      this.reload();
+      void this.reload({ force: true });
       void this.loadHistogram();
     }
   };
@@ -428,6 +434,7 @@ export class DashboardStore {
     if (tenant === this.state.tenant) return;
     setTenant(tenant);
     this.valueCache.clear();
+    clearServiceMapCache();
     this.commit({
       tenant,
       activeLabel: null,
@@ -521,7 +528,7 @@ export class DashboardStore {
         this.lastDomain = domain;
       }
       this.commit({});
-      void this.reload();
+      void this.reload({ force: true });
       void this.loadHistogram();
     }, settingsStore.getSnapshot().autoRefreshMs);
   }
@@ -818,7 +825,15 @@ export class DashboardStore {
     return params;
   }
 
-  async reload() {
+  /**
+   * Re-run the current view's query.
+   *
+   * `force` skips the service map's browser-side cache: an explicit Refresh,
+   * `R`, the toolbar retry and the auto-refresh tick want fresh data from the
+   * server; switching views uses the cache so the drawing is not rebuilt from
+   * a late answer.
+   */
+  async reload(options?: { force?: boolean }) {
     const id = ++this.requestId;
     // A new query supersedes the previous one: cancel it in the browser so the
     // connection is freed and the server can interrupt its DuckDB scan.
@@ -920,9 +935,27 @@ export class DashboardStore {
         // The map is a network view: `profile_type` would be ignored by the
         // server, and the selector would only make the map lie about its
         // completeness. Only the window is sent.
+        //
+        // The topology is a function of the tenant and the chosen window, so a
+        // tab keeps the last answer and switching views does not re-query it:
+        // the late answer used to replace the drawing, read as a flicker, and
+        // hold up the map on every visit. An explicit refresh passes `force`
+        // and always asks the server.
         const win = this.resolveWindow();
-        const result = await api.serviceMap({ from: iso(win.from), until: iso(win.until) }, signal);
+        const key = serviceMapCacheKey({
+          tenant: this.state.tenant,
+          mode: this.state.mode,
+          range: this.state.range,
+          domainFrom: this.state.domainFrom,
+          domainUntil: this.state.domainUntil,
+          fromNs: this.state.fromNs,
+          untilNs: this.state.untilNs,
+        });
+        const cached = options?.force ? null : getCachedServiceMap(key);
+        const result =
+          cached ?? (await api.serviceMap({ from: iso(win.from), until: iso(win.until) }, signal));
         if (id !== this.requestId) return;
+        if (!cached) cacheServiceMap(key, result);
         if (!result.nodes?.length && !result.edges?.length) {
           this.commit({
             serviceMap: null,
