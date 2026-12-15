@@ -394,6 +394,174 @@ export function TimeChart({
   );
 }
 
+export interface StackedBarSeries {
+  /** Short label used by the legend and the data table. */
+  name: string;
+  /** Full description shown when hovering a coloured segment (the SQL text). */
+  title: string;
+  color: string;
+  /** Sparse `[milliseconds, value]` points. Missing buckets read as zero. */
+  points: Array<[number, number]>;
+}
+
+export interface StackedBarChartOptions {
+  /** Bucket timestamps in milliseconds, oldest first. */
+  times: number[];
+  series: StackedBarSeries[];
+  format: (value: number) => string;
+  /** Normalise every bucket to 100% instead of stacking absolute counts. */
+  normalized?: boolean;
+  height?: number;
+  testId?: string;
+  description?: string;
+}
+
+/**
+ * Stacked bars over time, optionally normalised to 100%. Each segment carries
+ * its full SQL text in the tooltip, so hovering a colour answers "which
+ * statement is this?" without needing a huge legend.
+ */
+export function StackedBarChart({
+  times,
+  series,
+  format,
+  normalized = false,
+  height = 190,
+  testId,
+  description,
+}: StackedBarChartOptions) {
+  const t = useT();
+  const descriptionId = useId();
+  const label = description ?? `Stacked bars of ${series.length} series over the selected window`;
+  const countMatrix = series.map((entry) => {
+    const lookup = new Map(entry.points);
+    return times.map((time) => lookup.get(time) ?? 0);
+  });
+  const totalByIndex = times.map((_, index) =>
+    countMatrix.reduce((sum, row) => sum + (row[index] ?? 0), 0),
+  );
+  const topAt = times.map((_, index) => {
+    for (let seriesIndex = countMatrix.length - 1; seriesIndex >= 0; seriesIndex -= 1) {
+      if ((countMatrix[seriesIndex]?.[index] ?? 0) > 0) return seriesIndex;
+    }
+    return -1;
+  });
+  const labels = times.map((time) => {
+    const date = new Date(time);
+    const pad = (value: number) => String(value).padStart(2, "0");
+    return `${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  });
+  const option: EChartsCoreOption = {
+    backgroundColor: "transparent",
+    animationDuration: 280,
+    grid: {
+      left: 46,
+      right: 12,
+      top: 10,
+      bottom: series.length > 1 ? 42 : 22,
+    },
+    tooltip: {
+      trigger: "item",
+      ...tooltipBase(),
+      formatter: (params: unknown) => {
+        const row = params as { dataIndex?: number; seriesIndex?: number };
+        const seriesIndex = row.seriesIndex ?? -1;
+        const dataIndex = row.dataIndex ?? -1;
+        const entry = series[seriesIndex];
+        if (!entry || dataIndex < 0 || dataIndex >= times.length) return "";
+        const count = countMatrix[seriesIndex]?.[dataIndex] ?? 0;
+        const total = totalByIndex[dataIndex] ?? 0;
+        const percent = total > 0 ? (count / total) * 100 : 0;
+        const swatch = escapeHtml(entry.color);
+        const title = escapeHtml(entry.title || entry.name);
+        return (
+          `<div style="max-width:420px;white-space:normal;word-break:break-word">` +
+          `<div style="color:${THEME.axis};margin-bottom:2px">${escapeHtml(clock(times[dataIndex]))}</div>` +
+          `<div style="margin-bottom:3px"><span style="display:inline-block;width:7px;height:7px;border-radius:2px;background:${swatch};margin-right:5px"></span>${title}</div>` +
+          `<div style="display:flex;gap:12px;justify-content:space-between;font-family:ui-monospace,monospace">` +
+          `<span>${escapeHtml(format(count))}</span>` +
+          `<span>${percent.toFixed(1)}%</span></div></div>`
+        );
+      },
+    },
+    legend:
+      series.length > 1
+        ? {
+            type: "scroll",
+            bottom: 0,
+            left: 0,
+            right: 0,
+            itemWidth: 7,
+            itemHeight: 7,
+            icon: "roundRect",
+            textStyle: { color: THEME.axis, fontSize: 9 },
+            pageTextStyle: { color: THEME.axis, fontSize: 9 },
+            pageIconColor: THEME.axis,
+            pageIconInactiveColor: THEME.split,
+          }
+        : { show: false },
+    xAxis: {
+      type: "category",
+      data: labels,
+      axisLabel: { color: THEME.axis, fontSize: 9, hideOverlap: true },
+      axisLine: { lineStyle: { color: THEME.split } },
+      axisTick: { show: false },
+      splitLine: { show: false },
+    },
+    yAxis: normalized
+      ? {
+          ...axisBase((value: number) => `${value.toFixed(0)}%`),
+          min: 0,
+          max: 100,
+        }
+      : { ...axisBase(format), min: 0 },
+    series: series.map((entry, seriesIndex) => ({
+      type: "bar" as const,
+      name: entry.name,
+      stack: "sql",
+      barMaxWidth: 24,
+      emphasis: { focus: "series" as const },
+      itemStyle: { color: entry.color },
+      data: times.map((_, index) => {
+        const total = totalByIndex[index] ?? 0;
+        const count = countMatrix[seriesIndex]?.[index] ?? 0;
+        return {
+          value: normalized ? (total > 0 ? (count / total) * 100 : 0) : count,
+          itemStyle: {
+            borderRadius: seriesIndex === topAt[index] ? [4, 4, 0, 0] : 0,
+          },
+        };
+      }),
+    })),
+  };
+  const rows = times.map((time, index) => [
+    clock(time),
+    ...countMatrix.map((row) => format(row[index] ?? 0)),
+  ]);
+  return (
+    <>
+      <p id={descriptionId} className="sr-only">
+        {label}
+      </p>
+      <Chart
+        option={option}
+        height={height}
+        testId={testId}
+        label={label}
+        describedBy={descriptionId}
+        signature={`${formatSignature(format)}|${normalized ? "pct" : "count"}|${series
+          .map((entry) => `${entry.name}:${entry.title}`)
+          .join("\u0001")}`}
+      />
+      <DataTable
+        columns={[t("Time"), ...series.map((entry) => entry.name)]}
+        rows={rows}
+        testId={testId}
+      />
+    </>
+  );
+}
+
 export interface BarChartOptions {
   items: Array<{ name: string; value: number }>;
   format: (value: number) => string;

@@ -25,6 +25,53 @@ pub struct SqlInsights {
     /// Dense activity buckets across the window, for the overview trend.
     #[serde(default)]
     pub buckets: Vec<SqlBucket>,
+    /// Per-digest activity series for the top statements, used by the stacked
+    /// activity chart. Sparse: only non-zero buckets are present.
+    #[serde(default)]
+    pub stack: Vec<SqlStackSeries>,
+    /// Calls in each bucket from statements beyond the top [`Self::stack`].
+    #[serde(default)]
+    pub stack_other: Vec<SqlPoint>,
+    /// Values available for the filter pickers in the selected window. These
+    /// are not narrowed by the current filter so a picker never loses its
+    /// alternatives after the user chooses one.
+    #[serde(default)]
+    pub facets: SqlFacets,
+}
+
+/// Filter applied to every aggregate in [`SqlInsights`].
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct SqlFilter {
+    /// Case-insensitive terms matched against the statement text and digest.
+    /// Every whitespace-separated term must match.
+    #[serde(default)]
+    pub query: String,
+    #[serde(default)]
+    pub protocol: String,
+    #[serde(default)]
+    pub client: String,
+    #[serde(default)]
+    pub server: String,
+}
+
+impl SqlFilter {
+    pub fn is_empty(&self) -> bool {
+        self.query.trim().is_empty()
+            && self.protocol.trim().is_empty()
+            && self.client.trim().is_empty()
+            && self.server.trim().is_empty()
+    }
+}
+
+/// Distinct filter values observed in a SQL window.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct SqlFacets {
+    #[serde(default)]
+    pub protocols: Vec<String>,
+    #[serde(default)]
+    pub clients: Vec<String>,
+    #[serde(default)]
+    pub servers: Vec<String>,
 }
 
 impl SqlInsights {
@@ -78,6 +125,15 @@ pub struct SqlHot {
 pub struct SqlPoint {
     pub at_ns: u64,
     pub calls: u64,
+}
+
+/// One statement's bucketed activity in the stacked SQL chart.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct SqlStackSeries {
+    pub fingerprint: String,
+    pub sql: String,
+    pub protocol: String,
+    pub points: Vec<SqlPoint>,
 }
 
 /// One recent SQL row: digest-level aggregate for a bucket and endpoint pair.

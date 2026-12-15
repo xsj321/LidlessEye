@@ -59,7 +59,10 @@ pub use servicemap::{
     ServiceMapBatch, ServiceNode, SqlObservation, servicemap, servicemap_histogram,
     servicemap_history, sql_fingerprint,
 };
-pub use sql::{SqlBucket, SqlHot, SqlInsights, SqlPoint, SqlRecent, SqlSummary};
+pub use sql::{
+    SqlBucket, SqlFacets, SqlFilter, SqlHot, SqlInsights, SqlPoint, SqlRecent, SqlStackSeries,
+    SqlSummary,
+};
 pub use store::{
     BatchMeta, CompactStats, DB_FILE, MAX_SCAN_ROWS, NetMetric, PruneStats, S3Config,
     SCHEMA_VERSION, SampleRow, ScanQuery, ScanResult, SeriesInfo, StorageMode, Store, StoreConfig,

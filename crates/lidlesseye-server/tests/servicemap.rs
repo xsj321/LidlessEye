@@ -330,8 +330,88 @@ async fn sql_insights_are_ingested_and_returned_by_window() {
     assert_eq!(hot["calls"], 2);
     assert_eq!(hot["share"], 1.0);
     assert_eq!(hot["series"].as_array().unwrap().len(), 1, "{body}");
+    assert_eq!(
+        body["stack"][0]["fingerprint"],
+        "select * from orders where id = ?"
+    );
     let recent = &body["recent"][0];
     assert_eq!(recent["client"], "shop/checkout");
     assert_eq!(recent["server"], "shop/payments");
     assert_eq!(recent["sql"], "SELECT * FROM orders WHERE id = 1");
+}
+
+#[tokio::test]
+async fn sql_insights_can_be_filtered_by_statement_protocol_and_endpoints() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = router(dir.path()).await;
+    let now = lidlesseye_core::now_ns();
+    let start = now - 60_000_000_000;
+
+    let mut payload = batch(start, 1);
+    payload["sql_events"] = json!([
+        {
+            "sql": "SELECT * FROM orders WHERE id = 1",
+            "fingerprint": "select * from orders where id = ?",
+            "protocol": "mysql",
+            "client": "shop/checkout",
+            "server": "shop/payments",
+            "calls": 2
+        },
+        {
+            "sql": "SELECT * FROM events WHERE kind = 'click'",
+            "fingerprint": "select * from events where kind = ?",
+            "protocol": "postgres",
+            "client": "shop/reporting",
+            "server": "shop/analytics",
+            "calls": 5
+        }
+    ]);
+    let (status, body) = call(
+        &app,
+        "POST",
+        "/api/v1/servicemap/ingest",
+        Some(json!({ "batches": [payload] })),
+        &[],
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let (status, body) = call(
+        &app,
+        "GET",
+        "/api/v1/sql?from=now-5m&buckets=10&limit=5&q=EVENTS&protocol=POSTGRES&client=shop%2Freporting&server=shop%2Fanalytics",
+        None,
+        &[],
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["summary"]["statements"], 1, "{body}");
+    assert_eq!(body["summary"]["calls"], 5, "{body}");
+    assert_eq!(body["hot"].as_array().unwrap().len(), 1, "{body}");
+    assert_eq!(body["hot"][0]["protocol"], "postgres", "{body}");
+    assert_eq!(body["recent"][0]["client"], "shop/reporting", "{body}");
+    assert_eq!(body["stack"].as_array().unwrap().len(), 1, "{body}");
+    assert_eq!(
+        body["facets"]["protocols"],
+        json!(["mysql", "postgres"]),
+        "{body}"
+    );
+
+    let (status, body) = call(
+        &app,
+        "GET",
+        "/api/v1/sql?from=now-5m&buckets=10&q=DELETE%20FROM%20nothing",
+        None,
+        &[],
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["summary"]["calls"], 0, "{body}");
+    assert!(body["hot"].as_array().unwrap().is_empty(), "{body}");
+    assert!(body["recent"].as_array().unwrap().is_empty(), "{body}");
+    assert_eq!(
+        body["facets"]["clients"],
+        json!(["shop/checkout", "shop/reporting"]),
+        "{body}"
+    );
 }

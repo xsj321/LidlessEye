@@ -428,6 +428,22 @@ export interface SqlInsightsPayload {
   hot: SqlHot[];
   recent: SqlRecent[];
   buckets: SqlBucket[];
+  stack?: SqlStackSeries[];
+  stack_other?: SqlPoint[];
+  facets?: SqlFacets;
+}
+
+export interface SqlStackSeries {
+  fingerprint: string;
+  sql: string;
+  protocol: string;
+  points: SqlPoint[];
+}
+
+export interface SqlFacets {
+  protocols: string[];
+  clients: string[];
+  servers: string[];
 }
 
 export interface SqlSummary {

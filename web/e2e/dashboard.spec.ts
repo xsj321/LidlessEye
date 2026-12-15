@@ -170,6 +170,29 @@ const SQL_INSIGHTS = {
     { at_ns: 1_000_000_000_000, calls: 40, statements: 2 },
     { at_ns: 1_000_300_000_000_000, calls: 80, statements: 2 },
   ],
+  stack: [
+    {
+      fingerprint: "select * from orders where id = ?",
+      sql: "SELECT * FROM orders WHERE id = ?",
+      protocol: "mysql",
+      points: [
+        { at_ns: 1_000_000_000_000, calls: 30 },
+        { at_ns: 1_000_300_000_000_000, calls: 60 },
+      ],
+    },
+    {
+      fingerprint: "update inventory set stock = ? where sku = ?",
+      sql: "UPDATE inventory SET stock = ? WHERE sku = ?",
+      protocol: "postgres",
+      points: [{ at_ns: 1_000_000_000_000, calls: 30 }],
+    },
+  ],
+  stack_other: [],
+  facets: {
+    protocols: ["mysql", "postgres"],
+    clients: ["shop/checkout"],
+    servers: ["shop/payments", "shop/inventory"],
+  },
 };
 
 const COVERAGE = {
@@ -1075,6 +1098,43 @@ test.describe("sql page", () => {
     await page.getByRole("option", { name: "Last hour" }).click();
     await expect
       .poll(() => captured.some((call) => call.path === "/sql" && call.query.includes("from=now-60m")))
+      .toBe(true);
+  });
+
+  test("searches, filters and switches the SQL chart to a normalised stack", async ({ page }) => {
+    const captured = await mockApi(page);
+    await page.goto("/");
+    await page.locator('[data-view="sql"]').click();
+
+    await expect(page.locator('[data-testid="sql-filters"]')).toBeVisible();
+    await expect(page.locator('[data-testid="sql-activity-chart"]')).toBeVisible();
+
+    await page.locator('[data-testid="sql-search"]').fill("orders");
+    await expect
+      .poll(() => captured.some((call) => call.path === "/sql" && call.query.includes("q=orders")))
+      .toBe(true);
+
+    await page.getByRole("combobox", { name: "Protocol" }).click();
+    await page.getByRole("option", { name: "mysql", exact: true }).click();
+    await expect
+      .poll(() => captured.some((call) => call.path === "/sql" && call.query.includes("protocol=mysql")))
+      .toBe(true);
+    await expect(page.locator('[data-testid="sql-clear-filters"]')).toBeVisible();
+
+    await page.locator('[data-testid="sql-chart-normalized"]').click();
+    await expect(page.locator('[data-testid="sql-chart-normalized"]')).toHaveAttribute("aria-pressed", "true");
+
+    await page.locator('[data-testid="sql-clear-filters"]').click();
+    await expect
+      .poll(() =>
+        captured.some(
+          (call) =>
+            call.path === "/sql" &&
+            call.query.includes("buckets=60") &&
+            !call.query.includes("q=") &&
+            !call.query.includes("protocol="),
+        ),
+      )
       .toBe(true);
   });
 });

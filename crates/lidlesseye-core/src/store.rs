@@ -56,7 +56,10 @@ use crate::selector::{MatchOp, Selector};
 use crate::servicemap::{
     InstanceInfo, MapEdge, MapHistoryPoint, MapNode, NodeKind, ServiceMapBatch, node_id,
 };
-use crate::sql::{SqlBucket, SqlHot, SqlInsights, SqlPoint, SqlRecent, SqlSummary};
+use crate::sql::{
+    SqlBucket, SqlFacets, SqlFilter, SqlHot, SqlInsights, SqlPoint, SqlRecent, SqlStackSeries,
+    SqlSummary,
+};
 use crate::time::now_ns;
 
 /// Version of the table layout. Bumped when a change needs a migration.
@@ -4321,6 +4324,21 @@ impl Store {
         step_ns: u64,
         limit: usize,
     ) -> Result<SqlInsights> {
+        self.sql_insights_filtered(from_ns, until_ns, step_ns, limit, &SqlFilter::default())
+    }
+
+    /// [`Store::sql_insights`] restricted to statements, protocols and
+    /// endpoints matching `filter`. Summary, activity buckets, hot digests and
+    /// recent rows all describe the same filtered slice; the filter picker
+    /// facets always come from the unfiltered window.
+    pub fn sql_insights_filtered(
+        &self,
+        from_ns: u64,
+        until_ns: u64,
+        step_ns: u64,
+        limit: usize,
+        filter: &SqlFilter,
+    ) -> Result<SqlInsights> {
         let until_ns = until_ns.max(from_ns.saturating_add(1));
         let step_ns = step_ns.max(1);
         let limit = limit.clamp(1, 50);
@@ -4334,14 +4352,24 @@ impl Store {
             ..Default::default()
         };
 
+        let (where_sql, where_values) = sql_filter_clause(from_ns, until_ns, filter);
+        let query_sql = |select: &str, tail: &str| {
+            format!("SELECT {select} FROM {span} WHERE {where_sql} {tail}")
+        };
+        let query_values = |extra: &[duckdb::types::Value]| {
+            let mut values = where_values.clone();
+            values.extend_from_slice(extra);
+            values
+        };
+
         let (statements, calls, clients, servers): (i64, i64, i64, i64) = conn
             .query_row(
-                &format!(
-                    "SELECT count(DISTINCT fingerprint), coalesce(sum(calls), 0), \
-                            count(DISTINCT client_id), count(DISTINCT server_id) \
-                     FROM {span} WHERE bucket_ns >= ? AND bucket_ns < ?"
+                &query_sql(
+                    "count(DISTINCT fingerprint), coalesce(sum(calls), 0), \
+                     count(DISTINCT client_id), count(DISTINCT server_id)",
+                    "",
                 ),
-                params![ts(from_ns), ts(until_ns)],
+                duckdb::params_from_iter(where_values.iter().cloned()),
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
             )
             .map_err(db_err)?;
@@ -4361,16 +4389,17 @@ impl Store {
         let mut hot = Vec::new();
         {
             let mut stmt = conn
-                .prepare_cached(&format!(
-                    "SELECT fingerprint, arg_max(sql, bucket_ns), arg_max(protocol, bucket_ns), \
-                            sum(calls), count(DISTINCT client_id), count(DISTINCT server_id), \
-                            max(bucket_ns) \
-                     FROM {span} WHERE bucket_ns >= ? AND bucket_ns < ? \
-                     GROUP BY fingerprint ORDER BY sum(calls) DESC, fingerprint LIMIT ?"
+                .prepare_cached(&query_sql(
+                    "fingerprint, arg_max(sql, bucket_ns), arg_max(protocol, bucket_ns), \
+                     sum(calls), count(DISTINCT client_id), count(DISTINCT server_id), \
+                     max(bucket_ns)",
+                    "GROUP BY fingerprint ORDER BY sum(calls) DESC, fingerprint LIMIT ?",
                 ))
                 .map_err(db_err)?;
+            let mut query_params = query_values(&[]);
+            query_params.push(duckdb::types::Value::BigInt(limit as i64));
             let mut rows = stmt
-                .query(params![ts(from_ns), ts(until_ns), limit as i64])
+                .query(duckdb::params_from_iter(query_params))
                 .map_err(db_err)?;
             while let Some(row) = rows.next().map_err(db_err)? {
                 let sql = row
@@ -4418,17 +4447,15 @@ impl Store {
                 .prepare(&format!(
                     "SELECT fingerprint, CAST((bucket_ns - ?) / ? AS BIGINT) AS slot, \
                             sum(calls) \
-                     FROM {span} WHERE bucket_ns >= ? AND bucket_ns < ? \
-                       AND fingerprint IN ({placeholders}) \
+                     FROM {span} WHERE {where_sql} AND fingerprint IN ({placeholders}) \
                      GROUP BY 1, 2 ORDER BY 1, 2"
                 ))
                 .map_err(db_err)?;
             let mut query_params = vec![
                 duckdb::types::Value::BigInt(ts(from_ns)),
                 duckdb::types::Value::BigInt(step_ns as i64),
-                duckdb::types::Value::BigInt(ts(from_ns)),
-                duckdb::types::Value::BigInt(ts(until_ns)),
             ];
+            query_params.extend(where_values.iter().cloned());
             query_params.extend(
                 hot.iter()
                     .map(|entry| duckdb::types::Value::Text(entry.fingerprint.clone())),
@@ -4466,17 +4493,16 @@ impl Store {
                 .prepare_cached(&format!(
                     "SELECT CAST((bucket_ns - ?) / ? AS BIGINT) AS slot, sum(calls), \
                             count(DISTINCT fingerprint) \
-                     FROM {span} WHERE bucket_ns >= ? AND bucket_ns < ? \
-                     GROUP BY slot ORDER BY slot"
+                     FROM {span} WHERE {where_sql} GROUP BY slot ORDER BY slot"
                 ))
                 .map_err(db_err)?;
+            let mut query_params = vec![
+                duckdb::types::Value::BigInt(ts(from_ns)),
+                duckdb::types::Value::BigInt(step_ns as i64),
+            ];
+            query_params.extend(where_values.iter().cloned());
             let mut rows = stmt
-                .query(params![
-                    ts(from_ns),
-                    step_ns as i64,
-                    ts(from_ns),
-                    ts(until_ns)
-                ])
+                .query(duckdb::params_from_iter(query_params))
                 .map_err(db_err)?;
             while let Some(row) = rows.next().map_err(db_err)? {
                 let slot = row.get::<_, i64>(0).unwrap_or(-1);
@@ -4486,6 +4512,37 @@ impl Store {
                         row.get::<_, i64>(2).unwrap_or(0).max(0) as u64;
                 }
             }
+        }
+        let stack_len = out.hot.len().min(8);
+        out.stack = out
+            .hot
+            .iter()
+            .take(stack_len)
+            .map(|entry| SqlStackSeries {
+                fingerprint: entry.fingerprint.clone(),
+                sql: entry.sql.clone(),
+                protocol: entry.protocol.clone(),
+                points: entry.series.clone(),
+            })
+            .collect();
+        if out.hot.len() > stack_len {
+            let mut top_points: HashMap<u64, u64> = HashMap::new();
+            for entry in out.stack.iter() {
+                for point in entry.points.iter() {
+                    *top_points.entry(point.at_ns).or_default() += point.calls;
+                }
+            }
+            out.stack_other = buckets
+                .iter()
+                .filter_map(|bucket| {
+                    let top = top_points.get(&bucket.at_ns).copied().unwrap_or(0);
+                    let calls = bucket.calls.saturating_sub(top);
+                    (calls > 0).then_some(SqlPoint {
+                        at_ns: bucket.at_ns,
+                        calls,
+                    })
+                })
+                .collect();
         }
         out.buckets = buckets;
 
@@ -4497,14 +4554,16 @@ impl Store {
                     "SELECT bucket_ns, fingerprint, arg_max(sql, bucket_ns), protocol, \
                             client_id, server_id, client_container, server_container, \
                             client_pod, server_pod, sum(calls) \
-                     FROM {span} WHERE bucket_ns >= ? AND bucket_ns < ? \
+                     FROM {span} WHERE {where_sql} \
                      GROUP BY bucket_ns, fingerprint, protocol, client_id, server_id, \
                               client_container, server_container, client_pod, server_pod \
                      ORDER BY bucket_ns DESC, sum(calls) DESC LIMIT ?"
                 ))
                 .map_err(db_err)?;
+            let mut query_params = query_values(&[]);
+            query_params.push(duckdb::types::Value::BigInt(recent_limit));
             let mut rows = stmt
-                .query(params![ts(from_ns), ts(until_ns), recent_limit])
+                .query(duckdb::params_from_iter(query_params))
                 .map_err(db_err)?;
             while let Some(row) = rows.next().map_err(db_err)? {
                 let text = |index: usize| -> String {
@@ -4529,6 +4588,11 @@ impl Store {
             }
         }
         out.recent = recent;
+        out.facets = SqlFacets {
+            protocols: query_distinct_sql_column(&conn, &span, "protocol", from_ns, until_ns)?,
+            clients: query_distinct_sql_column(&conn, &span, "client_id", from_ns, until_ns)?,
+            servers: query_distinct_sql_column(&conn, &span, "server_id", from_ns, until_ns)?,
+        };
         Ok(out)
     }
 
@@ -5658,6 +5722,66 @@ pub fn decode_labels(text: &str) -> BTreeMap<String, String> {
     out
 }
 
+fn sql_filter_clause(
+    from_ns: u64,
+    until_ns: u64,
+    filter: &SqlFilter,
+) -> (String, Vec<duckdb::types::Value>) {
+    let mut clauses = vec!["bucket_ns >= ?".to_string(), "bucket_ns < ?".to_string()];
+    let mut values = vec![
+        duckdb::types::Value::BigInt(ts(from_ns)),
+        duckdb::types::Value::BigInt(ts(until_ns)),
+    ];
+    for term in filter.query.split_whitespace() {
+        clauses.push(
+            "(strpos(lower(coalesce(sql, '')), lower(?)) > 0 \
+              OR strpos(lower(fingerprint), lower(?)) > 0)"
+                .to_string(),
+        );
+        values.push(duckdb::types::Value::Text(term.to_string()));
+        values.push(duckdb::types::Value::Text(term.to_string()));
+    }
+    let protocol = filter.protocol.trim();
+    if !protocol.is_empty() {
+        clauses.push("lower(coalesce(protocol, '')) = lower(?)".to_string());
+        values.push(duckdb::types::Value::Text(protocol.to_string()));
+    }
+    let client = filter.client.trim();
+    if !client.is_empty() {
+        clauses.push("client_id = ?".to_string());
+        values.push(duckdb::types::Value::Text(client.to_string()));
+    }
+    let server = filter.server.trim();
+    if !server.is_empty() {
+        clauses.push("server_id = ?".to_string());
+        values.push(duckdb::types::Value::Text(server.to_string()));
+    }
+    (clauses.join(" AND "), values)
+}
+
+fn query_distinct_sql_column(
+    conn: &duckdb::Connection,
+    span: &str,
+    column: &str,
+    from_ns: u64,
+    until_ns: u64,
+) -> Result<Vec<String>> {
+    let mut stmt = conn
+        .prepare_cached(&format!(
+            "SELECT DISTINCT {column} AS value FROM {span} \
+             WHERE bucket_ns >= ? AND bucket_ns < ? \
+               AND {column} IS NOT NULL AND {column} <> '' \
+             ORDER BY value LIMIT 200"
+        ))
+        .map_err(db_err)?;
+    let mut rows = stmt.query([ts(from_ns), ts(until_ns)]).map_err(db_err)?;
+    let mut values = Vec::new();
+    while let Some(row) = rows.next().map_err(db_err)? {
+        values.push(row.get::<_, String>(0).map_err(db_err)?);
+    }
+    Ok(values)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -6765,6 +6889,47 @@ mod tests {
         assert_eq!(insight.buckets[0].calls, 2);
         assert_eq!(insight.buckets[1].calls, 4);
         assert_eq!(insight.buckets[2].calls, 0);
+        assert_eq!(insight.facets.protocols, vec!["mysql", "postgres"]);
+        assert_eq!(insight.facets.clients, vec!["shop/a"]);
+        assert_eq!(insight.facets.servers, vec!["shop/db", "shop/pg"]);
+
+        let filtered = store
+            .sql_insights_filtered(
+                start,
+                start + 30_000_000_000,
+                10_000_000_000,
+                10,
+                &SqlFilter {
+                    query: "ORDERS".to_string(),
+                    protocol: "MYSQL".to_string(),
+                    client: "shop/a".to_string(),
+                    server: "shop/db".to_string(),
+                },
+            )
+            .unwrap();
+        assert_eq!(filtered.summary.statements, 1);
+        assert_eq!(filtered.summary.calls, 2);
+        assert_eq!(filtered.summary.servers, 1);
+        assert_eq!(filtered.hot.len(), 1);
+        assert_eq!(filtered.recent.len(), 1);
+        assert_eq!(filtered.recent[0].server, "shop/db");
+        assert_eq!(filtered.facets.protocols, vec!["mysql", "postgres"]);
+
+        let none = store
+            .sql_insights_filtered(
+                start,
+                start + 30_000_000_000,
+                10_000_000_000,
+                10,
+                &SqlFilter {
+                    query: "DELETE FROM nothing".to_string(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(none.summary.calls, 0);
+        assert!(none.hot.is_empty());
+        assert!(none.recent.is_empty());
 
         drop(store);
         std::fs::remove_dir_all(dir).unwrap();

@@ -22,8 +22,8 @@ use lidlesseye_core::pprof::PprofOptions;
 use lidlesseye_core::servicemap::ServiceMapBatch;
 use lidlesseye_core::{
     AllocatorKind, DiffFlamegraph, DiffOptions, Flamegraph, MapHistogram, MapHistory, ProfileType,
-    QueryOptions, Selector, ServiceMap, SqlInsights, Store, TenantId, TenantInfo, TimeSeries,
-    TimeSeriesOptions, TopResult, now_ns,
+    QueryOptions, Selector, ServiceMap, SqlFilter, SqlInsights, Store, TenantId, TenantInfo,
+    TimeSeries, TimeSeriesOptions, TopResult, now_ns,
 };
 
 use crate::error::ApiError;
@@ -1092,6 +1092,12 @@ pub async fn sql_insights(
         .unwrap_or(1)
         .max(1);
     let limit = params.usize_param("limit", 12).clamp(1, 50);
+    let filter = SqlFilter {
+        query: params.get("q").unwrap_or_default().to_string(),
+        protocol: params.get("protocol").unwrap_or_default().to_string(),
+        client: params.get("client").unwrap_or_default().to_string(),
+        server: params.get("server").unwrap_or_default().to_string(),
+    };
     let Some(store) = maybe_store(&state, &caller).await else {
         return Ok(Json(SqlInsights::empty(from, until, step)));
     };
@@ -1099,7 +1105,7 @@ pub async fn sql_insights(
     let started = Instant::now();
     let insights = state
         .query_guard(store.clone())
-        .run(move || store.sql_insights(from, until, step, limit))
+        .run(move || store.sql_insights_filtered(from, until, step, limit, &filter))
         .await
         .map_err(ApiError::from)?;
     state.record_query(&caller.tenant, started);

@@ -489,7 +489,10 @@ Counts are **kernel observations**, not database-side execution counters.
 
 Query parameters: `from`/`until` (see [Time ranges](#time-ranges), default last
 hour), `buckets` (10–240, default 60), `limit` (1–50 hottest digests, default
-12).
+12). Optional filters narrow every section of the response: `q` matches SQL
+text or fingerprint (case-insensitive, all whitespace-separated terms must
+match), and `protocol`, `client`, and `server` select exact values reported in
+the window. `facets` returns the available values for those three filters.
 
 ```json
 {
@@ -521,12 +524,27 @@ hour), `buckets` (10–240, default 60), `limit` (1–50 hottest digests, defaul
       "calls": 4
     }
   ],
-  "buckets": [{ "at_ns": 1700000000000000000, "calls": 40, "statements": 2 }]
+  "buckets": [{ "at_ns": 1700000000000000000, "calls": 40, "statements": 2 }],
+  "stack": [
+    {
+      "fingerprint": "select * from orders where id = ?",
+      "sql": "SELECT * FROM orders WHERE id = ?",
+      "protocol": "mysql",
+      "points": [{ "at_ns": 1700000000000000000, "calls": 30 }]
+    }
+  ],
+  "stack_other": [{ "at_ns": 1700000000000000000, "calls": 10 }],
+  "facets": {
+    "protocols": ["mysql", "postgres"],
+    "clients": ["shop/checkout"],
+    "servers": ["shop/payments"]
+  }
 }
 ```
 
 `hot[].series` is sparse (non-zero buckets only); `buckets` is dense for chart
-rendering. The endpoint is tenant-scoped and respects the caller's read-only
+rendering. `stack` carries the hottest filtered statements per bucket and
+`stack_other` folds the remainder into one series for charting. The endpoint is tenant-scoped and respects the caller's read-only
 token. SQL capture is sampled by the eBPF probe (at most twelve client writes
 per connection per window; MySQL `COM_QUERY`/`COM_STMT_PREPARE`, PostgreSQL
 `Query`/`Parse`), so the numbers are useful for finding hot statements and

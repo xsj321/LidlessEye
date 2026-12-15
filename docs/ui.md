@@ -238,11 +238,14 @@ crossing the cluster. It owns its own range selector (Last 5 minutes through
 Last 24 hours), a Live switch that polls every 3 seconds, and a Refresh button;
 the profile query toolbar, filter rows and time bar are hidden because they do
 not apply to this view. The header shows observed calls, calls/s, distinct SQL
-statements, clients and servers. Below that are an activity chart, a **Top SQL**
+statements, clients and servers. A search box and protocol, client, and server
+selects filter the whole view; filter options come from the selected time
+window. Below that is a rounded stacked bar activity chart (counts or 100%,
+with the SQL statement shown on hovering a coloured segment), a **Top SQL**
 table ranked by observed calls (share, rate, client/server counts, last seen)
 and a detail panel for the selected digest with its representative statement
 and bucket trend. The **Recent statements** table lists digest-level rows for
-the latest buckets across endpoint pairs. Everything is labelled as kernel
+the latest buckets across endpoint pairs and scrolls inside its own area. Everything is labelled as kernel
 observations, not database execution counters, and SQL stats follow the same
 tenant retention and disk cap as the other time-scoped tables.
 

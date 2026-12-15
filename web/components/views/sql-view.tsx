@@ -14,10 +14,13 @@ import {
   Database,
   Loader2,
   RefreshCw,
+  Search,
+  X,
 } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import {
   Select,
   SelectContent,
@@ -41,7 +44,19 @@ import type { SqlHot, SqlInsightsPayload, SqlRecent } from "@/lib/types";
 import { useDashboard } from "@/lib/use-dashboard";
 import { cn } from "@/lib/utils";
 
-import { TimeChart } from "./service-map/charts";
+import { StackedBarChart, TimeChart } from "./service-map/charts";
+
+const SQL_COLORS = [
+  "#5b9cf6",
+  "#f59e0b",
+  "#34d399",
+  "#a78bfa",
+  "#f472b6",
+  "#22d3ee",
+  "#fb923c",
+  "#a3e635",
+];
+const OTHER_COLOR = "#64748b";
 
 const RANGES = [
   { minutes: 5, label: "Last 5 minutes" },
@@ -116,8 +131,8 @@ function EndpointCell({
 function RecentTable({ rows }: { rows: SqlRecent[] }) {
   const t = useT();
   return (
-    <Table>
-      <TableHeader>
+    <Table className="min-w-[760px]">
+      <TableHeader className="sticky top-0 z-10 bg-card">
         <TableRow>
           <TableHead className="w-[92px] text-[11px]">{t("Time bucket")}</TableHead>
           <TableHead className="text-[11px]">{t("SQL")}</TableHead>
@@ -245,7 +260,18 @@ export function SqlView() {
   const [updatedAt, setUpdatedAt] = useState<number | null>(null);
   const [nonce, setNonce] = useState(0);
   const [picked, setPicked] = useState<string | null>(null);
+  const [search, setSearch] = useState("");
+  const [query, setQuery] = useState("");
+  const [protocol, setProtocol] = useState("");
+  const [client, setClient] = useState("");
+  const [server, setServer] = useState("");
+  const [normalized, setNormalized] = useState(false);
   const requestId = useRef(0);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => setQuery(search.trim()), 250);
+    return () => window.clearTimeout(timer);
+  }, [search]);
 
   useEffect(() => {
     let stopped = false;
@@ -265,6 +291,10 @@ export function SqlView() {
             until: "now",
             buckets: 60,
             limit: 15,
+            q: query || undefined,
+            protocol: protocol || undefined,
+            client: client || undefined,
+            server: server || undefined,
           },
           controller.signal,
         );
@@ -298,7 +328,7 @@ export function SqlView() {
       active?.abort();
       if (timer !== undefined) window.clearInterval(timer);
     };
-  }, [minutes, live, time.tenant, time.refreshTick, nonce]);
+  }, [minutes, live, time.tenant, time.refreshTick, nonce, query, protocol, client, server]);
 
   // Keep the detail panel useful while the top list changes: follow the same
   // digest if it is still present, otherwise fall back to the hottest one.
@@ -313,19 +343,58 @@ export function SqlView() {
     [data, picked],
   );
 
-  const activityPoints = useMemo(
+  const chartTimes = useMemo(
     () =>
-      (data?.buckets ?? []).map(
-        (bucket) => [Number(bucket.at_ns) / 1e6, bucket.calls] as [number, number],
-      ),
+      (data?.buckets ?? []).map((bucket) => Math.round(Number(bucket.at_ns) / 1e6)),
     [data],
   );
 
+  const stackSeries = useMemo(() => {
+    if (!data) return [];
+    const stacks = data.stack?.length
+      ? data.stack
+      : data.hot.slice(0, 8).map((entry) => ({
+          fingerprint: entry.fingerprint,
+          sql: entry.sql,
+          protocol: entry.protocol,
+          points: entry.series,
+        }));
+    const series = stacks.map((entry, index) => ({
+      name: `SQL ${index + 1}`,
+      title: entry.sql || entry.fingerprint,
+      color: SQL_COLORS[index % SQL_COLORS.length],
+      points: entry.points.map(
+        (point) => [Math.round(Number(point.at_ns) / 1e6), point.calls] as [number, number],
+      ),
+    }));
+    if (data.stack_other?.length) {
+      series.push({
+        name: t("Other"),
+        title: t("Other SQL statements"),
+        color: OTHER_COLOR,
+        points: data.stack_other.map(
+          (point) => [Math.round(Number(point.at_ns) / 1e6), point.calls] as [number, number],
+        ),
+      });
+    }
+    return series;
+  }, [data, t]);
+
   const summary = data?.summary;
   const hasSql = (summary?.calls ?? 0) > 0;
+  const activeFilter = Boolean(query || protocol || client || server);
+  const clearFilters = () => {
+    setSearch("");
+    setQuery("");
+    setProtocol("");
+    setClient("");
+    setServer("");
+  };
+  const distinct = (values: string[] | undefined, current: string) =>
+    Array.from(new Set([...(values ?? []), ...(current ? [current] : [])]));
 
   return (
-    <div className="flex h-full min-h-0 flex-col gap-3" data-testid="sql-view">
+    <div className="flex min-h-full flex-col gap-3 pb-4" data-testid="sql-view">
       <div className="flex flex-wrap items-end justify-between gap-2">
         <div className="min-w-0">
           <div className="flex items-center gap-2">
@@ -399,6 +468,115 @@ export function SqlView() {
         ) : null}
       </div>
 
+      <div
+        className="flex flex-wrap items-center gap-2 rounded-lg border bg-card/40 p-2"
+        data-testid="sql-filters"
+      >
+        <div className="relative min-w-[220px] flex-1">
+          <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
+          <Input
+            value={search}
+            onChange={(event) => setSearch(event.target.value)}
+            placeholder={t("Search SQL text or digest")}
+            aria-label={t("Search SQL")}
+            className="h-8 pr-8 pl-8 text-xs"
+            data-testid="sql-search"
+          />
+          {search ? (
+            <button
+              type="button"
+              aria-label={t("Clear search")}
+              className="absolute top-1/2 right-2 -translate-y-1/2 rounded-sm p-0.5 text-muted-foreground hover:text-foreground"
+              onClick={() => {
+                setSearch("");
+                setQuery("");
+              }}
+            >
+              <X className="size-3.5" />
+            </button>
+          ) : null}
+        </div>
+
+        <Select
+          value={protocol || "all"}
+          onValueChange={(value) => setProtocol(value === "all" ? "" : value)}
+        >
+          <SelectTrigger
+            size="sm"
+            className="h-8 w-[140px] text-xs"
+            aria-label={t("Protocol")}
+            data-testid="sql-filter-protocol"
+          >
+            <SelectValue placeholder={t("All protocols")} />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">{t("All protocols")}</SelectItem>
+            {distinct(data?.facets?.protocols, protocol).map((value) => (
+              <SelectItem key={value} value={value}>
+                {value}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+
+        <Select
+          value={client || "all"}
+          onValueChange={(value) => setClient(value === "all" ? "" : value)}
+        >
+          <SelectTrigger
+            size="sm"
+            className="h-8 w-[170px] text-xs"
+            aria-label={t("Client")}
+            data-testid="sql-filter-client"
+          >
+            <SelectValue placeholder={t("All clients")} />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">{t("All clients")}</SelectItem>
+            {distinct(data?.facets?.clients, client).map((value) => (
+              <SelectItem key={value} value={value}>
+                {value}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+
+        <Select
+          value={server || "all"}
+          onValueChange={(value) => setServer(value === "all" ? "" : value)}
+        >
+          <SelectTrigger
+            size="sm"
+            className="h-8 w-[170px] text-xs"
+            aria-label={t("Server")}
+            data-testid="sql-filter-server"
+          >
+            <SelectValue placeholder={t("All servers")} />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">{t("All servers")}</SelectItem>
+            {distinct(data?.facets?.servers, server).map((value) => (
+              <SelectItem key={value} value={value}>
+                {value}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+
+        {activeFilter ? (
+          <Button
+            variant="ghost"
+            size="sm"
+            className="h-8 text-xs"
+            onClick={clearFilters}
+            data-testid="sql-clear-filters"
+          >
+            <X className="size-3" />
+            {t("Clear filters")}
+          </Button>
+        ) : null}
+      </div>
+
       {error ? (
         <div
           role="alert"
@@ -455,48 +633,99 @@ export function SqlView() {
 
           {!hasSql ? (
             <div
-              className="flex min-h-[280px] flex-1 flex-col items-center justify-center gap-2 rounded-lg border border-dashed p-6 text-center"
-              data-testid="sql-empty"
+              className="flex min-h-[280px] flex-col items-center justify-center gap-2 rounded-lg border border-dashed p-6 text-center"
+              data-testid={activeFilter ? "sql-no-match" : "sql-empty"}
             >
-              <Activity className="size-5 text-muted-foreground" />
-              <div className="text-sm font-medium">{t("No SQL observed in this window.")}</div>
-              <p className="max-w-md text-xs leading-relaxed text-muted-foreground">
-                {t(
-                  "Make sure the agent is running on a node with MySQL or PostgreSQL traffic, then widen the window or wait for the next bucket.",
-                )}
-              </p>
+              {activeFilter ? (
+                <>
+                  <Search className="size-5 text-muted-foreground" />
+                  <div className="text-sm font-medium">{t("No SQL matches these filters.")}</div>
+                  <p className="max-w-md text-xs leading-relaxed text-muted-foreground">
+                    {t("Try a different search term or clear the filters.")}
+                  </p>
+                  <Button variant="outline" size="sm" onClick={clearFilters}>
+                    {t("Clear filters")}
+                  </Button>
+                </>
+              ) : (
+                <>
+                  <Activity className="size-5 text-muted-foreground" />
+                  <div className="text-sm font-medium">{t("No SQL observed in this window.")}</div>
+                  <p className="max-w-md text-xs leading-relaxed text-muted-foreground">
+                    {t(
+                      "Make sure the agent is running on a node with MySQL or PostgreSQL traffic, then widen the window or wait for the next bucket.",
+                    )}
+                  </p>
+                </>
+              )}
             </div>
           ) : (
             <>
               <section className="rounded-lg border bg-card/40 p-3" data-testid="sql-activity">
-                <div className="mb-1 flex flex-wrap items-baseline justify-between gap-2">
+                <div className="mb-2 flex flex-wrap items-start justify-between gap-2">
                   <div>
                     <h3 className="text-xs font-semibold">{t("SQL activity")}</h3>
                     <p className="mt-0.5 text-[10px] text-muted-foreground">
                       {t("Observed calls per bucket across the window")}
                     </p>
+                    <p className="mt-0.5 text-[10px] text-muted-foreground">
+                      {t("Hover a coloured segment to see the SQL statement.")}
+                    </p>
                   </div>
-                  <Badge variant="outline" className="text-[10px]">
-                    {formatCount(summary?.calls ?? 0)} {t("calls")}
-                  </Badge>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div
+                      className="inline-flex rounded-md border p-0.5"
+                      role="group"
+                      aria-label={t("Chart mode")}
+                    >
+                      <button
+                        type="button"
+                        className={cn(
+                          "rounded-sm px-2 py-0.5 text-[10px] transition-colors",
+                          !normalized
+                            ? "bg-muted font-medium text-foreground"
+                            : "text-muted-foreground hover:text-foreground",
+                        )}
+                        aria-pressed={!normalized}
+                        onClick={() => setNormalized(false)}
+                        data-testid="sql-chart-counts"
+                      >
+                        {t("Counts")}
+                      </button>
+                      <button
+                        type="button"
+                        className={cn(
+                          "rounded-sm px-2 py-0.5 text-[10px] transition-colors",
+                          normalized
+                            ? "bg-muted font-medium text-foreground"
+                            : "text-muted-foreground hover:text-foreground",
+                        )}
+                        aria-pressed={normalized}
+                        onClick={() => setNormalized(true)}
+                        data-testid="sql-chart-normalized"
+                      >
+                        {t("100%")}
+                      </button>
+                    </div>
+                    <Badge variant="outline" className="text-[10px]">
+                      {formatCount(summary?.calls ?? 0)} {t("calls")}
+                    </Badge>
+                  </div>
                 </div>
-                <TimeChart
-                  series={[
-                    {
-                      name: t("Calls"),
-                      color: "#5b9cf6",
-                      area: true,
-                      points: activityPoints,
-                    },
-                  ]}
+                <StackedBarChart
+                  times={chartTimes}
+                  series={stackSeries}
                   format={formatCount}
-                  height={170}
+                  normalized={normalized}
+                  height={210}
                   testId="sql-activity-chart"
-                  description={t("Observed calls over the selected window")}
+                  description={t(
+                    "Observed calls stacked by SQL digest over the selected window",
+                  )}
                 />
               </section>
 
-              <div className="grid min-h-0 gap-3 xl:grid-cols-[minmax(0,1.45fr)_minmax(340px,1fr)]">
+              <div className="grid items-start gap-3 xl:grid-cols-[minmax(0,1.45fr)_minmax(340px,1fr)]">
                 <section
                   className="min-w-0 rounded-lg border bg-card/40"
                   data-testid="sql-hot"
@@ -632,10 +861,8 @@ export function SqlView() {
                   </span>
                 </div>
                 {data.recent.length ? (
-                  <div className="overflow-x-auto">
-                    <div className="min-w-[760px]">
-                      <RecentTable rows={data.recent} />
-                    </div>
+                  <div className="max-h-[420px] overflow-auto [&_[data-slot=table-container]]:overflow-visible">
+                    <RecentTable rows={data.recent} />
                   </div>
                 ) : (
                   <div className="px-3 py-6 text-center text-xs text-muted-foreground">

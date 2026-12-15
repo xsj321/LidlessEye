@@ -1,3 +1,12 @@
+## [0.5.6] - 2026-12-15
+
+### Added
+- Search SQL statements by text or digest and filter the SQL view by protocol, client, or server. Filter options come from the selected time window, and the `/api/v1/sql` endpoint accepts `q`, `protocol`, `client`, and `server` parameters.
+
+### Fixed
+- SQL page sections no longer overlap: the view grows naturally inside its scroll container, hot SQL and detail cards align at the top, and recent statements scroll within their own table area.
+- The SQL activity chart is now a rounded stacked bar chart with a counts/100% toggle. Hovering a coloured segment shows the corresponding SQL statement.
+
 ## [0.5.5] - 2026-12-15
 
 ### Added

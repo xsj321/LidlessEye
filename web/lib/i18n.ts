@@ -358,6 +358,24 @@ const ZH: Record<string, string> = {
 
   "SQL activity": "SQL 活动",
   "Observed calls per bucket across the window": "窗口内每个时间桶的观测调用",
+  "Hover a coloured segment to see the SQL statement.":
+    "悬停在彩色分段上可查看对应 SQL 语句。",
+  "Chart mode": "图表模式",
+  Counts: "调用数",
+  "100%": "100%",
+  "Observed calls stacked by SQL digest over the selected window":
+    "所选时间窗口内按 SQL 指纹堆叠的观测调用",
+  "Search SQL text or digest": "搜索 SQL 文本或指纹",
+  "Search SQL": "搜索 SQL",
+  "All protocols": "全部协议",
+  "All clients": "全部客户端",
+  "All servers": "全部服务端",
+  "Clear filters": "清除筛选",
+  "No SQL matches these filters.": "没有符合筛选条件的 SQL。",
+  "Try a different search term or clear the filters.":
+    "请尝试其他搜索词或清除筛选条件。",
+  "Other SQL statements": "其他 SQL 语句",
+  Other: "其他",
   calls: "次调用",
   "Top SQL": "热点 SQL",
   "Ranked by observed calls in the window": "按窗口内观测调用数排序",
