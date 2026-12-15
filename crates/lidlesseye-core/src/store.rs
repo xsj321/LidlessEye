@@ -4321,7 +4321,6 @@ impl Store {
         step_ns: u64,
         limit: usize,
     ) -> Result<SqlInsights> {
-        let from_ns = from_ns;
         let until_ns = until_ns.max(from_ns.saturating_add(1));
         let step_ns = step_ns.max(1);
         let limit = limit.clamp(1, 50);
@@ -4425,10 +4424,10 @@ impl Store {
                 ))
                 .map_err(db_err)?;
             let mut query_params = vec![
-                duckdb::types::Value::BigInt(ts(from_ns) as i64),
+                duckdb::types::Value::BigInt(ts(from_ns)),
                 duckdb::types::Value::BigInt(step_ns as i64),
-                duckdb::types::Value::BigInt(ts(from_ns) as i64),
-                duckdb::types::Value::BigInt(ts(until_ns) as i64),
+                duckdb::types::Value::BigInt(ts(from_ns)),
+                duckdb::types::Value::BigInt(ts(until_ns)),
             ];
             query_params.extend(
                 hot.iter()
@@ -4454,8 +4453,8 @@ impl Store {
         }
         out.hot = hot;
 
-        let bucket_count = ((until_ns - from_ns).saturating_add(step_ns - 1) / step_ns)
-            .clamp(1, 2000) as usize;
+        let bucket_count =
+            ((until_ns - from_ns).saturating_add(step_ns - 1) / step_ns).clamp(1, 2000) as usize;
         let mut buckets: Vec<SqlBucket> = (0..bucket_count)
             .map(|index| SqlBucket {
                 at_ns: from_ns.saturating_add(index as u64 * step_ns),
@@ -4482,8 +4481,7 @@ impl Store {
             while let Some(row) = rows.next().map_err(db_err)? {
                 let slot = row.get::<_, i64>(0).unwrap_or(-1);
                 if slot >= 0 && (slot as usize) < buckets.len() {
-                    buckets[slot as usize].calls =
-                        row.get::<_, i64>(1).unwrap_or(0).max(0) as u64;
+                    buckets[slot as usize].calls = row.get::<_, i64>(1).unwrap_or(0).max(0) as u64;
                     buckets[slot as usize].statements =
                         row.get::<_, i64>(2).unwrap_or(0).max(0) as u64;
                 }

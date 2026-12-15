@@ -507,10 +507,10 @@ pub fn sql_fingerprint(sql: &str) -> String {
         }
         if ch.is_ascii_digit() {
             let previous = index.checked_sub(1).map(|i| chars[i]);
-            let part_of_identifier = previous.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.');
+            let part_of_identifier =
+                previous.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.');
             if !part_of_identifier {
-                while index < chars.len()
-                    && (chars[index].is_ascii_digit() || chars[index] == '.')
+                while index < chars.len() && (chars[index].is_ascii_digit() || chars[index] == '.')
                 {
                     index += 1;
                 }
