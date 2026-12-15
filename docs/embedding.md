@@ -1,16 +1,16 @@
 # Embedding LidlessEye
 
 `crates/lidlesseye` is the crate you add to your own project. It re-exports the
-other three, so one dependency is enough:
+collector, server and store crates, so one dependency is enough:
 
 ```toml
 [dependencies]
-lidlesseye = "0.1"
+lidlesseye = "0.4"
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
 ```
 
-All four crates are published, and the dependency graph is flat enough to use
-one of them on its own:
+All six workspace crates are published, and the dependency graph is flat enough
+to use one of them on its own:
 
 | Crate | Use it when |
 | --- | --- |
@@ -18,6 +18,8 @@ one of them on its own:
 | [`lidlesseye-server`](https://crates.io/crates/lidlesseye-server) | you have your own collector and want the ingest/query API and the dashboard |
 | [`lidlesseye-core`](https://crates.io/crates/lidlesseye-core) | only the profile model, the DuckDB store and the query engine |
 | [`lidlesseye-ebpf`](https://crates.io/crates/lidlesseye-ebpf) | only eBPF collection, with your own storage |
+| [`lidlesseye-servicemap`](https://crates.io/crates/lidlesseye-servicemap) | only the service-map model, protocol constants and pure query logic |
+| [`lidlesseye-mcp`](https://crates.io/crates/lidlesseye-mcp) | the read-only stdio MCP server for AI clients |
 
 The dashboard travels inside `lidlesseye-server` (in its `ui/` folder), so an
 embedded server serves the real UI rather than a placeholder.
@@ -264,7 +266,7 @@ publisher.send(report);          // non-blocking
 
 ## Publishing the crates
 
-Maintainers only. `scripts/publish-crates.sh` publishes all four crates in
+Maintainers only. `scripts/publish-crates.sh` publishes all six crates in
 dependency order and waits for each version to show up in the index before
 starting the next one; a re-run skips versions that are already published, so a
 half-finished upload is resumable.
@@ -283,16 +285,18 @@ Two details decide whether the published crate is usable:
   consumer gets the "UI is not embedded in this build" placeholder, so the
   script refuses to run until `web/dist/index.html` exists (`make ui`, or
   `--build-ui`).
-- **The version is the workspace version.** All four crates share it, and the
+- **The version is the workspace version.** All six crates share it, and the
   release workflow requires it to match `deploy/helm/lidlesseye/Chart.yaml`,
   `web/package.json` and the tag. A published version cannot be reused, so a
   mistake costs a patch release rather than a re-upload.
 
-The crate pages on docs.rs will show **failed to build**, and that is not
-something the crates can fix: `libduckdb-sys` downloads `libduckdb.so` in its
-build script and docs.rs runs without network, and all four crates reach it
-transitively (`lidlesseye-ebpf` through `lidlesseye-core`). The crates.io page
-still renders the README; build the API documentation with
+The four storage crates' pages on docs.rs show **failed to build**, and that is
+not something the crates can fix: `libduckdb-sys` downloads `libduckdb.so` in
+its build script and docs.rs runs without network, and `lidlesseye`,
+`lidlesseye-server`, `lidlesseye-core` and `lidlesseye-ebpf` all reach it
+transitively (`lidlesseye-ebpf` through `lidlesseye-core`). The two pure-Rust
+crates, `lidlesseye-servicemap` and `lidlesseye-mcp`, document normally. The
+crates.io page still renders the README; build the API documentation with
 `cargo doc --workspace --no-deps`.
 
 If the upload is refused with `A verified email address is required to publish

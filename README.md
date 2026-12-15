@@ -164,7 +164,7 @@ Prerequisites: Linux ≥ 5.5 with BTF (`/sys/kernel/btf/vmlinux`), `clang`, root
 # or the published image, which is built from deploy/docker/Dockerfile and
 # mirrored to ghcr.io/xsj321/lidlesseye under the same digest
 docker run --rm -p 4040:4040 -v lidlesseye-data:/var/lib/lidlesseye \
-  docker.io/xsj321/lidlesseye:0.1.2
+  docker.io/xsj321/lidlesseye:0.4.65
 ```
 
 ### Server and agents
@@ -197,7 +197,7 @@ in [deployment.md](docs/deployment.md).
 
 ```toml
 [dependencies]
-lidlesseye = "0.1"
+lidlesseye = "0.4"
 ```
 
 ```rust
@@ -318,7 +318,7 @@ The browser test seeds two tenants and fails on any console error, so a renderin
 Issues and pull requests are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) lists the
 gates a change has to pass and the design rules the dashboard is held to;
 [SECURITY.md](SECURITY.md) explains how to report a vulnerability privately.
-Releases are tag-driven — `git tag v0.1.2 && git push origin v0.1.2` — and the
+Releases are tag-driven — `git tag v0.4.65 && git push origin v0.4.65` — and the
 workflow in `.github/workflows/release.yml` publishes the notes and the chart.
 
 ## License
