@@ -1,3 +1,8 @@
+## [0.5.2] - 2026-12-15
+
+### Fixed
+- `serve` accepts the removed pre-0.5.0 `--flush-interval` and `--parquet-local-ttl` flags as deprecated no-ops with a warning, so manifests rendered by older Helm charts start on 0.5.x instead of failing argument parsing.
+
 ## [0.5.1] - 2026-12-15
 
 ### Added

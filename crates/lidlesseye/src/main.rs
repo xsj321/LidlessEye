@@ -157,6 +157,12 @@ struct ServeArgs {
     /// Collector flush interval (`10s`, `5s`).
     #[arg(long, default_value = "10s")]
     flush: String,
+    /// Deprecated pre-0.5.0 storage flush interval; accepted and ignored.
+    #[arg(long, hide = true)]
+    flush_interval: Option<String>,
+    /// Deprecated pre-0.5.0 local archive TTL; accepted and ignored.
+    #[arg(long, hide = true)]
+    parquet_local_ttl: Option<String>,
     #[arg(long)]
     no_cpu: bool,
     #[arg(long)]
@@ -368,6 +374,15 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
 
 async fn serve(args: ServeArgs) -> anyhow::Result<()> {
     lidlesseye::init_tracing("lidlesseye=info,lidlesseye_core=info,tower_http=warn");
+    if args.flush_interval.is_some() {
+        eprintln!(
+            "warning: --flush-interval is deprecated and ignored; \
+             Parquet is committed on every ingest"
+        );
+    }
+    if args.parquet_local_ttl.is_some() {
+        eprintln!("warning: --parquet-local-ttl is deprecated and ignored");
+    }
     let labels: BTreeMap<String, String> = args.labels.into_iter().collect();
     let retention = parse_optional_duration(&args.retention)?;
     let max_disk = parse_optional_bytes(&args.max_disk)?;

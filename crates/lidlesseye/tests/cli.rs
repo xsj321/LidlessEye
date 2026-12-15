@@ -368,6 +368,28 @@ fn invalid_input_fails_loudly() {
 }
 
 #[test]
+fn legacy_storage_flags_are_accepted() {
+    let dir = temp_dir("legacy-flags");
+    let data = dir.join("data");
+    let server = serve(&[
+        "--data-dir",
+        data.to_str().unwrap(),
+        "--flush-interval=10s",
+        "--parquet-local-ttl=1h",
+    ]);
+    let health: Value = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .build()
+        .unwrap()
+        .get(format!("{}/api/v1/health", server.base_url))
+        .send()
+        .unwrap()
+        .json()
+        .unwrap();
+    assert_eq!(health["status"], "ok", "{health}");
+}
+
+#[test]
 fn serve_answers_over_a_real_socket() {
     let dir = temp_dir("serve");
     let data = dir.join("data");
