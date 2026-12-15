@@ -40,6 +40,7 @@ import {
 import { api } from "@/lib/api";
 import { formatClock, formatCount, formatPercent } from "@/lib/format";
 import { useT } from "@/lib/i18n";
+import { dashboardStore } from "@/lib/store";
 import type { SqlHot, SqlInsightsPayload, SqlRecent } from "@/lib/types";
 import { useDashboard } from "@/lib/use-dashboard";
 import { cn } from "@/lib/utils";
@@ -116,9 +117,19 @@ function EndpointCell({
   const detail = endpointDetail(pod, container);
   return (
     <TableCell className="max-w-[180px]">
-      <div className="truncate font-mono text-[11px]" title={name || undefined}>
-        {name || "—"}
-      </div>
+      {name ? (
+        <button
+          type="button"
+          onClick={() => dashboardStore.openServiceMapNode(name)}
+          className="block max-w-full truncate text-left font-mono text-[11px] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          title={`${name} · ${detail || "open in service map"}`}
+          data-testid="sql-endpoint-link"
+        >
+          {name}
+        </button>
+      ) : (
+        <span className="font-mono text-[11px]">—</span>
+      )}
       {detail ? (
         <div className="truncate text-[10px] text-muted-foreground" title={detail}>
           {detail}
@@ -185,12 +196,22 @@ function RecentTable({ rows }: { rows: SqlRecent[] }) {
   );
 }
 
-function HotDetail({ entry }: { entry: SqlHot }) {
+function HotDetail({ entry, recent }: { entry: SqlHot; recent: SqlRecent[] }) {
   const t = useT();
   const points = useMemo(
     () => entry.series.map((point) => [Number(point.at_ns) / 1e6, point.calls] as [number, number]),
     [entry],
   );
+  const initiators = useMemo(() => {
+    const totals = new Map<string, number>();
+    for (const row of recent) {
+      if (row.fingerprint !== entry.fingerprint || !row.client) continue;
+      totals.set(row.client, (totals.get(row.client) ?? 0) + row.calls);
+    }
+    return Array.from(totals, ([client, calls]) => ({ client, calls })).sort(
+      (a, b) => b.calls - a.calls,
+    );
+  }, [entry.fingerprint, recent]);
 
   return (
     <section
@@ -226,6 +247,35 @@ function HotDetail({ entry }: { entry: SqlHot }) {
           label={t("Last seen")}
           value={entry.last_ns ? formatClock(entry.last_ns) : "—"}
         />
+      </div>
+
+      <div className="mt-2">
+        <div className="text-[10px] font-medium tracking-wide text-muted-foreground uppercase">
+          {t("Initiating clients")}
+        </div>
+        {initiators.length ? (
+          <div className="mt-1 flex flex-wrap gap-1">
+            {initiators.map(({ client, calls }) => (
+              <button
+                key={client}
+                type="button"
+                onClick={() => dashboardStore.openServiceMapNode(client)}
+                className="inline-flex max-w-full items-center gap-1 rounded border bg-background/40 px-1.5 py-0.5 font-mono text-[10px] hover:bg-secondary/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                data-testid="sql-initiator-link"
+                title={`${client} · ${formatCount(calls)} calls · open in service map`}
+              >
+                <span className="truncate">{client}</span>
+                <span className="shrink-0 text-muted-foreground">
+                  {formatCount(calls)}
+                </span>
+              </button>
+            ))}
+          </div>
+        ) : (
+          <p className="mt-1 text-[10px] text-muted-foreground">
+            {t("No client attribution in this window.")}
+          </p>
+        )}
       </div>
 
       <div className="mt-3">
@@ -267,6 +317,24 @@ export function SqlView() {
   const [server, setServer] = useState("");
   const [normalized, setNormalized] = useState(false);
   const requestId = useRef(0);
+  const pendingPick = useRef<string | null>(null);
+  const pendingAt = useRef<SqlInsightsPayload | null>(null);
+
+  // Consume navigation from a node's SQL tab once. Every filter is replaced
+  // together, so a jump from node A never carries node B's old selection.
+  useEffect(() => {
+    const focus = time.sqlFocus;
+    if (!focus) return;
+    setSearch(focus.query ?? "");
+    setQuery(focus.query ?? "");
+    setProtocol(focus.protocol ?? "");
+    setClient(focus.client ?? "");
+    setServer(focus.server ?? "");
+    setPicked(focus.fingerprint ?? null);
+    pendingPick.current = focus.fingerprint ?? null;
+    pendingAt.current = data;
+    dashboardStore.consumeSqlFocus(focus.token);
+  }, [time.sqlFocus]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => setQuery(search.trim()), 250);
@@ -334,6 +402,21 @@ export function SqlView() {
   // digest if it is still present, otherwise fall back to the hottest one.
   useEffect(() => {
     if (!data) return;
+    const wanted = pendingPick.current;
+    if (wanted) {
+      if (data.hot.some((entry) => entry.fingerprint === wanted)) {
+        pendingPick.current = null;
+        if (picked !== wanted) setPicked(wanted);
+        return;
+      }
+      // A new payload without the target means it is not in this window's top
+      // list; fall back instead of leaving the old detail selected forever.
+      if (pendingAt.current && pendingAt.current !== data) {
+        pendingPick.current = null;
+        setPicked(data.hot[0]?.fingerprint ?? null);
+      }
+      return;
+    }
     if (picked && data.hot.some((entry) => entry.fingerprint === picked)) return;
     setPicked(data.hot[0]?.fingerprint ?? null);
   }, [data, picked]);
@@ -837,7 +920,7 @@ export function SqlView() {
                 </section>
 
                 {selected ? (
-                  <HotDetail entry={selected} />
+                  <HotDetail entry={selected} recent={data.recent} />
                 ) : (
                   <section className="flex min-h-[220px] items-center justify-center rounded-lg border border-dashed p-4 text-center text-[11px] text-muted-foreground">
                     {t("Select a SQL statement to inspect its activity.")}

@@ -25,6 +25,8 @@ export interface HashPatch {
   filters?: LabelFilter[];
   groupBy?: string;
   tenant?: string;
+  /** Open service-map node, so a cross-view jump survives a reload. */
+  node?: string;
 }
 
 export interface HashState extends TimeState {
@@ -33,6 +35,7 @@ export interface HashState extends TimeState {
   filters: LabelFilter[];
   groupBy: string;
   tenant: string;
+  mapNode?: string;
 }
 
 /** True only for the app's own `#/view?…` URLs (anchors like `#main` are not state). */
@@ -101,6 +104,7 @@ export function parseHash(hash: string): HashPatch {
   patch.filters = parseSelector(params.get("selector") ?? "");
   patch.groupBy = params.get("group_by") ?? "";
   if (params.has("tenant")) patch.tenant = params.get("tenant") as string;
+  if (view === "servicemap") patch.node = params.get("node") ?? "";
 
   return patch;
 }
@@ -137,6 +141,7 @@ export function buildHash(state: HashState): string {
   if (selector) params.set("selector", selector);
   if (state.groupBy) params.set("group_by", state.groupBy);
   if (state.tenant) params.set("tenant", state.tenant);
+  if (state.view === "servicemap" && state.mapNode) params.set("node", state.mapNode);
   return `#/${state.view}?${params.toString()}`;
 }
 

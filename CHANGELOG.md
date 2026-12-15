@@ -1,3 +1,12 @@
+## [0.5.8] - 2026-12-16
+
+### Changed
+- The service-map node detail loads only what the selected tab needs. Opening a node starts with the SLO tab and no longer waits for profiling, flamegraph, DNS or timeseries payloads; each tab shows its own progress and fetches on demand, so the drawer appears immediately.
+
+### Added
+- A node detail **SQL** tab shows statements sent by the node as a client and received by it as a server, filtered by the exact workload id.
+- SQL and the service map are now linked both ways: a node's SQL rows open the SQL view filtered by that node, statement, and protocol; the SQL hot-detail initiators and recent-statement endpoints jump back to the matching node on the service map (preserved in the URL as `node=`).
+
 ## [0.5.7] - 2026-12-16
 
 ### Changed

@@ -9,7 +9,7 @@
 // would produce it, instead of drawing an empty chart — a graph that is always
 // flat is worse than an honest gap.
 
-import { ArrowUpRight, Flame, HardDrive, Network } from "lucide-react";
+import { ArrowUpRight, Database, Flame, HardDrive, Loader2, Network } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
 
 import { FlamegraphCanvas } from "@/components/canvas/flamegraph-canvas";
@@ -18,6 +18,8 @@ import { api } from "@/lib/api";
 import { Separator } from "@/components/ui/separator";
 import { Skeleton } from "@/components/ui/skeleton";
 import { formatBytes, formatCount, formatDuration, formatPercent, formatValue } from "@/lib/format";
+import { useT } from "@/lib/i18n";
+import { iso } from "@/lib/time";
 import {
   edgeRate,
   formatRate,
@@ -32,6 +34,9 @@ import type {
   ServiceInstance,
   ServiceMapEdge,
   ServiceMapNode,
+  SqlHot,
+  SqlInsightsPayload,
+  SqlRecent,
 } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -54,6 +59,8 @@ export interface TabProps {
   windowSec: number;
   nodes: Map<string, ServiceMapNode>;
   onSelect: (id: string) => void;
+  /** The window the map is showing, for tabs that query their own data. */
+  range: { from: number; until: number };
 }
 
 const SLO_TARGET = 0.999;
@@ -1238,6 +1245,240 @@ export function ProfilingTab({ node, data }: TabProps) {
           full view. Changing the type here changes all three.
         </Note>
       </Section>
+    </div>
+  );
+}
+
+// ---- SQL -------------------------------------------------------------------
+
+function SqlStatements({
+  title,
+  data,
+  side,
+  onOpen,
+}: {
+  title: string;
+  data: SqlInsightsPayload;
+  side: "sent" | "received";
+  onOpen: (entry: SqlHot | SqlRecent) => void;
+}) {
+  const t = useT();
+  return (
+    <div className="space-y-3" data-testid="node-sql-statements">
+      <div className="text-[10px] font-medium tracking-wide text-muted-foreground uppercase">
+        {title}
+      </div>
+      <StatRow>
+        <Stat label={t("Calls")} value={formatCount(data.summary.calls)} />
+        <Stat label={t("Statements")} value={formatCount(data.summary.statements)} />
+        <Stat
+          label={side === "sent" ? t("Servers") : t("Clients")}
+          value={formatCount(
+            side === "sent" ? data.summary.servers : data.summary.clients,
+          )}
+        />
+      </StatRow>
+
+      <Section title={t("Top SQL")} hint={`${data.hot.length} ${t("digests")}`}>
+        <div className="space-y-1" data-testid="node-sql-hot">
+          {data.hot.map((entry) => (
+            <button
+              key={entry.fingerprint}
+              type="button"
+              onClick={() => onOpen(entry)}
+              className="block w-full rounded border bg-background/40 px-2 py-1.5 text-left transition-colors hover:bg-secondary/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              data-testid="node-sql-row"
+              title={entry.sql}
+            >
+              <div className="line-clamp-2 font-mono text-[10px] leading-relaxed break-all">
+                {entry.sql || "—"}
+              </div>
+              <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-[9px] text-muted-foreground">
+                <span>{entry.protocol || "sql"}</span>
+                <span>
+                  {formatCount(entry.calls)} {t("calls")}
+                </span>
+                <span>
+                  {side === "sent"
+                    ? `${entry.servers} ${t("servers")}`
+                    : `${entry.clients} ${t("clients")}`}
+                </span>
+                <span className="ml-auto inline-flex items-center gap-0.5 text-foreground">
+                  {t("Open")}
+                  <ArrowUpRight className="size-2.5" />
+                </span>
+              </div>
+            </button>
+          ))}
+        </div>
+      </Section>
+
+      {data.recent.length ? (
+        <Section
+          title={t("Recent statements")}
+          hint={`${formatCount(data.recent.length)} ${t("rows")}`}
+        >
+          <div className="space-y-1">
+            {data.recent.slice(0, 8).map((row, index) => (
+              <button
+                key={`${row.bucket_ns}-${row.fingerprint}-${row.server}-${index}`}
+                type="button"
+                onClick={() => onOpen(row)}
+                className="block w-full rounded px-1 py-0.5 text-left hover:bg-secondary/60"
+              >
+                <div className="truncate font-mono text-[10px]" title={row.sql}>
+                  {row.sql || "—"}
+                </div>
+                <div className="truncate text-[9px] text-muted-foreground">
+                  {row.client || "—"} → {row.server || "—"}
+                  {row.server_container ? ` · ${row.server_container}` : ""}
+                  {row.server_pod ? ` · ${row.server_pod}` : ""}
+                </div>
+              </button>
+            ))}
+          </div>
+        </Section>
+      ) : null}
+    </div>
+  );
+}
+
+/**
+ * SQL statements this node sent or received.
+ *
+ * The SQL page and the service map already know about each other's entities:
+ * `client_id` in sql_stats is the same `<namespace>/<workload>` id a map node
+ * carries. Filtering by it here is what makes the association direct rather
+ * than a name search. A node can be a client, a server, or both, so both
+ * directions are read; every row hands the exact statement to the SQL view,
+ * and the SQL view's endpoint links lead back to this node.
+ */
+export function SqlTab({ node, range }: TabProps) {
+  const t = useT();
+  const [sent, setSent] = useState<SqlInsightsPayload | null>(null);
+  const [received, setReceived] = useState<SqlInsightsPayload | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [nonce, setNonce] = useState(0);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const signal = controller.signal;
+    setLoading(true);
+    setError(null);
+    const base = {
+      from: iso(range.from),
+      until: iso(range.until),
+      buckets: 60,
+      limit: 15,
+    };
+    Promise.all([
+      api.sql({ ...base, client: node.id }, signal),
+      api.sql({ ...base, server: node.id }, signal),
+    ])
+      .then(([sentPayload, receivedPayload]) => {
+        if (signal.aborted) return;
+        setSent(sentPayload);
+        setReceived(receivedPayload);
+        setLoading(false);
+      })
+      .catch((err: unknown) => {
+        if (signal.aborted) return;
+        setError(err instanceof Error ? err.message : String(err));
+        setLoading(false);
+      });
+    return () => controller.abort();
+  }, [node.id, range.from, range.until, nonce]);
+
+  const sentCalls = sent?.summary.calls ?? 0;
+  const receivedCalls = received?.summary.calls ?? 0;
+  const openSent = (focus: { query?: string; protocol?: string; fingerprint?: string }) =>
+    dashboardStore.openSql({ client: node.id, ...focus });
+  const openReceived = (focus: { query?: string; protocol?: string; fingerprint?: string }) =>
+    dashboardStore.openSql({ server: node.id, ...focus });
+
+  return (
+    <div className="space-y-3" data-testid="node-sql-tab">
+      <div className="flex items-center justify-between gap-2">
+        <div className="text-[10px] font-medium tracking-wide text-muted-foreground uppercase">
+          {t("SQL related to this node")}
+        </div>
+        <Button
+          variant="ghost"
+          size="sm"
+          className="h-6 gap-1 px-2 text-[10px]"
+          onClick={() => (sentCalls > 0 ? openSent({}) : openReceived({}))}
+          data-testid="node-sql-open-view"
+        >
+          {t("Open SQL view")}
+          <ArrowUpRight className="size-3" />
+        </Button>
+      </div>
+
+      {loading && !sent && !received ? (
+        <div className="flex items-center gap-2 py-4 text-[11px] text-muted-foreground">
+          <Loader2 className="size-3.5 animate-spin" />
+          {t("Loading SQL insights…")}
+        </div>
+      ) : null}
+
+      {error ? (
+        <div className="rounded-md border border-destructive/40 px-2 py-1.5 text-[10px] text-destructive">
+          <div className="break-words">{error}</div>
+          <Button
+            variant="outline"
+            size="xs"
+            className="mt-1 h-5 px-1.5 text-[9px]"
+            onClick={() => setNonce((value) => value + 1)}
+          >
+            {t("Retry")}
+          </Button>
+        </div>
+      ) : null}
+
+      {sentCalls === 0 && receivedCalls === 0 && sent && received && !loading ? (
+        <Missing
+          icon={<Database className="size-4" />}
+          title={t("No SQL observed for this node.")}
+          hint={t("Traffic shows up when this node runs a MySQL or PostgreSQL driver or serves one of those databases.")}
+        />
+      ) : null}
+
+      {sent && sentCalls > 0 ? (
+        <SqlStatements
+          title={t("SQL sent by this client")}
+          data={sent}
+          side="sent"
+          onOpen={(entry) =>
+            openSent({
+              query: entry.sql,
+              protocol: entry.protocol,
+              fingerprint: entry.fingerprint,
+            })
+          }
+        />
+      ) : null}
+
+      {received && receivedCalls > 0 ? (
+        <SqlStatements
+          title={t("SQL received by this server")}
+          data={received}
+          side="received"
+          onOpen={(entry) =>
+            openReceived({
+              query: entry.sql,
+              protocol: entry.protocol,
+              fingerprint: entry.fingerprint,
+            })
+          }
+        />
+      ) : null}
+
+      {sentCalls > 0 || receivedCalls > 0 ? (
+        <Note>
+          {t("Every statement is anchored to this node. Open one in the SQL view to see its full detail and follow an endpoint back to the map.")}
+        </Note>
+      ) : null}
     </div>
   );
 }

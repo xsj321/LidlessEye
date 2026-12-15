@@ -144,10 +144,10 @@ const SQL_INSIGHTS = {
       fingerprint: "select * from orders where id = ?",
       sql: "SELECT * FROM orders WHERE id = 7",
       protocol: "mysql",
-      client: "shop/checkout",
-      server: "shop/payments",
-      client_container: "checkout",
-      server_container: "payments",
+      client: "shop/a",
+      server: "shop/b",
+      client_container: "app",
+      server_container: "app",
       client_pod: "uid-1",
       server_pod: "uid-9",
       calls: 4,
@@ -157,10 +157,10 @@ const SQL_INSIGHTS = {
       fingerprint: "update inventory set stock = ? where sku = ?",
       sql: "UPDATE inventory SET stock = 3 WHERE sku = 'a1'",
       protocol: "postgres",
-      client: "shop/checkout",
-      server: "shop/inventory",
-      client_container: "checkout",
-      server_container: "inventory",
+      client: "shop/a",
+      server: "shop/c",
+      client_container: "app",
+      server_container: "app",
       client_pod: "uid-1",
       server_pod: "uid-7",
       calls: 1,
@@ -190,8 +190,8 @@ const SQL_INSIGHTS = {
   stack_other: [],
   facets: {
     protocols: ["mysql", "postgres"],
-    clients: ["shop/checkout"],
-    servers: ["shop/payments", "shop/inventory"],
+    clients: ["shop/a"],
+    servers: ["shop/b", "shop/c"],
   },
 };
 
@@ -871,6 +871,31 @@ test.describe("service map sheet", () => {
     await expect(page.locator('[data-testid="map-panel-progress"]')).toHaveCount(0);
   });
 
+  test("the default tab opens without waiting for profile payloads", async ({ page }) => {
+    await mockApi(page);
+    let timeseriesCalls = 0;
+    const waiting: Array<() => void> = [];
+    const gate = new Promise<void>((resolve) => {
+      waiting.push(resolve);
+    });
+    await page.route(/\/api\/v1\/timeseries\?/, async (route) => {
+      timeseriesCalls += 1;
+      await gate;
+      return route.fallback();
+    });
+
+    const panel = await openMap(page, "shop/a");
+    // SLO only needs the network history; the timeseries and flamegraph are
+    // fetched when CPU/Memory/Profiling asks for them.
+    await expect(panel.locator('[data-testid="map-panel-progress"]')).toHaveCount(0);
+    expect(timeseriesCalls).toBe(0);
+
+    await panel.getByRole("tab", { name: "CPU" }).click();
+    await expect.poll(() => timeseriesCalls).toBeGreaterThan(0);
+    for (const resolve of waiting) resolve();
+    await expect(panel.locator('[data-testid="map-panel-progress-cpu"]')).toHaveCount(0);
+  });
+
   test("switching views reuses the cached service map until the range changes", async ({ page }) => {
     const captured = await mockApi(page);
     await page.goto("/");
@@ -1136,6 +1161,50 @@ test.describe("sql page", () => {
         ),
       )
       .toBe(true);
+  });
+
+  test("a node's SQL tab and the SQL view navigate to each other", async ({ page }) => {
+    const captured = await mockApi(page);
+    const panel = await openMap(page, "shop/a");
+    await panel.getByRole("tab", { name: "SQL" }).click();
+    // Both directions are read: the node can be a client and a server.
+    await expect(page.locator('[data-testid="node-sql-statements"]')).toHaveCount(2);
+    await expect(page.locator('[data-testid="node-sql-row"]')).toHaveCount(4);
+    await expect
+      .poll(
+        () =>
+          captured.some(
+            (call) =>
+              call.path === "/sql" && call.query.includes("client=shop%2Fa"),
+          ) &&
+          captured.some(
+            (call) =>
+              call.path === "/sql" && call.query.includes("server=shop%2Fa"),
+          ),
+      )
+      .toBe(true);
+
+    await page.locator('[data-testid="node-sql-row"]').first().click();
+    await expect(page.locator('[data-testid="sql-view"]')).toBeVisible();
+    await expect(page.locator('[data-testid="sql-detail-text"]')).toContainText(
+      "SELECT * FROM orders WHERE id = ?",
+    );
+    // The jump filters by the exact node id, not by a free-text name search.
+    await expect
+      .poll(() =>
+        captured.some(
+          (call) =>
+            call.path === "/sql" &&
+            call.query.includes("client=shop%2Fa") &&
+            call.query.includes("q=SELECT"),
+        ),
+      )
+      .toBe(true);
+
+    // The initiating node in the SQL detail leads back to the map drawer.
+    await page.locator('[data-testid="sql-initiator-link"]').first().click();
+    await expect(page.locator('[data-testid="map-panel"]')).toHaveAttribute("data-state", "open");
+    expect(page.url()).toContain("node=shop%2Fa");
   });
 });
 

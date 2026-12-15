@@ -85,6 +85,16 @@ export type AllocatorMode = "inclusive" | "self";
  */
 export const ALLOCATORS = ["any", "glibc", "jemalloc", "tcmalloc", "mimalloc"] as const;
 
+/** One-shot navigation intent from a node's SQL tab to the SQL view. */
+export interface SqlFocus {
+  client?: string;
+  query?: string;
+  protocol?: string;
+  server?: string;
+  fingerprint?: string;
+  token: number;
+}
+
 export interface DashboardState {
   view: View;
   type: string;
@@ -113,6 +123,12 @@ export interface DashboardState {
   unit: string;
   /** Which counter the service map's time brush draws. */
   mapMetric: MapMetric;
+  /** Node whose detail drawer the service map should open (transient). */
+  mapNode: string;
+  /** Bumped by cross-view navigation to ask the map to centre on `mapNode`. */
+  mapCenterNonce: number;
+  /** One-shot filters/selection consumed by the SQL view (transient). */
+  sqlFocus: SqlFocus | null;
 
   ready: boolean;
   loading: boolean;
@@ -175,6 +191,9 @@ function initialState(): DashboardState {
     auto: false,
     unit: "nanoseconds",
     mapMetric: "connections",
+    mapNode: "",
+    mapCenterNonce: 0,
+    sqlFocus: null,
 
     ready: false,
     loading: false,
@@ -392,6 +411,7 @@ export class DashboardStore {
     if (patch.baseUntilNs !== undefined) this.state = { ...this.state, baseUntilNs: patch.baseUntilNs };
     if (patch.filters) this.state = { ...this.state, filters: patch.filters };
     if (patch.groupBy !== undefined) this.state = { ...this.state, groupBy: patch.groupBy };
+    if (patch.node !== undefined) this.state = { ...this.state, mapNode: patch.node };
     if (patch.tenant) {
       this.state = { ...this.state, tenant: patch.tenant };
       setTenant(patch.tenant);
@@ -405,6 +425,7 @@ export class DashboardStore {
       filters: this.state.filters,
       groupBy: this.state.groupBy,
       tenant: this.state.tenant,
+      mapNode: this.state.mapNode,
       ...this.timeState(),
     });
     if (window.location.hash !== next) history.replaceState(null, "", next);
@@ -418,6 +439,10 @@ export class DashboardStore {
       view,
       activeLabel: null,
       empty: null,
+      // A node drawer only belongs to the map. Cross-view navigation sets the
+      // target fields before switching, so entering the map keeps them.
+      mapNode: view === "servicemap" ? this.state.mapNode : "",
+      mapCenterNonce: view === "servicemap" ? this.state.mapCenterNonce : 0,
       // Drop the previous view's payload. Keeping it would flash a table of
       // the old window under the new tab until the request lands — and a
       // `tbody tr` that exists is indistinguishable from freshly loaded data.
@@ -442,6 +467,42 @@ export class DashboardStore {
     this.commit({});
     void this.reload();
     void this.loadHistogram();
+  }
+
+  /** Select a node in the service map drawer, or clear the selection. */
+  setMapNode(node: string | null) {
+    const mapNode = node ?? "";
+    if (mapNode === this.state.mapNode) return;
+    this.commit({ mapNode });
+  }
+
+  /** Open a node's detail from another view (the SQL page). */
+  openServiceMapNode(node: string) {
+    if (!node) return;
+    this.state = {
+      ...this.state,
+      mapNode: node,
+      mapCenterNonce: this.state.mapCenterNonce + 1,
+    };
+    if (this.state.view !== "servicemap") this.setView("servicemap");
+    else this.commit({});
+  }
+
+  /** Open the SQL view filtered for a node or preselect a statement. */
+  openSql(focus: Omit<SqlFocus, "token">) {
+    const sqlFocus: SqlFocus = {
+      ...focus,
+      token: (this.state.sqlFocus?.token ?? 0) + 1,
+    };
+    this.state = { ...this.state, sqlFocus };
+    if (this.state.view !== "sql") this.setView("sql");
+    else this.commit({});
+  }
+
+  /** Mark a one-shot SQL navigation intent as handled. */
+  consumeSqlFocus(token: number) {
+    if (this.state.sqlFocus?.token !== token) return;
+    this.commit({ sqlFocus: null });
   }
 
   // ---- toolbar actions --------------------------------------------------

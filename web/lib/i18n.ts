@@ -399,6 +399,21 @@ const ZH: Record<string, string> = {
   "No recent statements in this window.": "该时间窗口内没有最近语句。",
   "Observed calls over the selected window": "所选时间窗口内的观测调用",
   "rows": "行",
+  "Initiating clients": "发起客户端",
+  "No client attribution in this window.": "该时间窗口内没有客户端归属信息。",
+  "SQL sent by this client": "此客户端发出的 SQL",
+  "SQL received by this server": "此服务端接收的 SQL",
+  "SQL related to this node": "与该节点相关的 SQL",
+  "Open SQL view": "打开 SQL 视图",
+  "No SQL observed for this node.": "未观测到与该节点相关的 SQL。",
+  "Traffic shows up when this node runs a MySQL or PostgreSQL driver or serves one of those databases.":
+    "当该节点运行 MySQL 或 PostgreSQL 驱动，或作为这类数据库的服务端时，就会出现流量。",
+  Statements: "语句数",
+  clients: "个客户端",
+  servers: "个服务端",
+  Open: "打开",
+  "Every statement is anchored to this node. Open one in the SQL view to see its full detail and follow an endpoint back to the map.":
+    "每条语句都绑定到该节点。在 SQL 视图中打开一条语句即可查看完整详情，并通过端点返回服务地图。",
 };
 
 /** Translate one source string; unknown keys fall back to the English source. */

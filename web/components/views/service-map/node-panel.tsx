@@ -49,13 +49,16 @@ import {
   NetTab,
   ProfilingTab,
   SloTab,
+  SqlTab,
 } from "./panel-tabs";
 import type { TabProps } from "./panel-tabs";
 import { useNodeData } from "./use-node-data";
+import type { NodeTab } from "./use-node-data";
 
 const TABS: ReadonlyArray<{ value: string; label: string }> = [
   { value: "slo", label: "SLO" },
   { value: "instances", label: "Instances" },
+  { value: "sql", label: "SQL" },
   { value: "cpu", label: "CPU" },
   { value: "memory", label: "Memory" },
   { value: "net", label: "Net" },
@@ -243,7 +246,14 @@ export function NodePanel({
 
   const current = node ?? shown;
   const open = Boolean(node);
-  const data = useNodeData(current, range);
+  // Tabs drive which request the data hook makes. Opening a node starts on the
+  // cheap history answer; profiles, DNS and flamegraphs load only when their
+  // own tab is selected instead of holding every tab behind one spinner.
+  const [tab, setTab] = useState<string>("slo");
+  useEffect(() => {
+    setTab("slo");
+  }, [current?.id]);
+  const data = useNodeData(current, range, tab as NodeTab);
   // Memory profiling is not something to switch on for the cluster, so the
   // answer is per workload and the switch for the node that is open is drawn
   // from the same list every agent polls.
@@ -605,7 +615,16 @@ export function NodePanel({
   }, [nodes, current, detailed, neighbourDetail]);
 
   const tabProps: TabProps | null = current
-    ? { node: detailed ?? current, data, inbound, outbound, windowSec, nodes, onSelect }
+    ? {
+        node: detailed ?? current,
+        data,
+        inbound,
+        outbound,
+        windowSec,
+        nodes,
+        onSelect,
+        range,
+      }
     : null;
 
   const palette = current ? (KIND[current.kind ?? "workload"] ?? KIND.workload) : KIND.workload;
@@ -898,17 +917,21 @@ export function NodePanel({
             )}
 
             <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-              <Tabs defaultValue="slo" className="flex min-h-0 flex-1 flex-col gap-0">
+              <Tabs
+                value={tab}
+                onValueChange={setTab}
+                className="flex min-h-0 flex-1 flex-col gap-0"
+              >
                 <div className="border-b px-2">
                   <TabsList variant="line" className="h-8 w-full justify-start gap-0">
-                    {TABS.map((tab) => (
+                    {TABS.map((item) => (
                       <TabsTrigger
-                        key={tab.value}
-                        value={tab.value}
-                        data-testid={`map-tab-${tab.value}`}
+                        key={item.value}
+                        value={item.value}
+                        data-testid={`map-tab-${item.value}`}
                         className="flex-none px-2 text-[11px] data-[state=active]:text-foreground"
                       >
-                        {t(tab.label)}
+                        {t(item.label)}
                       </TabsTrigger>
                     ))}
                   </TabsList>
@@ -916,37 +939,88 @@ export function NodePanel({
                 <ScrollArea className="min-h-0 flex-1">
                   <div className="p-3">
                     {tabProps ? (
-                      data.ready ? (
-                        <>
-                          <TabsContent value="slo">
+                      <>
+                        <TabsContent value="slo">
+                          {data.tabSettled ? (
                             <SloTab {...tabProps} />
-                          </TabsContent>
-                          <TabsContent value="instances">
+                          ) : (
+                            <PanelProgress
+                              label="Reading the node"
+                              progress={data.progress}
+                              testId="map-panel-progress"
+                            />
+                          )}
+                        </TabsContent>
+                        <TabsContent value="instances">
+                          {data.tabSettled ? (
                             <InstanceTab {...tabProps} />
-                          </TabsContent>
-                          <TabsContent value="cpu">
+                          ) : (
+                            <PanelProgress
+                              label="Reading the node"
+                              progress={data.progress}
+                              testId="map-panel-progress-instances"
+                            />
+                          )}
+                        </TabsContent>
+                        <TabsContent value="sql">
+                          <SqlTab {...tabProps} />
+                        </TabsContent>
+                        <TabsContent value="cpu">
+                          {data.tabSettled ? (
                             <CpuTab {...tabProps} />
-                          </TabsContent>
-                          <TabsContent value="memory">
+                          ) : (
+                            <PanelProgress
+                              label="Reading the node"
+                              progress={data.progress}
+                              testId="map-panel-progress-cpu"
+                            />
+                          )}
+                        </TabsContent>
+                        <TabsContent value="memory">
+                          {data.tabSettled ? (
                             <MemoryTab {...tabProps} />
-                          </TabsContent>
-                          <TabsContent value="net">
+                          ) : (
+                            <PanelProgress
+                              label="Reading the node"
+                              progress={data.progress}
+                              testId="map-panel-progress-memory"
+                            />
+                          )}
+                        </TabsContent>
+                        <TabsContent value="net">
+                          {data.tabSettled ? (
                             <NetTab {...tabProps} />
-                          </TabsContent>
-                          <TabsContent value="dns">
+                          ) : (
+                            <PanelProgress
+                              label="Reading the node"
+                              progress={data.progress}
+                              testId="map-panel-progress-net"
+                            />
+                          )}
+                        </TabsContent>
+                        <TabsContent value="dns">
+                          {data.tabSettled ? (
                             <DnsTab {...tabProps} />
-                          </TabsContent>
-                          <TabsContent value="profiling">
+                          ) : (
+                            <PanelProgress
+                              label="Reading the node"
+                              progress={data.progress}
+                              testId="map-panel-progress-dns"
+                            />
+                          )}
+                        </TabsContent>
+                        <TabsContent value="profiling">
+                          {data.tabSettled ? (
                             <ProfilingTab {...tabProps} />
-                          </TabsContent>
-                        </>
-                      ) : (
-                        <PanelProgress
-                          label="Reading the node"
-                          progress={data.progress}
-                          testId="map-panel-progress"
-                        />
-                      )
+                          ) : (
+                            <PanelProgress
+                              label="Reading the node"
+                              progress={data.progress}
+                              testId="map-panel-progress-profiling"
+                            />
+                          )}
+                        </TabsContent>
+                      </>
                     ) : null}
                   </div>
                 </ScrollArea>

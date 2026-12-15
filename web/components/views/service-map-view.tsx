@@ -93,7 +93,10 @@ export function ServiceMapView() {
   const state = useDashboard();
   const t = useT();
   const map = state.serviceMap;
-  const [selected, setSelected] = useState<string | null>(null);
+  // The store owns the open node so the SQL view can hand one over when it
+  // jumps here. The selection used to be local; cross-view links need a target.
+  const selected = state.mapNode || null;
+  const centeredNonce = useRef(0);
   // Focus belongs to the view, not to the canvas: the control that turns it on
   // lives in the node panel, which is open exactly when a node is selected.
   const [focus, setFocus] = useState(false);
@@ -129,7 +132,7 @@ export function ServiceMapView() {
     setCursor(0);
     // A hit is a jump, and a lens on the previous node would hide it.
     setFocus(false);
-    setSelected(node.id);
+    dashboardStore.setMapNode(node.id);
     setCenter((previous) => ({ id: node.id, nonce: (previous?.nonce ?? 0) + 1 }));
   }, []);
 
@@ -185,24 +188,35 @@ export function ServiceMapView() {
   // it would keep displaying describe a node that is no longer on the map.
   useEffect(() => {
     if (selected && !byId.has(selected)) {
-      setSelected(null);
+      dashboardStore.setMapNode(null);
       setFocus(false);
     }
   }, [byId, selected]);
 
+  // A cross-view jump asks the canvas to bring the node into view. Wait until
+  // the map has it (the payload may still be loading) and apply each nonce once.
+  useEffect(() => {
+    const nonce = state.mapCenterNonce;
+    if (!nonce || nonce === centeredNonce.current) return;
+    const node = selected ? byId.get(selected) : undefined;
+    if (!node) return;
+    centeredNonce.current = nonce;
+    setCenter((previous) => ({ id: node.id, nonce: (previous?.nonce ?? 0) + 1 }));
+  }, [state.mapCenterNonce, selected, byId]);
+
   const onSelect = useCallback((id: string | null) => {
-    setSelected(id);
+    dashboardStore.setMapNode(id);
     // Focus is a lens on one node; without that node there is nothing to look
     // through, so clearing the selection also drops the lens.
     if (!id) setFocus(false);
   }, []);
 
   const onSelectRequired = useCallback((id: string) => {
-    setSelected(id);
+    dashboardStore.setMapNode(id);
   }, []);
 
   const close = useCallback(() => {
-    setSelected(null);
+    dashboardStore.setMapNode(null);
     setFocus(false);
   }, []);
 
