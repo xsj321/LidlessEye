@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
-use tracing::info;
+use tracing::{debug, info};
 
 use crate::error::{Error, Result};
 use crate::model::{Frame, ProfileType, Unit};
@@ -626,15 +626,6 @@ impl TreeBuilder {
     }
 }
 
-/// Frame ids in `scan` that belong to `kind`.
-fn allocator_frames(scan: &ScanResult, kind: AllocatorKind) -> std::collections::HashSet<u32> {
-    scan.frames
-        .iter()
-        .filter(|(_, frame)| kind.matches(frame))
-        .map(|(&id, _)| id)
-        .collect()
-}
-
 /// Whether one stack should survive the allocator filter.
 fn stack_touches(stack: &[u32], matched: &std::collections::HashSet<u32>, self_only: bool) -> bool {
     if self_only {
@@ -645,62 +636,90 @@ fn stack_touches(stack: &[u32], matched: &std::collections::HashSet<u32>, self_o
 }
 
 /// Build a flamegraph from every stored sample matching `opts`.
+///
+/// The scan is consumed one Arrow record batch at a time: each batch resolves
+/// only its own dictionary entries and folds straight into the tree, so the
+/// full sample row vector, stack dictionary and frame dictionary are never
+/// materialized together.
 pub fn flamegraph(store: &Store, opts: &QueryOptions) -> Result<Flamegraph> {
     opts.validate()?;
-    let scan = store.scan(
-        &ScanQuery::new(
-            &opts.profile_type,
-            opts.from_ns,
-            opts.until_ns,
-            &opts.selector,
-        )
-        .with_group_by(opts.group_by.as_deref()),
-    )?;
-    if scan.rows.is_empty() {
-        return Ok(Flamegraph::empty(opts.profile_type.unit()));
-    }
-
-    let mut builder = TreeBuilder::new();
+    let query = ScanQuery::new(
+        &opts.profile_type,
+        opts.from_ns,
+        opts.until_ns,
+        &opts.selector,
+    )
+    .with_group_by(opts.group_by.as_deref());
     let fold_started = Instant::now();
-    let remap = intern_scan(&scan, &mut builder.dict);
-    let intern_ms = fold_started.elapsed().as_millis() as u64;
-    let rows_started = Instant::now();
-    let allocator_keep = opts.allocator.map(|kind| allocator_frames(&scan, kind));
-    let mut stack_buf: Vec<u32> = Vec::with_capacity(160);
-    for row in &scan.rows {
-        let Some(stack) = scan.stacks.get(&row.stack_id) else {
-            continue;
-        };
-        if let Some(keep) = allocator_keep.as_ref()
-            && !stack_touches(stack, keep, opts.allocator_self)
-        {
-            continue;
+    let mut retried = false;
+    let (fg, rows_seen, stacks_seen, frames_seen, truncated) = loop {
+        let mut builder = TreeBuilder::new();
+        let mut remap: HashMap<u32, u32> = HashMap::new();
+        let mut rows_seen = 0usize;
+        let mut stacks_seen = 0usize;
+        let mut frames_seen = 0usize;
+        let mut stack_buf: Vec<u32> = Vec::with_capacity(160);
+        let result = store.scan_batches(&query, |batch| {
+            rows_seen += batch.rows.len();
+            stacks_seen += batch.stacks.len();
+            frames_seen += batch.frames.len();
+            for (&frame_id, frame) in &batch.frames {
+                if let std::collections::hash_map::Entry::Vacant(entry) = remap.entry(frame_id) {
+                    let dict_id = builder.dict.intern(frame);
+                    entry.insert(dict_id);
+                }
+            }
+            let allocator_keep = opts.allocator.map(|kind| {
+                batch
+                    .frames
+                    .iter()
+                    .filter(|(_, frame)| kind.matches(frame))
+                    .map(|(&id, _)| id)
+                    .collect::<std::collections::HashSet<u32>>()
+            });
+            for row in &batch.rows {
+                let Some(stack) = batch.stacks.get(&row.stack_id) else {
+                    continue;
+                };
+                if let Some(keep) = allocator_keep.as_ref()
+                    && !stack_touches(stack, keep, opts.allocator_self)
+                {
+                    continue;
+                }
+                map_stack(stack, &remap, &mut stack_buf);
+                builder.add_stack(row.group.as_deref(), &stack_buf, row.value, row.samples);
+            }
+            Ok(())
+        });
+        match result {
+            Ok(truncated) => {
+                break (
+                    builder.finish(opts.max_nodes),
+                    rows_seen,
+                    stacks_seen,
+                    frames_seen,
+                    truncated,
+                );
+            }
+            Err(err) if crate::store::is_retired_file(&err) && !retried => {
+                retried = true;
+                debug!(error = %err, "a Parquet file was retired mid-query; retrying");
+            }
+            Err(err) => return Err(err),
         }
-        map_stack(stack, &remap, &mut stack_buf);
-        builder.add_stack(row.group.as_deref(), &stack_buf, row.value, row.samples);
-    }
-    let rows_ms = rows_started.elapsed().as_millis() as u64;
-    let finish_started = Instant::now();
-
-    let mut fg = builder.finish(opts.max_nodes);
-    let finish_ms = finish_started.elapsed().as_millis() as u64;
+    };
+    let mut fg = fg;
     fg.unit = opts.profile_type.unit().as_str().to_string();
-    fg.truncated |= scan.truncated;
-    // Split the fold from the scan: the scan's own `slow scan` line says how
-    // long DuckDB took, this one says how long the tree cost. Without both,
-    // "the query is slow" cannot be attributed to a layer.
+    fg.truncated |= truncated;
     let fold_ms = fold_started.elapsed().as_millis() as u64;
     if fold_ms >= 200 {
         info!(
             stage = "fold",
             kind = "flamegraph",
-            rows = scan.rows.len(),
-            stacks = scan.stacks.len(),
-            frames_in = scan.frames.len(),
+            rows = rows_seen,
+            stacks = stacks_seen,
+            frames_in = frames_seen,
             nodes = fg.names.len(),
-            intern_ms,
-            rows_ms,
-            finish_ms,
             fold_ms,
             "slow fold"
         );
@@ -735,43 +754,90 @@ pub struct TopResult {
 pub fn top(store: &Store, opts: &QueryOptions, limit: usize) -> Result<TopResult> {
     opts.validate()?;
     let limit = limit.clamp(1, 1000);
-    let scan = store.scan(&ScanQuery::new(
+    let query = ScanQuery::new(
         &opts.profile_type,
         opts.from_ns,
         opts.until_ns,
         &opts.selector,
-    ))?;
+    );
     let fold_started = Instant::now();
-    let mut dict = FrameDict::new();
-    let remap = intern_scan(&scan, &mut dict);
-    let mut self_values: Vec<u64> = vec![0; dict.frames.len()];
-    let mut total_values: Vec<u64> = vec![0; dict.frames.len()];
-    let mut stack_buf: Vec<u32> = Vec::with_capacity(160);
-    let allocator_keep = opts.allocator.map(|kind| allocator_frames(&scan, kind));
-
-    for row in &scan.rows {
-        let Some(stack) = scan.stacks.get(&row.stack_id) else {
-            continue;
-        };
-        if let Some(keep) = allocator_keep.as_ref()
-            && !stack_touches(stack, keep, opts.allocator_self)
-        {
-            continue;
-        }
-        map_stack(stack, &remap, &mut stack_buf);
-        for (pos, &frame) in stack_buf.iter().enumerate() {
-            if frame == u32::MAX {
-                continue;
+    let mut retried = false;
+    let (dict, self_values, total_values, total_value, rows_seen, stacks_seen) = loop {
+        let mut dict = FrameDict::new();
+        let mut remap: HashMap<u32, u32> = HashMap::new();
+        let mut self_values: Vec<u64> = Vec::new();
+        let mut total_values: Vec<u64> = Vec::new();
+        let mut total_value = 0u64;
+        let mut rows_seen = 0usize;
+        let mut stacks_seen = 0usize;
+        let mut stack_buf: Vec<u32> = Vec::with_capacity(160);
+        let result = store.scan_batches(&query, |batch| {
+            rows_seen += batch.rows.len();
+            stacks_seen += batch.stacks.len();
+            for (&frame_id, frame) in &batch.frames {
+                if let std::collections::hash_map::Entry::Vacant(entry) = remap.entry(frame_id) {
+                    let dict_id = dict.intern(frame);
+                    entry.insert(dict_id);
+                }
             }
-            let frame = frame as usize;
-            total_values[frame] = total_values[frame].saturating_add(row.value);
-            if pos == 0 {
-                self_values[frame] = self_values[frame].saturating_add(row.value);
+            if dict.frames.len() > self_values.len() {
+                self_values.resize(dict.frames.len(), 0);
+                total_values.resize(dict.frames.len(), 0);
             }
+            let allocator_keep = opts.allocator.map(|kind| {
+                batch
+                    .frames
+                    .iter()
+                    .filter(|(_, frame)| kind.matches(frame))
+                    .map(|(&id, _)| id)
+                    .collect::<std::collections::HashSet<u32>>()
+            });
+            for row in &batch.rows {
+                let Some(stack) = batch.stacks.get(&row.stack_id) else {
+                    continue;
+                };
+                if let Some(keep) = allocator_keep.as_ref()
+                    && !stack_touches(stack, keep, opts.allocator_self)
+                {
+                    continue;
+                }
+                map_stack(stack, &remap, &mut stack_buf);
+                for (pos, &frame) in stack_buf.iter().enumerate() {
+                    if frame == u32::MAX {
+                        continue;
+                    }
+                    let frame = frame as usize;
+                    if frame >= total_values.len() {
+                        self_values.resize(frame + 1, 0);
+                        total_values.resize(frame + 1, 0);
+                    }
+                    total_values[frame] = total_values[frame].saturating_add(row.value);
+                    if pos == 0 {
+                        self_values[frame] = self_values[frame].saturating_add(row.value);
+                    }
+                }
+                total_value = total_value.saturating_add(row.value);
+            }
+            Ok(())
+        });
+        match result {
+            Ok(_) => {
+                break (
+                    dict,
+                    self_values,
+                    total_values,
+                    total_value,
+                    rows_seen,
+                    stacks_seen,
+                );
+            }
+            Err(err) if crate::store::is_retired_file(&err) && !retried => {
+                retried = true;
+                debug!(error = %err, "a Parquet file was retired mid-query; retrying");
+            }
+            Err(err) => return Err(err),
         }
-    }
-
-    let total_value: u64 = self_values.iter().sum();
+    };
     let mut rows: Vec<TopEntry> = dict
         .frames
         .iter()
@@ -798,8 +864,8 @@ pub fn top(store: &Store, opts: &QueryOptions, limit: usize) -> Result<TopResult
         info!(
             stage = "fold",
             kind = "top",
-            rows = scan.rows.len(),
-            stacks = scan.stacks.len(),
+            rows = rows_seen,
+            stacks = stacks_seen,
             frames = dict.frames.len(),
             fold_ms,
             "slow fold"

@@ -582,6 +582,7 @@ async fn collect(args: CollectArgs) -> anyhow::Result<()> {
     // could not tell "working" from "never heard of it". Both are answered by
     // reporting the state of every workload whose switch is on, whether that
     // state is good news or bad.
+    #[cfg(target_os = "linux")]
     {
         let watcher = handle.watcher();
         let publisher = publisher.clone();

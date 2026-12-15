@@ -1,3 +1,12 @@
+## [0.5.1] - 2026-12-15
+
+### Added
+- Queries scan Parquet through DuckDB `stream_arrow` and fold Arrow record batches incrementally; large ranges are split into chunked manifest scans so memory stays bounded.
+- S3 mode keeps a disposable 512 MiB local LRU mirror under `<data-dir>/cache/s3/`; queries read mirrored files locally and evicted files remain readable for a 60-second grace period.
+
+### Fixed
+- Legacy dictionary Parquet files with missing hour bounds recover their time window from the `hour=` path, so stack and frame lookups scan only overlapping files.
+
 ## [0.5.0] - 2026-12-15
 
 ### Changed

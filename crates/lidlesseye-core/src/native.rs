@@ -5,9 +5,10 @@
 //! Readers only ever name files from the manifest. There is no persistent hot
 //! table, no ingest log and no converter.
 
-use std::collections::{BTreeMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use duckdb::Connection;
 use parking_lot::Mutex;
@@ -18,6 +19,12 @@ use crate::parquet;
 use crate::store::{S3Config, StorageMode};
 
 const MANIFEST_VERSION: u32 = 1;
+/// Default byte budget for the local copy of S3 Parquet files. Hot files
+/// written by this process stay on local disk until the LRU evicts them.
+const S3_CACHE_BYTES: u64 = 512 * 1024 * 1024;
+/// Evicted cache files remain readable for this long so an in-flight query
+/// that already resolved the local path does not lose its input.
+const CACHE_EVICT_GRACE: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct FileEntry {
@@ -77,6 +84,201 @@ impl Catalog {
     }
 }
 
+struct CacheState {
+    /// Least-recently-used files at the front.
+    entries: VecDeque<(PathBuf, u64)>,
+    bytes: u64,
+    /// Files removed from the LRU and awaiting their deletion grace period.
+    evicted: Vec<(PathBuf, Instant)>,
+}
+
+/// A bounded local mirror of S3 Parquet objects.
+///
+/// Objects are mirrored when this process writes or compacts them, so recent
+/// data is served from local disk while older objects are read from S3. The
+/// mirror uses LRU eviction; actual deletion is deferred because a concurrent
+/// DuckDB query may already hold the local path.
+struct LocalCache {
+    dir: PathBuf,
+    limit: u64,
+    state: Mutex<CacheState>,
+}
+
+impl LocalCache {
+    fn new(dir: PathBuf, limit: u64) -> Result<Self> {
+        std::fs::create_dir_all(&dir)?;
+        Ok(LocalCache {
+            dir,
+            limit,
+            state: Mutex::new(CacheState {
+                entries: VecDeque::new(),
+                bytes: 0,
+                evicted: Vec::new(),
+            }),
+        })
+    }
+
+    fn path_for(&self, remote: &str, base: &str) -> Option<PathBuf> {
+        let prefix = format!("{}/", base.trim_end_matches('/'));
+        let relative = remote.strip_prefix(&prefix)?;
+        let path = Path::new(relative);
+        if !path
+            .components()
+            .all(|component| matches!(component, Component::Normal(_)))
+        {
+            return None;
+        }
+        Some(self.dir.join(path))
+    }
+
+    /// Return the cached local path, marking it most-recently-used.
+    fn touch(&self, remote: &str, base: &str) -> Option<PathBuf> {
+        let local = self.path_for(remote, base)?;
+        if !local.exists() {
+            return None;
+        }
+        let len = std::fs::metadata(&local)
+            .map(|meta| meta.len())
+            .unwrap_or(0);
+        let mut state = self.state.lock();
+        if let Some(index) = state.entries.iter().position(|(path, _)| path == &local) {
+            if let Some((path, old_len)) = state.entries.remove(index) {
+                state.bytes = state.bytes.saturating_sub(old_len);
+                state.entries.push_back((path, len));
+                state.bytes = state.bytes.saturating_add(len);
+            }
+        } else {
+            state.entries.retain(|(path, _)| path != &local);
+            state.entries.push_back((local.clone(), len));
+            state.bytes = state.bytes.saturating_add(len);
+        }
+        self.evict(&mut state);
+        Some(local)
+    }
+
+    fn evict(&self, state: &mut CacheState) {
+        while state.bytes > self.limit {
+            let Some((path, old_len)) = state.entries.pop_front() else {
+                break;
+            };
+            state.bytes = state.bytes.saturating_sub(old_len);
+            state.evicted.push((path, Instant::now()));
+        }
+    }
+
+    /// Move a freshly uploaded Parquet file into the cache, then evict the
+    /// least-recently-used entries until the budget is met.
+    fn store(&self, remote: &str, base: &str, tmp: &Path) -> bool {
+        let Some(local) = self.path_for(remote, base) else {
+            return false;
+        };
+        if let Some(parent) = local.parent()
+            && std::fs::create_dir_all(parent).is_err()
+        {
+            return false;
+        }
+        let _ = std::fs::remove_file(&local);
+        if std::fs::rename(tmp, &local).is_err() && std::fs::copy(tmp, &local).is_err() {
+            return false;
+        }
+        let _ = std::fs::remove_file(tmp);
+        let len = std::fs::metadata(&local)
+            .map(|meta| meta.len())
+            .unwrap_or(0);
+        let mut state = self.state.lock();
+        if let Some(index) = state.entries.iter().position(|(path, _)| path == &local)
+            && let Some((_, old_len)) = state.entries.remove(index)
+        {
+            state.bytes = state.bytes.saturating_sub(old_len);
+        }
+        state.entries.push_back((local.clone(), len));
+        state.bytes = state.bytes.saturating_add(len);
+        self.evict(&mut state);
+        true
+    }
+
+    /// Drop a cached mirror when its manifest entry is retired.
+    fn remove(&self, remote: &str, base: &str) {
+        let Some(local) = self.path_for(remote, base) else {
+            return;
+        };
+        let mut state = self.state.lock();
+        if let Some(index) = state.entries.iter().position(|(path, _)| path == &local)
+            && let Some((path, len)) = state.entries.remove(index)
+        {
+            state.bytes = state.bytes.saturating_sub(len);
+            state.evicted.push((path, Instant::now()));
+        }
+    }
+
+    fn purge(&self) -> usize {
+        let mut state = self.state.lock();
+        let evicted = std::mem::take(&mut state.evicted);
+        let mut keep = Vec::new();
+        let mut removed = 0;
+        for (path, since) in evicted {
+            if since.elapsed() < CACHE_EVICT_GRACE {
+                keep.push((path, since));
+                continue;
+            }
+            if state.entries.iter().any(|(entry, _)| entry == &path) {
+                continue;
+            }
+            if std::fs::remove_file(&path).is_ok() || !path.exists() {
+                removed += 1;
+            } else {
+                keep.push((path, since));
+            }
+        }
+        state.evicted = keep;
+        removed
+    }
+
+    fn clear(&self) {
+        let mut state = self.state.lock();
+        state.entries.clear();
+        state.bytes = 0;
+        state.evicted.clear();
+        let _ = std::fs::remove_dir_all(&self.dir);
+        let _ = std::fs::create_dir_all(&self.dir);
+    }
+}
+
+/// Legacy parquet files were laid out under `hour=<unix hour>` and the old
+/// catalog gave dictionary tables an unbounded time range. Recover the hour
+/// from the path so retention can expire those files and time-scoped queries
+/// do not mount every legacy dictionary file.
+fn legacy_hour_bounds(path: &str) -> Option<(u64, u64)> {
+    const HOUR_NS: u64 = 3600 * 1_000_000_000;
+    let hour = path
+        .split(['/', '\\'])
+        .find_map(|part| part.strip_prefix("hour="))?
+        .parse::<u64>()
+        .ok()?;
+    let start = hour.checked_mul(HOUR_NS)?;
+    let end = start.checked_add(HOUR_NS)?;
+    Some((start, end - 1))
+}
+
+fn normalize_legacy_dictionary_bounds(catalog: &mut Catalog) -> bool {
+    let mut changed = false;
+    for table in ["stacks", "stack_frames"] {
+        if let Some(entries) = catalog.tables.get_mut(table) {
+            for entry in entries {
+                if entry.min_ns == 0
+                    && entry.max_ns == u64::MAX
+                    && let Some((min_ns, max_ns)) = legacy_hour_bounds(&entry.path)
+                {
+                    entry.min_ns = min_ns;
+                    entry.max_ns = max_ns;
+                    changed = true;
+                }
+            }
+        }
+    }
+    changed
+}
+
 pub(crate) struct NativeState {
     root: PathBuf,
     manifest: PathBuf,
@@ -102,6 +304,8 @@ pub(crate) struct NativeState {
     /// "object absent". Writers must not publish over a catalogue they could
     /// not read; reads/other operations may still use the local snapshot.
     remote_manifest_blocked: AtomicBool,
+    /// Bounded local mirror for S3 Parquet data files.
+    cache: Option<LocalCache>,
 }
 
 impl NativeState {
@@ -140,7 +344,16 @@ impl NativeState {
         if catalog.next_file == 0 {
             catalog.next_file = 1;
         }
+        normalize_legacy_dictionary_bounds(&mut catalog);
         catalog.save(&manifest)?;
+        let cache = if mode == StorageMode::S3 {
+            let dir = root.join("cache").join("s3");
+            // The mirror is disposable: a restart may rebuild it from S3.
+            let _ = std::fs::remove_dir_all(&dir);
+            Some(LocalCache::new(dir, S3_CACHE_BYTES)?)
+        } else {
+            None
+        };
         Ok(NativeState {
             root: root.to_path_buf(),
             manifest,
@@ -153,6 +366,7 @@ impl NativeState {
             retired_s3: Mutex::new(Vec::new()),
             s3,
             remote_manifest_blocked: AtomicBool::new(false),
+            cache,
         })
     }
 
@@ -262,6 +476,8 @@ impl NativeState {
                     (min_time, end.max(0) as u64)
                 } else if time.is_some() {
                     (min_time, max_time)
+                } else if matches!(table, "stacks" | "stack_frames") {
+                    legacy_hour_bounds(&relative).unwrap_or((0, u64::MAX))
                 } else {
                     (0, u64::MAX)
                 };
@@ -299,10 +515,26 @@ impl NativeState {
 
     fn resolve(&self, path: &str) -> String {
         if path.starts_with("s3://") {
+            if let Some(cache) = &self.cache
+                && let Some(local) = cache.touch(path, &self.s3_base)
+            {
+                return local.to_string_lossy().replace('\\', "/");
+            }
             return path.to_string();
         }
         let p = self.root.join(path);
         p.to_string_lossy().replace('\\', "/")
+    }
+
+    /// Mirror a freshly uploaded S3 file locally, or discard the temporary
+    /// upload copy when the store is not using the S3 cache.
+    pub fn cache_uploaded(&self, remote: &str, tmp: &Path) {
+        if let Some(cache) = &self.cache
+            && cache.store(remote, &self.s3_base, tmp)
+        {
+            return;
+        }
+        let _ = std::fs::remove_file(tmp);
     }
 
     /// SQL relation naming only files whose time range can overlap the window.
@@ -333,6 +565,79 @@ impl NativeState {
         paths.sort();
         paths.dedup();
         parquet_relation(table, &paths)
+    }
+
+    /// Split a time-overlapping table into bounded chunks of files.
+    ///
+    /// A single wide window can hold millions of sample rows; running its
+    /// group-by and dictionary join in one DuckDB statement builds a hash
+    /// table larger than the pod's DuckDB memory limit. Chunks limit each
+    /// statement to roughly `max_rows` source rows while preserving every
+    /// overlapping file exactly once. Each entry returns the relation and
+    /// the exclusive time bounds for narrowing dictionary files.
+    pub fn span_chunks(
+        &self,
+        table: &str,
+        from_ns: u64,
+        until_ns: u64,
+        max_rows: u64,
+    ) -> Vec<(String, u64, u64)> {
+        let catalog = self.catalog.lock();
+        let Some(entries) = catalog.tables.get(table) else {
+            return Vec::new();
+        };
+        let mut selected: Vec<&FileEntry> = entries
+            .iter()
+            .filter(|entry| entry.max_ns >= from_ns && entry.min_ns < until_ns)
+            .collect();
+        selected.sort_by(|a, b| a.min_ns.cmp(&b.min_ns).then_with(|| a.path.cmp(&b.path)));
+        let mut out = Vec::new();
+        let mut paths: Vec<String> = Vec::new();
+        let mut rows = 0u64;
+        let mut chunk_min = u64::MAX;
+        let mut chunk_max = 0u64;
+        let flush = |out: &mut Vec<(String, u64, u64)>,
+                     paths: &mut Vec<String>,
+                     chunk_min: &mut u64,
+                     chunk_max: &mut u64,
+                     rows: &mut u64| {
+            if paths.is_empty() {
+                return;
+            }
+            let start = (*chunk_min).max(from_ns);
+            let end = chunk_max
+                .saturating_add(1)
+                .min(until_ns)
+                .max(start.saturating_add(1));
+            out.push((parquet_relation(table, paths), start, end));
+            paths.clear();
+            *chunk_min = u64::MAX;
+            *chunk_max = 0;
+            *rows = 0;
+        };
+        for entry in selected {
+            if !paths.is_empty() && max_rows > 0 && rows.saturating_add(entry.rows) > max_rows {
+                flush(
+                    &mut out,
+                    &mut paths,
+                    &mut chunk_min,
+                    &mut chunk_max,
+                    &mut rows,
+                );
+            }
+            paths.push(self.resolve(&entry.path));
+            chunk_min = chunk_min.min(entry.min_ns);
+            chunk_max = chunk_max.max(entry.max_ns);
+            rows = rows.saturating_add(entry.rows);
+        }
+        flush(
+            &mut out,
+            &mut paths,
+            &mut chunk_min,
+            &mut chunk_max,
+            &mut rows,
+        );
+        out
     }
 
     /// A relation for dictionary files that can contain any of `ids`.
@@ -533,7 +838,7 @@ impl NativeState {
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
             Err(err) => return Err(err.into()),
         };
-        let catalog: Catalog = serde_json::from_slice(&bytes)
+        let mut catalog: Catalog = serde_json::from_slice(&bytes)
             .map_err(|err| Error::Db(format!("reading {}: {err}", self.manifest.display())))?;
         if catalog.version != MANIFEST_VERSION {
             return Err(Error::Db(format!(
@@ -541,6 +846,9 @@ impl NativeState {
                 catalog.version,
                 self.manifest.display()
             )));
+        }
+        if normalize_legacy_dictionary_bounds(&mut catalog) {
+            catalog.save(&self.manifest)?;
         }
         let _publish = self.publish_lock.lock();
         *self.catalog.lock() = catalog;
@@ -574,10 +882,15 @@ impl NativeState {
                     .map_err(|err| Error::Db(format!("decoding the S3 storage manifest: {err}")))
             });
         match remote_catalog {
-            Ok(catalog) if catalog.version == MANIFEST_VERSION => {
-                *self.catalog.lock() = catalog;
-                self.catalog.lock().save(&self.manifest)?;
+            Ok(mut catalog) if catalog.version == MANIFEST_VERSION => {
                 self.remote_manifest_blocked.store(false, Ordering::Release);
+                if normalize_legacy_dictionary_bounds(&mut catalog) {
+                    *self.catalog.lock() = catalog.clone();
+                    self.publish(&catalog, Some(conn))?;
+                } else {
+                    *self.catalog.lock() = catalog;
+                    self.catalog.lock().save(&self.manifest)?;
+                }
                 Ok(true)
             }
             Ok(catalog) => Err(Error::Db(format!(
@@ -712,6 +1025,9 @@ impl NativeState {
 
     fn retire_entry(&self, entry: &FileEntry) {
         if entry.path.starts_with("s3://") {
+            if let Some(cache) = &self.cache {
+                cache.remove(&entry.path, &self.s3_base);
+            }
             self.retired_s3
                 .lock()
                 .push((entry.path.clone(), std::time::Instant::now()));
@@ -725,6 +1041,9 @@ impl NativeState {
     /// grace period has elapsed.
     pub fn purge_retired(&self, grace: std::time::Duration) -> usize {
         let mut purged = 0usize;
+        if let Some(cache) = &self.cache {
+            purged += cache.purge();
+        }
         {
             let mut retired = self.retired.lock();
             let mut keep = Vec::with_capacity(retired.len());
@@ -919,7 +1238,7 @@ impl NativeState {
                             .map_err(|err| {
                                 Error::Db(format!("verifying compacted S3 {table}: {err}"))
                             })?;
-                        let _ = std::fs::remove_file(&tmp);
+                        self.cache_uploaded(&rel, &tmp);
                         Ok((remote_count.max(0) as u64, rel.clone(), bytes))
                     } else {
                         let target = self.root.join(&rel);
@@ -961,11 +1280,7 @@ impl NativeState {
                     logical_bytes: group.iter().map(|entry| entry.logical_bytes).sum(),
                 };
                 let removed_ids: Vec<u64> = group.iter().map(|entry| entry.id).collect();
-                if let Err(err) =
-                    self.replace_files_on(Some(conn), table, &removed_ids, Some(new_entry))
-                {
-                    return Err(err);
-                }
+                self.replace_files_on(Some(conn), table, &removed_ids, Some(new_entry))?;
                 stats.files_merged += removed_ids.len();
                 stats.files_written += 1;
                 stats.bytes_reclaimed = stats
@@ -985,7 +1300,11 @@ impl NativeState {
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir)?;
         }
-        clear_staging(conn)
+        clear_staging(conn)?;
+        if let Some(cache) = &self.cache {
+            cache.clear();
+        }
+        Ok(())
     }
 }
 
@@ -1068,6 +1387,50 @@ mod tests {
     use super::*;
 
     #[test]
+    fn legacy_dictionary_time_bounds_come_from_the_hour_path() {
+        let mut catalog = Catalog::default();
+        catalog.tables.insert(
+            "stack_frames".into(),
+            vec![FileEntry {
+                id: 1,
+                path: "parquet/stack_frames/hour=499086/final-1.parquet".into(),
+                min_ns: 0,
+                max_ns: u64::MAX,
+                min_id: 10,
+                max_id: 20,
+                rows: 100,
+                bytes: 200,
+                batch_count: 0,
+                total_value: 0,
+                logical_bytes: 0,
+            }],
+        );
+        assert!(normalize_legacy_dictionary_bounds(&mut catalog));
+        let entry = &catalog.tables["stack_frames"][0];
+        assert_eq!(entry.min_ns, 499086 * 3600 * 1_000_000_000);
+        assert_eq!(entry.max_ns, 499087 * 3600 * 1_000_000_000 - 1);
+        // Frames are a global dictionary and stay unbounded.
+        catalog.tables.insert(
+            "frames".into(),
+            vec![FileEntry {
+                id: 2,
+                path: "parquet/frames/hour=0/final-2.parquet".into(),
+                min_ns: 0,
+                max_ns: u64::MAX,
+                min_id: 1,
+                max_id: 2,
+                rows: 10,
+                bytes: 20,
+                batch_count: 0,
+                total_value: 0,
+                logical_bytes: 0,
+            }],
+        );
+        assert!(!normalize_legacy_dictionary_bounds(&mut catalog));
+        assert_eq!(catalog.tables["frames"][0].max_ns, u64::MAX);
+    }
+
+    #[test]
     fn only_a_missing_remote_object_counts_as_an_empty_manifest() {
         let missing = Error::Db(
             "reading the S3 storage manifest: IO Error: No files found that match the pattern"
@@ -1083,5 +1446,72 @@ mod tests {
 
         let corrupt = Error::Db("decoding the S3 storage manifest: expected value".into());
         assert!(!is_missing_object_error(&corrupt));
+    }
+
+    #[test]
+    fn s3_cache_mirrors_hot_files_and_evicts_the_least_recently_used() {
+        let root = std::env::temp_dir().join(format!(
+            "lidlesseye-native-cache-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let base = "s3://bucket/prefix";
+        let s3 = S3Config {
+            bucket: "bucket".into(),
+            prefix: "prefix".into(),
+            endpoint: None,
+            region: None,
+            access_key_id: None,
+            secret_access_key: None,
+            use_ssl: None,
+            url_style: None,
+        };
+        let mut state = NativeState::open(
+            &root,
+            root.join("parquet"),
+            StorageMode::S3,
+            base.into(),
+            Some(s3),
+        )
+        .unwrap();
+        state.cache.as_mut().unwrap().limit = 10;
+
+        let first = root.join("first.tmp");
+        let second = root.join("second.tmp");
+        std::fs::write(&first, b"123456").unwrap();
+        std::fs::write(&second, b"abcdef").unwrap();
+        let first_remote = format!("{base}/samples/1.parquet");
+        let second_remote = format!("{base}/samples/2.parquet");
+        state.cache_uploaded(&first_remote, &first);
+        state.cache_uploaded(&second_remote, &second);
+
+        let first_local = state
+            .cache
+            .as_ref()
+            .unwrap()
+            .path_for(&first_remote, base)
+            .unwrap();
+        let second_local = state.resolve(&second_remote);
+        assert!(Path::new(&second_local).starts_with(root.join("cache")));
+        assert!(Path::new(&second_local).exists());
+        // The first file is still readable during the grace period, then its
+        // local mirror is purged and resolution falls back to the S3 URI.
+        assert!(first_local.exists());
+        {
+            let cache = state.cache.as_ref().unwrap();
+            let mut cache_state = cache.state.lock();
+            for (_, since) in &mut cache_state.evicted {
+                *since = Instant::now() - CACHE_EVICT_GRACE - Duration::from_secs(1);
+            }
+        }
+        state.purge_retired(Duration::ZERO);
+        assert!(!first_local.exists());
+        assert_eq!(state.resolve(&first_remote), first_remote);
+        assert_eq!(state.resolve(&second_remote), second_local);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -249,6 +249,11 @@ by `max_ns` and enforces `--max-disk`; hourly compaction merges small files and
 swaps manifest entries while readers keep the old file set until their query
 finishes. In `s3` mode retired objects are removed with a signed `DELETE`, and
 startup reconciliation deletes unreferenced objects older than one hour.
+Each file written or compacted in `s3` mode is also mirrored locally under
+`<data-dir>/cache/s3/` (a 512 MiB LRU cache, disposable across restarts).
+Queries resolve a cached object to its local mirror and otherwise read the S3
+URI; evicted mirrors stay readable for a 60-second grace period so an in-flight
+query keeps its input.
 Legacy `lidlesseye.duckdb` files are exported once and renamed
 `lidlesseye.duckdb.migrated-*`; legacy mode names `duckdb` and `parquet` map to
 `disk` and `s3` with a warning.

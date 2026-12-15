@@ -6,7 +6,7 @@
 //! it changed.
 //!
 //! What is left on our side is the part that is actually specific to
-//! profiling 鈥攁 small schema:
+//! profiling 閳ユ攣 small schema:
 //!
 //! ```sql
 //! batches(batch_id, profile_type, service_name, labels, start_ns, end_ns,
@@ -68,6 +68,12 @@ pub const DB_FILE: &str = "lidlesseye.duckdb";
 /// month of data fails as a truncated answer instead of as an OOM kill.
 pub const MAX_SCAN_ROWS: usize = 2_000_000;
 
+/// Upper bound on sample rows materialised by one DuckDB statement inside a
+/// wide scan. The scan loop feeds the chunks in order, so a 24 h or 7 d
+/// window keeps each group-by and dictionary join inside the pod's DuckDB
+/// memory limit instead of building one hash table for the whole window.
+const SCAN_CHUNK_ROWS: u64 = 600_000;
+
 /// Ceiling on cached dictionary rows (`stack_id` -> frames, `frame_id` -> row).
 ///
 /// The cache turns a dashboard that polls the same window into one dictionary
@@ -86,8 +92,8 @@ const DICT_CACHE_ROWS: usize = 0;
 
 /// Whether the residency cache in (`stacks_by_id`, `frames_by_id`) is on.
 ///
-/// One switch governs all four touch points 鈥?restoring from disk, saving to
-/// disk, inserting after a scan, and the completeness watermarks 鈥?because a
+/// One switch governs all four touch points 閳?restoring from disk, saving to
+/// disk, inserting after a scan, and the completeness watermarks 閳?because a
 /// cache that restores or advances a watermark while refusing to insert would
 /// answer "that id does not exist" for rows it simply did not keep.
 const DICT_CACHE_ENABLED: bool = !matches!(DICT_CACHE_ROWS, 0);
@@ -97,8 +103,8 @@ const DICT_CACHE_ENABLED: bool = !matches!(DICT_CACHE_ROWS, 0);
 /// A frame is a few short strings, and every flamegraph needs the names of the
 /// frames its stacks touch, so re-reading the whole frames dictionary on each
 /// poll is pure waste: with the stack cache off it measured ~110 ms of a
-/// 140 ms one-hour flamegraph, while `servicemap` 閳?which resolves nothing in
-/// this process 閳?stayed at 24 ms. The two costs are not the same kind: a
+/// 140 ms one-hour flamegraph, while `servicemap` 闁?which resolves nothing in
+/// this process 闁?stayed at 24 ms. The two costs are not the same kind: a
 /// stack row is a packed blob costing hundreds of bytes, a frame row is a name
 /// costing tens, so this ceiling bounds the process to tens of megabytes, and
 /// unlike the stack cache it is never written to disk.
@@ -150,7 +156,7 @@ struct DictCache {
 /// storage code needs the SQL expression that backs each variant.
 pub use lidlesseye_servicemap::NetMetric;
 
-/// SQL expression to sum for a map metric. Constants only 鈥攏ever user input.
+/// SQL expression to sum for a map metric. Constants only 閳ユ攺ever user input.
 fn net_metric_column(metric: NetMetric) -> &'static str {
     match metric {
         NetMetric::Connections => "connections",
@@ -266,7 +272,7 @@ pub struct StoreConfig {
     /// everything.
     pub retention_ns: Option<u64>,
     /// Soft cap for the estimated size of the retained batches
-    /// (`SUM(batches.bytes)`), not the file size 鈥擠uckDB does not shrink the
+    /// (`SUM(batches.bytes)`), not the file size 閳ユ摖uckDB does not shrink the
     /// file on `DELETE`. Oldest batches are evicted first.
     pub max_disk_bytes: Option<u64>,
     /// Worker threads DuckDB may use. `None` lets it pick.
@@ -438,6 +444,17 @@ pub struct ScanResult {
     pub frames: HashMap<u32, Frame>,
     /// True when the query hit [`MAX_SCAN_ROWS`] or the row cap of the query.
     pub truncated: bool,
+}
+
+/// One streamed batch of a [`Store::scan_batches`] result.
+///
+/// The rows reference only the dictionary entries in `stacks` and `frames`;
+/// callers that fold incrementally can drop the batch as soon as it has been
+/// consumed.
+pub struct ScanBatch {
+    pub rows: Vec<SampleRow>,
+    pub stacks: HashMap<u64, Vec<u32>>,
+    pub frames: HashMap<u32, Frame>,
 }
 
 /// Parameters of a [`Store::scan`].
@@ -693,7 +710,7 @@ impl Drop for ConnLock<'_> {
 /// One unit of work for the store's writer thread.
 ///
 /// DuckDB serialises write transactions on a database anyway, so the choice was
-/// never "concurrent writes or not" 鈥攐nly who waits. Doing it with a mutex
+/// never "concurrent writes or not" 閳ユ攼nly who waits. Doing it with a mutex
 /// meant every caller held a thread and a request slot while it queued, and a
 /// background pass could not get in at all: flushing gave up after 500 ms, so on
 /// a tenant under steady ingest the hot tier never drained and grew until every
@@ -756,7 +773,7 @@ const WRITE_QUEUE_WAIT: std::time::Duration = std::time::Duration::from_secs(30)
 /// a flush or a prune that gives up is work that never happens, and the tier it
 /// was supposed to drain keeps growing until every query pays for it.
 ///
-/// Two independent producers 鈥攖he compaction loop and the prune loop 鈥攕hare
+/// Two independent producers 閳ユ敄he compaction loop and the prune loop 閳ユ敃hare
 /// this queue, so a pass regularly finds the other one already running. With
 /// the request timeout they timed each other out forever: flush never ran,
 /// the hot tier reached millions of rows, and each dashboard query scanned all
@@ -814,7 +831,7 @@ impl WriterHandle {
 /// Body of the writer thread.
 ///
 /// Holds a `Weak`, not an `Arc`: the store owns the sender, so an `Arc` here
-/// would keep the store 鈥攁nd this thread 鈥攁live forever.
+/// would keep the store 閳ユ攣nd this thread 閳ユ攣live forever.
 fn writer_loop(store: Weak<Store>, jobs: Receiver<WriteJob>) {
     while let Ok(job) = jobs.recv() {
         let Some(store) = store.upgrade() else {
@@ -822,7 +839,7 @@ fn writer_loop(store: Weak<Store>, jobs: Receiver<WriteJob>) {
         };
         // Every write is serialised through this thread, so one slow job is
         // every caller's latency. Timing each one is the only way to tell a
-        // big archive pass from a report that should have been microseconds 鈥?       // and, when the queue starts timing out, which job was holding it.
+        // big archive pass from a report that should have been microseconds 閳?       // and, when the queue starts timing out, which job was holding it.
         let kind = job.kind();
         let started = Instant::now();
         match job {
@@ -872,7 +889,7 @@ fn writer_loop(store: Weak<Store>, jobs: Receiver<WriteJob>) {
 /// Compaction and the S3 archive retire published files; a statement that was
 /// built a moment earlier still names them. DuckDB reports it as an IO error
 /// naming the path, and the fix is to rebuild the statement, not to fail.
-fn is_retired_file(err: &Error) -> bool {
+pub(crate) fn is_retired_file(err: &Error) -> bool {
     let message = err.to_string();
     message.contains("Cannot open file") || message.contains("No such file or directory")
 }
@@ -960,7 +977,7 @@ pub struct Store {
     conn: Mutex<Connection>,
     /// Set by [`Store::start_writer`]. While it is set, all writes go through
     /// that thread's queue and this mutex is only ever taken by the thread
-    /// itself 鈥攃allers never touch it, so a slow background pass cannot make
+    /// itself 閳ユ攦allers never touch it, so a slow background pass cannot make
     /// an agent wait behind a lock it is holding.
     writer: OnceLock<WriterHandle>,
     /// Owner/wait telemetry for the writer lock, so a slow ingest or flush is
@@ -1083,7 +1100,7 @@ impl RowAgg {
 struct ReaderSlot {
     conn: Mutex<Connection>,
     /// Locked for exactly as long as a query owns this slot. [`ReaderPool::interrupt_all`]
-    /// consults it so an interrupt cannot land on an idle connection 鈥攁nd
+    /// consults it so an interrupt cannot land on an idle connection 閳ユ攣nd
     /// never on the writer, whose transaction must not be aborted.
     active: Mutex<()>,
     /// When the query currently holding this slot started, or 0 when idle.
@@ -1097,7 +1114,7 @@ struct ReaderSlot {
     /// [`Store::interrupt_query`] needs it: a client that drags the time axis
     /// asks the same panel for a new window while the previous answer is still
     /// being computed, and the only way to give that memory back is to stop
-    /// *that* query — not every read on the tenant.
+    /// *that* query 鈥?not every read on the tenant.
     query_id: AtomicU64,
     interrupt: Arc<InterruptHandle>,
 }
@@ -1210,7 +1227,7 @@ impl ReaderPool {
     ///
     /// A watchdog belongs to one query, but an `InterruptHandle` addresses a
     /// connection, and interrupting the pool indiscriminately cancelled healthy
-    /// queries that merely happened to run at the same time — the dashboard
+    /// queries that merely happened to run at the same time 鈥?the dashboard
     /// loads the map, the histogram and the flamegraph together, so one slow
     /// panel used to break the other two. Since a query older than the timeout
     /// is one the request layer is about to abandon anyway, this is the oldest
@@ -1235,8 +1252,8 @@ impl ReaderPool {
     /// path. It is precise on purpose: the dashboard fires a fresh window for
     /// every pixel of a time-axis drag, and each abandoned query keeps its
     /// hash tables and sort buffers until it finishes. Interrupting by age
-    /// (the watchdog) is too slow for that — the drag outpaces the timeout by
-    /// an order of magnitude — and interrupting the whole pool breaks the
+    /// (the watchdog) is too slow for that 鈥?the drag outpaces the timeout by
+    /// an order of magnitude 鈥?and interrupting the whole pool breaks the
     /// panels beside the one being dragged.
     fn interrupt_query(&self, query: u64) {
         if query == 0 {
@@ -1264,7 +1281,7 @@ struct ReadConn<'a> {
     pool: &'a ReaderPool,
     idx: usize,
     /// When the slot was handed out. A store call holds this for exactly the
-    /// life of its queries, so the hold time is the query time 鈥攖he number a
+    /// life of its queries, so the hold time is the query time 閳ユ敄he number a
     /// slow dashboard is actually made of.
     started: Instant,
 }
@@ -1316,7 +1333,7 @@ impl Drop for ReadConn<'_> {
 /// A store read slower than this is worth a log line.
 ///
 /// Every dashboard panel is one or two of these, so a `read_conn_held` line
-/// names the exact store call behind a slow page 鈥攚ithout it the only visible
+/// names the exact store call behind a slow page 閳ユ敋ithout it the only visible
 /// number is the whole request, which cannot tell a slow query from five fast
 /// ones and a slow S3 round trip.
 const READ_SLOW: std::time::Duration = std::time::Duration::from_millis(250);
@@ -1324,7 +1341,7 @@ const READ_SLOW: std::time::Duration = std::time::Duration::from_millis(250);
 /// How long a read waits for the connection before reporting the store busy.
 ///
 /// The connection is single and a wide scan or an archive merge holds it, so
-/// "wait forever" is not patience 鈥攊t is an unbounded queue that eventually
+/// "wait forever" is not patience 閳ユ攰t is an unbounded queue that eventually
 /// turns into a 60 s request timeout. Forty-five seconds leaves a slow but
 /// healthy scan time to finish and answer, while still failing clearly before
 /// the HTTP layer's 60 s deadline.
@@ -1379,7 +1396,7 @@ impl Store {
         slot.query_id.store(query, Ordering::Release);
         // A discarded answer may have been cancelled while it queued for this
         // slot. There was no running call for the interrupt to reach then, so
-        // the record is what stops it — and stopping it here is the whole point
+        // the record is what stops it 鈥?and stopping it here is the whole point
         // of the supersede path, since the buffers it would allocate are the
         // ones that exhaust the memory limit.
         //
@@ -1428,7 +1445,7 @@ impl Store {
     /// Ingest used to wait for the connection indefinitely. When a flush or a
     /// maintenance pass owned it, agent reports piled up inside the server,
     /// each holding a request slot, until the HTTP layer timed them out and the
-    /// agents retried 鈥攖he "report queue full" storm. A bounded wait turns
+    /// agents retried 閳ユ敄he "report queue full" storm. A bounded wait turns
     /// that into a fast, retryable error while the work that holds the writer
     /// finishes.
     fn write_conn(&self) -> Result<ConnLock<'_>> {
@@ -1622,7 +1639,7 @@ impl Store {
     ///
     /// This is the form every long-lived process uses. [`Store::open`] alone
     /// leaves writes on the direct, mutex-guarded path, which is what the unit
-    /// tests want 鈥攖hey assert on a single-threaded timeline and do not need a
+    /// tests want 閳ユ敄hey assert on a single-threaded timeline and do not need a
     /// second thread's worth of scheduling noise.
     pub fn open_shared(cfg: StoreConfig) -> Result<Arc<Self>> {
         let store = Arc::new(Self::open(cfg)?);
@@ -1734,7 +1751,7 @@ impl Store {
     pub fn interrupt_query(&self, query: u64) {
         // Recorded first: a query still queued for a slot has no running call
         // for the handle to reach, and would otherwise wake up and scan a window
-        // nobody wants — the memory the supersede path is trying to reclaim.
+        // nobody wants 鈥?the memory the supersede path is trying to reclaim.
         crate::queryid::cancel(query);
         self.readers.interrupt_query(query);
     }
@@ -1894,7 +1911,7 @@ impl Store {
     /// Persist a report as one batch.
     ///
     /// When the store has a writer thread this queues the report and waits for
-    /// that thread to commit it 鈥攏o lock on the caller's path, and the wait is
+    /// that thread to commit it 閳ユ攺o lock on the caller's path, and the wait is
     /// a queue position rather than "however long a background pass holds the
     /// connection". Validation happens here so an invalid report is rejected
     /// before it occupies a queue slot.
@@ -1987,7 +2004,7 @@ impl Store {
     /// agent uploads a few hundred reports per flush, so the writer spent its
     /// time on commits and the queue never drained; ingest then timed out
     /// against a writer that was busy doing bookkeeping. Preparing every report
-    /// first 鈥攚hich touches only in-process state 鈥攁lso means one bad report
+    /// first 閳ユ敋hich touches only in-process state 閳ユ攣lso means one bad report
     /// costs only itself instead of the whole commit.
     fn append_many_now(&self, reports: &[Report]) -> Vec<Result<Arc<BatchMeta>>> {
         match self.write_conn() {
@@ -2305,7 +2322,6 @@ impl Store {
         }
         push("batches", min_start, max_end, 0, 0)?;
         push("samples", min_start, max_end, 0, 0)?;
-        drop(push);
         if let Some((_, entry)) = entries.iter_mut().find(|(table, _)| *table == "batches") {
             entry.batch_count = prepared.len() as u64;
             entry.total_value = sum_total;
@@ -2379,7 +2395,9 @@ impl Store {
                         "S3 Parquet {table} row count mismatch ({remote_count} != {count})"
                     )));
                 }
-                let _ = std::fs::remove_file(&tmp);
+                // Keep a bounded local mirror for the hot, just-written file;
+                // older files are served from S3 and evicted by the LRU.
+                self.native.cache_uploaded(&rel, &tmp);
                 rel.clone()
             } else {
                 let target = self.native.root().join(&rel);
@@ -2507,241 +2525,384 @@ impl Store {
 
     /// Every `(stack, value)` pair matching the query, plus the frames they
     /// reference.
+    ///
+    /// Kept as the batch API's accumulating form for callers that really need
+    /// the whole result (the HTTP JSON endpoints). Query engines that can fold
+    /// incrementally use [`Store::scan_batches`] instead and never hold the
+    /// full sample row vector.
     pub fn scan(&self, query: &ScanQuery<'_>) -> Result<ScanResult> {
-        // A query builds its SQL from the in-memory file index and only then
-        // opens the paths it named. A merge or an upload can retire one of them
-        // in between 鈥攖he file is gone, the index that named it was correct a
-        // millisecond earlier, and the panel fails with "Cannot open file".
-        // Rebuilding the statement reads a fresh index and names the file that
-        // superseded it, so one retry turns a visible 500 into a slower answer.
-        match self.scan_once(query) {
-            Err(err) if is_retired_file(&err) => {
-                debug!(error = %err, "a Parquet file was retired mid-query; retrying");
-                self.scan_once(query)
+        let mut result = ScanResult {
+            rows: Vec::new(),
+            stacks: HashMap::new(),
+            frames: HashMap::new(),
+            truncated: false,
+        };
+        let mut retried = false;
+        let truncated = loop {
+            match self.scan_batches(query, |batch| {
+                result.rows.extend(batch.rows);
+                result.stacks.extend(batch.stacks);
+                result.frames.extend(batch.frames);
+                Ok(())
+            }) {
+                Ok(truncated) => break truncated,
+                Err(err) if is_retired_file(&err) && !retried => {
+                    retried = true;
+                    debug!(error = %err, "a Parquet file was retired mid-query; retrying");
+                    result.rows.clear();
+                    result.stacks.clear();
+                    result.frames.clear();
+                }
+                Err(err) => return Err(err),
             }
-            other => other,
-        }
+        };
+        result.truncated = truncated;
+        Ok(result)
     }
 
-    fn scan_once(&self, query: &ScanQuery<'_>) -> Result<ScanResult> {
+    /// Stream the query result as Arrow record batches decoded one at a time.
+    ///
+    /// The callback receives one small batch of rows together with just the
+    /// stack/frame dictionary entries that batch references. Neither the full
+    /// row set nor a process-wide dictionary is retained between batches, so a
+    /// wide window costs the output size of one Arrow batch instead of a
+    /// [`Vec<SampleRow>`] for the whole window. Returns whether the row cap
+    /// truncated the result.
+    pub fn scan_batches<F>(&self, query: &ScanQuery<'_>, mut on_batch: F) -> Result<bool>
+    where
+        F: FnMut(ScanBatch) -> Result<()>,
+    {
+        self.scan_batches_once(query, &mut on_batch)
+    }
+
+    fn scan_batches_once<F>(&self, query: &ScanQuery<'_>, on_batch: &mut F) -> Result<bool>
+    where
+        F: FnMut(ScanBatch) -> Result<()>,
+    {
         let conn = self.read_conn()?;
-        let started = Instant::now();
-        let span = self.span("samples", query.from_ns, query.until_ns);
-        let types = query.profile_type.source_types();
-        let placeholders = vec!["?"; types.len()].join(", ");
-        // A selector or a `group_by` needs the series columns; a plain
-        // flamegraph does not. Those columns are the bulk of every sample row
-        // (a full label map repeated per stack), so reading only
-        // `stack_id, value` removes most of the I/O on a wide scan.
-        let needs_series = !query.selector.is_empty() || query.group_by.is_some();
-        // A gauge is a snapshot, so the window selects *which* snapshot, not how
-        // many to add up: only the newest batch of each series inside the window
-        // is read. Summing the flushes of `inuse_space` would report a heap five
-        // times its size over five flushes.
-        let gauge = query.profile_type.is_gauge();
-        let series_columns = if needs_series {
-            "stack_id, service_name, labels, "
-        } else {
-            "stack_id, "
-        };
-        let mut sql = if gauge {
-            let inner = vec!["?"; types.len()].join(", ");
-            format!(
-                "SELECT {series_columns}SUM(value), COUNT(*) FROM {span} \
+        // The streaming statement keeps `conn` borrowed for the whole result;
+        // a cloned handle to the same DuckDB database resolves the dictionary
+        // for each batch without buffering the stream.
+        let dict_conn = conn.try_clone().map_err(db_err)?;
+        let mut total_rows = 0usize;
+        let mut truncated = false;
+        let mut label_cache: HashMap<String, BTreeMap<String, String>> = HashMap::new();
+        let started = std::time::Instant::now();
+        let chunks =
+            self.native
+                .span_chunks("samples", query.from_ns, query.until_ns, SCAN_CHUNK_ROWS);
+        let chunk_count = chunks.len();
+        for (span, chunk_from, chunk_until) in chunks {
+            let types = query.profile_type.source_types();
+            let placeholders = vec!["?"; types.len()].join(", ");
+            let needs_series = !query.selector.is_empty() || query.group_by.is_some();
+            let gauge = query.profile_type.is_gauge();
+            let series_columns = if needs_series {
+                "stack_id, service_name, labels, "
+            } else {
+                "stack_id, "
+            };
+            let mut sql = if gauge {
+                let inner = vec!["?"; types.len()].join(", ");
+                format!(
+                    "SELECT {series_columns}CAST(SUM(value) AS BIGINT) AS value, CAST(COUNT(*) AS BIGINT) AS samples FROM {span} \
                  WHERE profile_type IN ({placeholders}) AND end_ns > ? AND start_ns < ? \
                    AND (service_name, labels, end_ns) IN (\
                         SELECT service_name, labels, MAX(end_ns) FROM {span} \
                         WHERE profile_type IN ({inner}) AND end_ns > ? AND start_ns < ? \
                         GROUP BY 1, 2)"
-            )
-        } else if needs_series {
-            format!(
-                "SELECT stack_id, service_name, labels, SUM(value), COUNT(*) FROM {span} \
+                )
+            } else if needs_series {
+                format!(
+                    "SELECT stack_id, service_name, labels, CAST(SUM(value) AS BIGINT) AS value, CAST(COUNT(*) AS BIGINT) AS samples FROM {span} \
                  WHERE profile_type IN ({placeholders}) AND end_ns > ? AND start_ns < ?"
-            )
-        } else {
-            format!(
-                "SELECT stack_id, SUM(value), COUNT(*) FROM {span} \
+                )
+            } else {
+                format!(
+                    "SELECT stack_id, CAST(SUM(value) AS BIGINT) AS value, CAST(COUNT(*) AS BIGINT) AS samples FROM {span} \
                  WHERE profile_type IN ({placeholders}) AND end_ns > ? AND start_ns < ?"
-            )
-        };
-        let mut args: Vec<Box<dyn duckdb::ToSql>> = Vec::new();
-        for t in &types {
-            args.push(Box::new(t.as_str().to_string()));
-        }
-        args.push(Box::new(ts(query.from_ns)));
-        args.push(Box::new(ts(query.until_ns)));
-        if gauge {
-            // The subquery repeats the type and time filters, so it is bound
-            // again rather than referenced by name.
+                )
+            };
+            let mut args: Vec<Box<dyn duckdb::ToSql>> = Vec::new();
             for t in &types {
                 args.push(Box::new(t.as_str().to_string()));
             }
             args.push(Box::new(ts(query.from_ns)));
             args.push(Box::new(ts(query.until_ns)));
-        }
+            if gauge {
+                for t in &types {
+                    args.push(Box::new(t.as_str().to_string()));
+                }
+                args.push(Box::new(ts(query.from_ns)));
+                args.push(Box::new(ts(query.until_ns)));
+            }
 
-        let mut clauses: Vec<String> = Vec::new();
-        push_selector_sql(query.selector, &mut clauses, &mut args);
-        if !clauses.is_empty() {
-            sql.push_str(" AND ");
-            sql.push_str(&clauses.join(" AND "));
-        }
-        // Grouping by the series as well as the stack keeps the label string
-        // available for the exact matchers, and lets the same stack appear
-        // once per series (which is what `group_by` needs).
-        if needs_series {
-            sql.push_str(" GROUP BY stack_id, service_name, labels");
-        } else {
-            sql.push_str(" GROUP BY stack_id");
-        }
-
-        let prepare_started = std::time::Instant::now();
-        let mut stmt = conn.prepare_cached(&sql).map_err(db_err)?;
-        let prepare_ms = prepare_started.elapsed().as_millis() as u64;
-        let query_started = std::time::Instant::now();
-        let refs: Vec<&dyn duckdb::ToSql> = args.iter().map(|a| a.as_ref()).collect();
-        let mut raw = stmt.query(refs.as_slice()).map_err(db_err)?;
-        let query_ms = query_started.elapsed().as_millis() as u64;
-        let mut rows: Vec<SampleRow> = Vec::new();
-        let mut truncated = false;
-        // A wide scan returns one row per (stack, series) 鈥攐ver a million
-        // rows in practice 鈥攂ut those rows share only a handful of distinct
-        // label sets. Decoding each one was measured at ~8s of a ~9s scan;
-        // memoising by the encoded string turns that into a few hundred
-        // decodes. Matchers and grouping below are pure reads of this value.
-        let mut label_cache: HashMap<String, BTreeMap<String, String>> = HashMap::new();
-        while let Some(row) = raw.next().map_err(db_err)? {
-            if rows.len() >= MAX_SCAN_ROWS {
+            let mut clauses: Vec<String> = Vec::new();
+            push_selector_sql(query.selector, &mut clauses, &mut args);
+            if !clauses.is_empty() {
+                sql.push_str(" AND ");
+                sql.push_str(&clauses.join(" AND "));
+            }
+            if needs_series {
+                sql.push_str(" GROUP BY stack_id, service_name, labels");
+            } else {
+                sql.push_str(" GROUP BY stack_id");
+            }
+            // Resolve the frame dictionaries in the same engine pass as the
+            // group-by. Doing it once per Arrow batch meant one scan of the
+            // stack_frames files for every 2048 groups: a 24 h window has
+            // millions of groups and timed out even though DuckDB was only
+            // spilling a little. The outer aggregation attaches the ordered
+            // frame-id list to each group, so only one row per group crosses the
+            // C API. The group cap bounds the join input; the Rust loop below
+            // still enforces MAX_SCAN_ROWS and reports truncation.
+            let chunk_remaining = MAX_SCAN_ROWS.saturating_sub(total_rows);
+            if chunk_remaining == 0 {
                 truncated = true;
                 break;
             }
-            let stack_id = row.get::<_, i64>(0).map_err(db_err)?.max(0) as u64;
-            // No selector and no grouping: the query selected only
-            // `stack_id, value`, and there is no series to keep.
-            if !needs_series {
-                let value = row.get::<_, i64>(1).map_err(db_err)?.max(0) as u64;
-                let samples = row.get::<_, i64>(2).map_err(db_err)?.max(0) as u64;
-                rows.push(SampleRow {
-                    stack_id,
-                    value,
-                    samples,
-                    group: None,
-                });
-                continue;
-            }
-            let service_name: String = row.get(1).map_err(db_err)?;
-            let labels_text: String = row.get(2).map_err(db_err)?;
-            let value = row.get::<_, i64>(3).map_err(db_err)?.max(0) as u64;
-            let samples = row.get::<_, i64>(4).map_err(db_err)?.max(0) as u64;
+            let stack_span = self.span("stack_frames", chunk_from, chunk_until);
+            let limit = chunk_remaining.saturating_add(1);
+            let outer_cols = if needs_series {
+                "g.stack_id, g.service_name, g.labels, g.value, g.samples"
+            } else {
+                "g.stack_id, g.value, g.samples"
+            };
+            let outer_sql = format!(
+                "WITH groups AS ({sql} LIMIT {limit}), \
+             resolved AS ( \
+                 SELECT stack_id, \
+                        LIST(frame_id ORDER BY ord) FILTER (WHERE frame_id IS NOT NULL) AS frame_ids \
+                 FROM {stack_span} \
+                 WHERE stack_id IN (SELECT stack_id FROM groups) \
+                 GROUP BY stack_id \
+             ) \
+             SELECT {outer_cols}, r.frame_ids \
+             FROM groups g LEFT JOIN resolved r ON r.stack_id = g.stack_id"
+            );
 
-            // Only the encoded payload is the cache key: `matches_meta` and
-            // `group_by` both take service_name separately, so the decoded
-            // view never needs it injected. `String: Borrow<str>` lets us look
-            // up with `&str` and only allocate on a cache miss.
-            if !label_cache.contains_key(labels_text.as_str()) {
-                label_cache.insert(labels_text.clone(), decode_labels(&labels_text));
-            }
-            let labels = &label_cache[labels_text.as_str()];
-            // The label matchers (glob included) run here; SQL only pruned on
-            // `service_name`. Dropping a whole (stack, series) group is safe
-            // because the group is atomic: every row in it shares the series.
-            if !query.selector.matches_meta(&service_name, labels) {
-                continue;
-            }
+            let mut stmt = conn.prepare(&outer_sql).map_err(db_err)?;
+            let refs: Vec<&dyn duckdb::ToSql> = args.iter().map(|a| a.as_ref()).collect();
+            let mut stream = stmt.stream_arrow(refs.as_slice()).map_err(db_err)?;
 
-            let group = query.group_by.and_then(|label| {
-                let value = if label == SERVICE_NAME_LABEL {
-                    Some(service_name.clone())
-                } else {
-                    labels.get(label).cloned()
-                };
-                value.map(|value| format!("{label}={value}"))
-            });
-            rows.push(SampleRow {
-                stack_id,
-                value,
-                samples,
-                group,
-            });
-        }
-        drop(raw);
-        drop(stmt);
-        let samples_done = started.elapsed();
-
-        let stack_ids: Vec<u64> = rows.iter().map(|r| r.stack_id).collect();
-        let stacks = self.load_stacks(&conn, &stack_ids, query.from_ns, query.until_ns)?;
-        let stacks_done = started.elapsed();
-        let frame_ids: Vec<u32> = {
-            let mut seen: std::collections::HashSet<u32> = Default::default();
-            let mut out = Vec::new();
-            for frames in stacks.values() {
-                for &id in frames {
-                    if seen.insert(id) {
-                        out.push(id);
+            let streamed = (|| -> Result<()> {
+                use duckdb::arrow::array::{Array, Int32Array, Int64Array, ListArray, StringArray};
+                for batch in stream.by_ref() {
+                    let batch =
+                        batch.map_err(|err| Error::Db(format!("arrow query stream: {err}")))?;
+                    let rows_in_batch = batch.num_rows();
+                    if rows_in_batch == 0 {
+                        continue;
+                    }
+                    let remaining = MAX_SCAN_ROWS.saturating_sub(total_rows);
+                    if remaining == 0 {
+                        truncated = true;
+                        break;
+                    }
+                    let take = rows_in_batch.min(remaining);
+                    let stack_col = batch
+                        .column(0)
+                        .as_any()
+                        .downcast_ref::<Int64Array>()
+                        .ok_or_else(|| Error::Db("stack_id column is not BIGINT".into()))?;
+                    let (value_col, samples_col, service_col, labels_col) = if needs_series {
+                        (
+                            batch.column(3).as_any().downcast_ref::<Int64Array>(),
+                            batch.column(4).as_any().downcast_ref::<Int64Array>(),
+                            Some(
+                                batch
+                                    .column(1)
+                                    .as_any()
+                                    .downcast_ref::<StringArray>()
+                                    .ok_or_else(|| {
+                                        Error::Db("service_name column is not VARCHAR".into())
+                                    })?,
+                            ),
+                            Some(
+                                batch
+                                    .column(2)
+                                    .as_any()
+                                    .downcast_ref::<StringArray>()
+                                    .ok_or_else(|| {
+                                        Error::Db("labels column is not VARCHAR".into())
+                                    })?,
+                            ),
+                        )
+                    } else {
+                        (
+                            batch.column(1).as_any().downcast_ref::<Int64Array>(),
+                            batch.column(2).as_any().downcast_ref::<Int64Array>(),
+                            None,
+                            None,
+                        )
+                    };
+                    let value_col =
+                        value_col.ok_or_else(|| Error::Db("value column is not BIGINT".into()))?;
+                    let samples_col = samples_col
+                        .ok_or_else(|| Error::Db("sample count column is not BIGINT".into()))?;
+                    let frame_ids_col = if needs_series { 5 } else { 3 };
+                    let frames_arr = batch
+                        .column(frame_ids_col)
+                        .as_any()
+                        .downcast_ref::<ListArray>()
+                        .ok_or_else(|| Error::Db("frame_ids column is not a LIST".into()))?;
+                    let read_frames = |row: usize| -> Result<Vec<u32>> {
+                        if frames_arr.is_null(row) {
+                            return Ok(Vec::new());
+                        }
+                        let values = frames_arr.value(row);
+                        let ints =
+                            values
+                                .as_any()
+                                .downcast_ref::<Int32Array>()
+                                .ok_or_else(|| {
+                                    Error::Db("frame_ids elements are not INTEGER".into())
+                                })?;
+                        let mut out = Vec::with_capacity(ints.len());
+                        for j in 0..ints.len() {
+                            if !ints.is_null(j) {
+                                out.push(ints.value(j).max(0) as u32);
+                            }
+                        }
+                        Ok(out)
+                    };
+                    let mut rows: Vec<SampleRow> = Vec::with_capacity(take);
+                    let mut stacks: HashMap<u64, Vec<u32>> = HashMap::new();
+                    for i in 0..take {
+                        if stack_col.is_null(i) || value_col.is_null(i) || samples_col.is_null(i) {
+                            continue;
+                        }
+                        let stack_id = stack_col.value(i).max(0) as u64;
+                        let frames = read_frames(i)?;
+                        if !needs_series {
+                            if !frames.is_empty() {
+                                stacks.entry(stack_id).or_insert(frames);
+                            }
+                            rows.push(SampleRow {
+                                stack_id,
+                                value: value_col.value(i).max(0) as u64,
+                                samples: samples_col.value(i).max(0) as u64,
+                                group: None,
+                            });
+                            continue;
+                        }
+                        let service_arr = service_col.expect("series columns paired");
+                        let labels_arr = labels_col.expect("series columns paired");
+                        if service_arr.is_null(i) || labels_arr.is_null(i) {
+                            continue;
+                        }
+                        let service_name = service_arr.value(i);
+                        let labels_text = labels_arr.value(i);
+                        if !label_cache.contains_key(labels_text) {
+                            label_cache.insert(labels_text.to_string(), decode_labels(labels_text));
+                        }
+                        let labels = &label_cache[labels_text];
+                        if !query.selector.matches_meta(service_name, labels) {
+                            continue;
+                        }
+                        let group = query.group_by.and_then(|label| {
+                            let value = if label == SERVICE_NAME_LABEL {
+                                Some(service_name.to_string())
+                            } else {
+                                labels.get(label).cloned()
+                            };
+                            value.map(|value| format!("{label}={value}"))
+                        });
+                        if !frames.is_empty() {
+                            stacks.entry(stack_id).or_insert(frames);
+                        }
+                        rows.push(SampleRow {
+                            stack_id,
+                            value: value_col.value(i).max(0) as u64,
+                            samples: samples_col.value(i).max(0) as u64,
+                            group,
+                        });
+                    }
+                    total_rows += take;
+                    if take < rows_in_batch || total_rows >= MAX_SCAN_ROWS {
+                        truncated = true;
+                    }
+                    if rows.is_empty() {
+                        if truncated {
+                            break;
+                        }
+                        continue;
+                    }
+                    // Rows whose stack predates the relational stack_frames
+                    // table (or whose hour was never rewritten) carry no frame
+                    // list; decode those stacks from the packed blob fallback.
+                    let mut unresolved: Vec<u64> = rows
+                        .iter()
+                        .map(|r| r.stack_id)
+                        .filter(|id| !stacks.contains_key(id))
+                        .collect();
+                    unresolved.sort_unstable();
+                    unresolved.dedup();
+                    if !unresolved.is_empty() {
+                        let blob = self.load_stacks_from(&dict_conn, "stacks", &unresolved)?;
+                        stacks.extend(blob);
+                    }
+                    let frame_ids: Vec<u32> = {
+                        let mut seen = std::collections::HashSet::new();
+                        let mut out = Vec::new();
+                        for frames in stacks.values() {
+                            for &id in frames {
+                                if seen.insert(id) {
+                                    out.push(id);
+                                }
+                            }
+                        }
+                        out
+                    };
+                    let frames = self.load_frames(&dict_conn, &frame_ids)?;
+                    on_batch(ScanBatch {
+                        rows,
+                        stacks,
+                        frames,
+                    })?;
+                    if truncated {
+                        break;
                     }
                 }
+                Ok(())
+            })();
+            streamed?;
+            if truncated {
+                break;
             }
-            out
-        };
-        let frames = self.load_frames(&conn, &frame_ids)?;
-        let elapsed = started.elapsed();
-        // One line per slow scan, with the split that decides what to fix next:
-        // a scan that is slow in `samples_ms` needs less data read, one that is
-        // slow in `stacks_ms` needs a better dictionary layout. Silent below
-        // the threshold, because a healthy scan is a few milliseconds and this
-        // runs on every dashboard poll.
-        if elapsed >= std::time::Duration::from_millis(100) {
+        }
+        let stream_ms = started.elapsed().as_millis() as u64;
+        if stream_ms >= 100 {
             info!(
-                stage = "scan",
-                prepare_ms,
-                query_ms,
-                samples_ms = samples_done.as_millis() as u64,
-                stacks_ms = (stacks_done - samples_done).as_millis() as u64,
-                frames_ms = (elapsed - stacks_done).as_millis() as u64,
-                total_ms = elapsed.as_millis() as u64,
-                rows = rows.len(),
-                "slow scan"
+                stage = "scan_stream",
+                chunks = chunk_count,
+                stream_ms,
+                rows = total_rows,
+                "slow streamed scan"
             );
         }
-
-        Ok(ScanResult {
-            rows,
-            stacks,
-            frames,
-            truncated,
-        })
+        Ok(truncated)
     }
 
     /// Load stack frames for the ids a scan produced.
     ///
-    /// The dictionary is mounted for the query's own hours, not for the whole
-    /// retention window. A stack row is written into the hour of the samples
-    /// that name it ([`parquet::flush_by_sample_hours`]), so the sample span
-    /// the scan just read is also the only set of files that can hold these
-    /// ids. Mounting the entire dictionary made a one-hour query open every
-    /// stacks file on disk 鈥?25 files and ~2.5 s of a ~2.8 s scan 鈥攁nd the
-    /// cost grew with retention instead of with the window.
-    fn load_stacks(
-        &self,
-        conn: &Connection,
-        ids: &[u64],
-        from_ns: u64,
-        until_ns: u64,
-    ) -> Result<HashMap<u64, Vec<u32>>> {
+    /// Dictionary files are selected by stack id range, never by the sample
+    /// time window: imported legacy files carry the full time range of a
+    /// dictionary table, and mounting all of them for one hour made DuckDB
+    /// sort every `stack_frames` row for every Arrow batch. Files with
+    /// overlapping id ranges are narrowed to the wanted ids in SQL.
+    fn load_stacks(&self, conn: &Connection, ids: &[u64]) -> Result<HashMap<u64, Vec<u32>>> {
         let wanted: HashSet<u64> = ids.iter().copied().collect();
         if wanted.is_empty() {
             return Ok(HashMap::new());
         }
         // Relational first: `stack_frames` lets the engine group frames by
         // stack, so no packed blob enters this process and nothing is decoded
-        // here. Only the ids it does not answer 鈥?rows written before that
-        // table existed, or hours whose files were never rewritten 鈥?fall
+        // here. Only the ids it does not answer 閳?rows written before that
+        // table existed, or hours whose files were never rewritten 閳?fall
         // through to the blob below.
         let started_stacks = std::time::Instant::now();
-        let rel = self
-            .load_stacks_rel(conn, &wanted, from_ns, until_ns)
-            .unwrap_or_default();
+        let rel = self.load_stacks_rel(conn, &wanted).unwrap_or_default();
         let rel_ids = rel.len();
         let rel_ms = started_stacks.elapsed().as_millis() as u64;
         let mut out = rel;
@@ -2794,16 +2955,21 @@ impl Store {
         &self,
         conn: &Connection,
         wanted: &HashSet<u64>,
-        from_ns: u64,
-        until_ns: u64,
     ) -> Result<HashMap<u64, Vec<u32>>> {
-        let span = self.span("stack_frames", from_ns, until_ns);
+        let mut ids: Vec<u64> = wanted.iter().copied().collect();
+        ids.sort_unstable();
+        let span = self.native.span_ids("stack_frames", &ids);
+        let id_list = ids
+            .iter()
+            .map(|id| id.to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
         // One row a frame, ordered by `ord`, rather than an aggregated list:
         // DuckDB hands a list back as an untyped `Value` that has to be walked
         // element by element anyway, and the ordered scan is the same bytes.
         let mut stmt = conn
             .prepare_cached(&format!(
-                "SELECT stack_id, frame_id FROM {span} ORDER BY stack_id, ord"
+                "SELECT stack_id, frame_id FROM {span} WHERE stack_id IN ({id_list}) ORDER BY stack_id, ord"
             ))
             .map_err(db_err)?;
         let mut rows = stmt.query([]).map_err(db_err)?;
@@ -2825,7 +2991,7 @@ impl Store {
     /// cheap and measured expensive: a six-hour flamegraph spent five seconds
     /// in this one statement for sixty thousand ids while the same window's
     /// samples scan (an order of magnitude more rows) took half a second. The
-    /// dictionary is small 鈥攁 few megabytes for a week 鈥攕o reading it whole
+    /// dictionary is small 閳ユ攣 few megabytes for a week 閳ユ敃o reading it whole
     /// and filtering in Rust beats paying DuckDB's staging-table machinery on
     /// every query.
     fn load_stacks_from(
@@ -2839,8 +3005,8 @@ impl Store {
         }
         // The dictionary is read on demand and cached by id. Warming it up
         // front held a reader connection for the length of a full dictionary
-        // read 鈥攁 minute on a real tenant, which timed out the first query
-        // after a restart 鈥攕o the cache fills from the scans that need it.
+        // read 閳ユ攣 minute on a real tenant, which timed out the first query
+        // after a restart 閳ユ敃o the cache fills from the scans that need it.
         let started = std::time::Instant::now();
         let mut out = HashMap::with_capacity(ids.len());
         let mut seen = 0u64;
@@ -2859,17 +3025,21 @@ impl Store {
         if missing.is_empty() {
             return Ok(out);
         }
-        // Filter in Rust, not in SQL. An `IN` list with tens of thousands of
-        // ids makes DuckDB build an enormous expression and plan around it,
-        // which measured twenty seconds of a thirty-second query; and the
-        // per-row extraction through the C API is what actually costs, at a
-        // couple of microseconds a row. Read the dictionary and keep only the
-        // ids this scan asked about.
         let wanted: HashSet<u64> = missing.iter().copied().collect();
-        // Name only the stack files whose id range can contain the missing ids.
-        let span = self.native.span_ids("stacks", &missing);
+        // Name only the stack files whose id range can contain the missing
+        // ids, and let DuckDB drop the other rows before they cross the C API.
+        let mut sorted_missing = missing.clone();
+        sorted_missing.sort_unstable();
+        let span = self.native.span_ids("stacks", &sorted_missing);
+        let id_list = sorted_missing
+            .iter()
+            .map(|id| id.to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
         let mut stmt = conn
-            .prepare_cached(&format!("SELECT stack_id, frames FROM {span}"))
+            .prepare_cached(&format!(
+                "SELECT stack_id, frames FROM {span} WHERE stack_id IN ({id_list})"
+            ))
             .map_err(db_err)?;
         let mut rows = stmt.query([]).map_err(db_err)?;
         let budget = DICT_CACHE_ROWS.saturating_sub(self.stacks_by_id.read().len());
@@ -2918,8 +3088,8 @@ impl Store {
         }
         // The dictionary is read on demand and cached by id. Warming it up
         // front held a reader connection for the length of a full dictionary
-        // read 鈥攁 minute on a real tenant, which timed out the first query
-        // after a restart 鈥攕o the cache fills from the scans that need it.
+        // read 閳ユ攣 minute on a real tenant, which timed out the first query
+        // after a restart 閳ユ敃o the cache fills from the scans that need it.
         let started = std::time::Instant::now();
         let mut out = HashMap::with_capacity(ids.len());
         let mut seen = 0u64;
@@ -2939,11 +3109,17 @@ impl Store {
             return Ok(out);
         }
         let wanted: HashSet<u32> = missing.iter().copied().collect();
-        let missing64: Vec<u64> = missing.iter().map(|id| *id as u64).collect();
+        let mut missing64: Vec<u64> = missing.iter().map(|id| *id as u64).collect();
+        missing64.sort_unstable();
         let span = self.native.span_ids("frames", &missing64);
+        let id_list = missing64
+            .iter()
+            .map(|id| id.to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
         let mut stmt = conn
             .prepare_cached(&format!(
-                "SELECT frame_id, module, symbol, file, line FROM {span}"
+                "SELECT frame_id, module, symbol, file, line FROM {span} WHERE frame_id IN ({id_list})"
             ))
             .map_err(db_err)?;
         let mut rows = stmt.query([]).map_err(db_err)?;
@@ -3002,8 +3178,8 @@ impl Store {
     /// cold query does: one full scan plus a per-row copy through the C API,
     /// which measured 9.5 s for 71 657 stacks and 15.4 s for 140 627 frames
     /// inside a container. Deserializing the same rows takes tens of
-    /// milliseconds. The file is only a cache 鈥攁n id map that never shrinks and
-    /// carries its own completeness watermarks 鈥攕o a stale or missing file only
+    /// milliseconds. The file is only a cache 閳ユ攣n id map that never shrinks and
+    /// carries its own completeness watermarks 閳ユ敃o a stale or missing file only
     /// means more ids are fetched from Parquet.
     fn restore_dict_cache(&self) {
         // Dictionaries are loaded on demand from the Parquet files named by the
@@ -3032,7 +3208,7 @@ impl Store {
     /// The catalogue numbers, without scanning.
     ///
     /// The tenant list describes every tenant at once. Answering it used to
-    /// mean a full scan per tenant on the request path 鈥攖en tenants of 1.5 s
+    /// mean a full scan per tenant on the request path 閳ユ敄en tenants of 1.5 s
     /// each is what made the dashboard's first call time out. The row half is
     /// now arithmetic (see [`Store::append`]); only the distinct-series count
     /// still costs a scan, and it is allowed to be ten minutes old.
@@ -3042,7 +3218,7 @@ impl Store {
 
     /// [`Store::stats_snapshot`] without the fallback: a busy store is an
     /// error, not zero rows. Internal callers are happy with the zeros (a log
-    /// line, an eviction estimate); the HTTP surface is not 鈥攁 dashboard told
+    /// line, an eviction estimate); the HTTP surface is not 閳ユ攣 dashboard told
     /// "0 batches" shows an empty install instead of a busy server.
     pub fn stats_checked(&self) -> Result<(StoreStats, usize)> {
         let (stats, series) = self.stats_snapshot()?;
@@ -3118,7 +3294,7 @@ impl Store {
         // archive, so queueing a dashboard poll behind a flush for 30 s is
         // worse than answering this one poll approximately.
         let Some(conn) = self.try_lock_conn(ConnUser::Write, AGG_LOCK_WAIT) else {
-            // Somebody else holds the writer. Answer from a read snapshot 鈥?           // a consistent one 鈥攂ut do not install it: a batch committing
+            // Somebody else holds the writer. Answer from a read snapshot 閳?           // a consistent one 閳ユ攤ut do not install it: a batch committing
             // during that scan may be missing, and the deltas added later would
             // be added to a number that already lost rows. The background warm
             // (and the next poll) will count it properly.
@@ -3127,7 +3303,7 @@ impl Store {
             return self.recount(&conn);
         };
         // Nothing can append while this thread owns the writer, so a re-check
-        // under the guard is enough 鈥攏o other thread can be counting.
+        // under the guard is enough 閳ユ攺o other thread can be counting.
         if let Some(agg) = *self.agg.lock() {
             return Ok(agg);
         }
@@ -3146,8 +3322,8 @@ impl Store {
 
     /// Recount [`RowAgg`] from the database.
     ///
-    /// The caller must own `conn` 鈥攖he writer, or a maintenance connection
-    /// that already holds it 鈥攕o the recount cannot interleave with an append.
+    /// The caller must own `conn` 閳ユ敄he writer, or a maintenance connection
+    /// that already holds it 閳ユ敃o the recount cannot interleave with an append.
     fn recount(&self, conn: &Connection) -> Result<RowAgg> {
         #[cfg(test)]
         self.recounts
@@ -3241,7 +3417,7 @@ impl Store {
                 // process started, so summing twelve hundred of those batches
                 // turned 6 GB into 72 TB. Only the injected reader sends
                 // per-interval deltas, and it says so by carrying
-                // `alloc.reader=` in its labels 鈥?that is the one case that
+                // `alloc.reader=` in its labels 閳?that is the one case that
                 // stays a sum.
                 "SELECT service_name, profile_type, labels, \
                         CASE WHEN instr(labels, 'temporality=cumulative') > 0 \
@@ -4079,7 +4255,7 @@ impl Store {
     /// division is exact.
     ///
     /// Replicas are a gauge shared by every agent, so a bucket reports the
-    /// largest count seen rather than the sum 鈥攖he same rule [`ServiceNode`]
+    /// largest count seen rather than the sum 閳ユ敄he same rule [`ServiceNode`]
     /// merging uses.
     pub fn net_node_history(
         &self,
@@ -4263,12 +4439,12 @@ impl Store {
     /// Unlike the per-node history this is a dense array: the time brush draws
     /// bucket index `i` at `from_ns + i * step_ns`, so an absent bucket must be
     /// a zero rather than a missing row. Buckets are relative to `from_ns` for
-    /// the same reason as [`Store::net_node_history`] 鈥攖he absolute ns value
+    /// the same reason as [`Store::net_node_history`] 閳ユ敄he absolute ns value
     /// is far past the exact integer range of a double.
     /// A batch describes a window, not an instant: its counters belong to the
     /// whole `[batch start, next batch start)`. Putting the total on the single
     /// bucket that happens to contain `batch start` makes a five-minute sample
-    /// rate look like a spike train once the brush zooms below five minutes 鈥?   /// the 1h view has 30-second buckets and would show ten empty slots between
+    /// rate look like a spike train once the brush zooms below five minutes 閳?   /// the 1h view has 30-second buckets and would show ten empty slots between
     /// every bar. Spread the batch over every bucket it overlaps instead, and
     /// let the newest batch run to `until_ns` so the right edge of the brush is
     /// not permanently blank.
@@ -4522,7 +4698,7 @@ impl lidlesseye_servicemap::ServiceMapStore for Store {
 /// the database. The settings that matter most here:
 ///
 /// * `preserve_insertion_order=false` lets DuckDB reorder grouped aggregates
-///   and drop the final sort 鈥攁 large win for the scan/GROUP BY queries that
+///   and drop the final sort 閳ユ攣 large win for the scan/GROUP BY queries that
 ///   back flamegraphs and the service map.
 /// * `memory_limit` caps the hash tables behind long GROUP BYs so a wide range
 ///   spills to disk instead of growing until the process is OOM-killed.
@@ -4573,7 +4749,7 @@ fn tune_connection(conn: &Connection, path: &Path, cfg: &StoreConfig) -> Result<
 /// gone. One deployment carried 11 GB of it after a single wide scan, on a
 /// volume that also holds the tenant's data.
 ///
-/// Only safe because a data directory has exactly one writer 鈥攖he chart pins
+/// Only safe because a data directory has exactly one writer 閳ユ敄he chart pins
 /// `replicaCount: 1` with `strategy: Recreate` for the same reason.
 fn clear_stale_spill(dir: &Path) {
     let Ok(entries) = std::fs::read_dir(dir) else {
@@ -4802,7 +4978,7 @@ fn update_schema_version(conn: &Connection) -> Result<()> {
 
 /// Indexes the columns every read path filters or groups on. DuckDB keeps
 /// min/max zone maps per row group, but analyst queries that repeatedly pin a
-/// bucket or a node still benefit from an ART index 鈥攅specially on the wide
+/// bucket or a node still benefit from an ART index 閳ユ攨specially on the wide
 /// time ranges that were slow before. Created defensively so an older database
 /// or a build without ART support still opens.
 /// Indexes every read path relies on, paired with the name needed to rebuild
@@ -4901,7 +5077,7 @@ fn create_indexes(conn: &Connection) -> Result<()> {
 fn add_missing_columns(conn: &Connection) -> Result<()> {
     let edges = missing_columns(conn, "net_edges", NET_EDGE_COLUMNS)?;
     let nodes = missing_columns(conn, "net_nodes", NET_NODE_COLUMNS)?;
-    // The common case 鈥攁n already-current database 鈥攎ust stay read-only at
+    // The common case 閳ユ攣n already-current database 閳ユ攷ust stay read-only at
     // the DDL level. Dropping and recreating indexes every time a second
     // connection opens the same file makes DuckDB fight over its WAL.
     if edges.is_empty() && nodes.is_empty() {
@@ -5048,8 +5224,8 @@ fn expired_cutoff(
 
 /// Run `f` as one explicit transaction on the shared connection.
 ///
-/// DuckDB aborts a transaction on *any* statement failure 鈥攊ncluding a
-/// failing `COMMIT` 鈥攁nd afterwards accepts only `ROLLBACK`. Leaving that
+/// DuckDB aborts a transaction on *any* statement failure 閳ユ攰ncluding a
+/// failing `COMMIT` 閳ユ攣nd afterwards accepts only `ROLLBACK`. Leaving that
 /// state behind is why one bad ingest made every later upload fail with
 /// `Current transaction is aborted`. This helper clears a stale transaction
 /// before `BEGIN` and rolls back on every error path, including commit.
@@ -5299,7 +5475,7 @@ mod tests {
     /// Retention pruning runs on a timer against a window that is usually still
     /// inside retention, so most passes find nothing to delete. Recounting
     /// unconditionally made every pass read the whole archive *while holding the
-    /// writer* 鈥攐n a 4-million-batch tenant that is half a minute of the writer
+    /// writer* 閳ユ攼n a 4-million-batch tenant that is half a minute of the writer
     /// per pass, and ingest answered 503 the whole time.
     #[test]
     fn a_prune_that_removes_nothing_does_not_recount() {
@@ -5331,7 +5507,7 @@ mod tests {
     /// When retention is shortened (or a pod was down long enough to fall
     /// behind), every prune pass deletes rows. Recounting the archive on each
     /// pass meant the writer was reading 4 million batches more often than not,
-    /// and ingest timed out against it 鈥?03s for the whole catch-up.
+    /// and ingest timed out against it 閳?03s for the whole catch-up.
     #[test]
     fn a_prune_catch_up_subtracts_instead_of_rescanning() {
         let dir =
@@ -5351,7 +5527,7 @@ mod tests {
 
         let pruned = store.prune(now_ns()).unwrap();
         assert_eq!(pruned.removed_batches, 2, "both batches are past retention");
-        // Exact, from what the pass deleted 鈥攏ot from a second scan.
+        // Exact, from what the pass deleted 閳ユ攺ot from a second scan.
         assert_eq!(store.stats().batch_count, 0);
         assert_eq!(store.stats().total_value, 0);
         assert_eq!(
@@ -5554,7 +5730,7 @@ mod tests {
     /// `frames` has no time column, so its files are filed under the `hour=0`
     /// sentinel. Read as an hour that is 1970, and the first retention pass
     /// deleted the whole dictionary while the samples that referenced it
-    /// stayed 鈥攖he flamegraph collapsed to a root node with no children and
+    /// stayed 閳ユ敄he flamegraph collapsed to a root node with no children and
     /// `top` returned nothing, which looks like a broken query rather than
     /// missing data.
     #[test]
@@ -5636,7 +5812,7 @@ mod tests {
     /// The writer thread is the only thing that touches the writer connection,
     /// and every caller that queues gets an answer. If that hand-off lost a job,
     /// or answered before the commit, an agent would be told "stored" about a
-    /// batch that is not there 鈥攖he exact failure a queue has to avoid.
+    /// batch that is not there 閳ユ敄he exact failure a queue has to avoid.
     #[test]
     fn the_writer_thread_commits_every_queued_report() {
         let dir =
@@ -5768,7 +5944,7 @@ mod tests {
 
     /// Sharding exists so that a query names the hours it asks for. Without
     /// it a one-hour request over a week of history made DuckDB open every
-    /// footer in the archive 鈥攖he 60-second timeouts that started this work.
+    /// footer in the archive 閳ユ敄he 60-second timeouts that started this work.
     #[test]
     fn a_query_window_names_only_the_hours_it_needs() {
         let (store, dir) = temp_store("window-shard");
@@ -6311,7 +6487,7 @@ mod tests {
     /// A panel that draws a shape needs buckets, and the two series it draws
     /// come from different tables: counters from `net_nodes`, latency from
     /// `net_edges`. This pins down both the bucketing and the two aggregation
-    /// rules that are easy to get wrong 鈥攃ounters add, a gauge does not, and
+    /// rules that are easy to get wrong 閳ユ攦ounters add, a gauge does not, and
     /// latency is weighted by sample count rather than averaged per edge.
     #[test]
     fn node_history_buckets_counters_and_weights_latency_by_samples() {
@@ -6552,7 +6728,7 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
-    /// The performance settings must actually take effect 鈥攁 silently
+    /// The performance settings must actually take effect 閳ユ攣 silently
     /// skipped PRAGMA would leave long scans slow without any signal.
     #[test]
     fn a_replica_refreshes_the_manifest_without_reopening() {
@@ -6669,7 +6845,7 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
-    /// The interrupt must stop a running read from another thread 鈥攖his is
+    /// The interrupt must stop a running read from another thread 閳ユ敄his is
     /// what frees a connection when a client disconnects or a query outlives
     /// its deadline. It must never touch the writer.
     #[test]
@@ -6698,7 +6874,7 @@ mod tests {
     }
 
     /// Parquet mode opens an *in-memory* database, and that path used to call
-    /// `Connection::open_in_memory()`, which ignores the config object 鈥攕o
+    /// `Connection::open_in_memory()`, which ignores the config object 閳ユ敃o
     /// `--duckdb-threads=4` was silently dropped in exactly the mode that does
     /// the widest scans, and every scan ran on one thread per core instead.
     #[test]
@@ -6800,7 +6976,7 @@ mod tests {
     }
 
     /// The watchdog handle must interrupt a live read, but be inert once that
-    /// read has finished 鈥攐therwise a late tick lands on the next ingest.
+    /// read has finished 閳ユ攼therwise a late tick lands on the next ingest.
     #[test]
     fn interrupt_is_scoped_to_a_live_read() {
         let (store, dir) = temp_store("interrupt-scope");

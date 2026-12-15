@@ -58,7 +58,6 @@ pub mod k8s;
 #[cfg(target_os = "linux")]
 pub mod netmap;
 pub mod publisher;
-#[cfg(target_os = "linux")]
 pub use publisher::{PublisherConfig, PublisherHandle};
 
 use std::collections::BTreeMap;

@@ -7,6 +7,7 @@
 // stacks, which makes it diffable against `go tool pprof -top` for the same
 // process and usable as input to `flamegraph.pl`.
 
+#[cfg(target_os = "linux")]
 use std::collections::HashMap;
 
 #[cfg(target_os = "linux")]
