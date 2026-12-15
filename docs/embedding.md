@@ -271,6 +271,15 @@ dependency order and waits for each version to show up in the index before
 starting the next one; a re-run skips versions that are already published, so a
 half-finished upload is resumable.
 
+The `Publish crates` workflow (`.github/workflows/crates.yml`) runs the same
+script on a `v*` tag, and can be dispatched by hand for an existing tag with
+`gh workflow run crates.yml`. It requires a **`CARGO_REGISTRY_TOKEN`** repository
+secret holding a crates.io token with publish scope. The job refuses to start
+without that secret and builds the dashboard before packaging, so the published
+`lidlesseye-server` carries the real UI.
+
+A local publish is still possible:
+
 ```bash
 printf %s "$CRATES_IO_TOKEN" > .tmp/crates-token        # gitignored
 ./scripts/dev.sh bash scripts/publish-crates.sh         # host rustc is older than rust-version
