@@ -308,9 +308,10 @@ export function NodePanel({
   const drag = useRef<
     | null
     | { kind: "height"; startY: number; start: number }
-    | { kind: "split"; startX: number; start: number; left: number; span: number }
+    | { kind: "split"; startX: number; start: number; span: number }
   >(null);
   const pane = useRef<HTMLDivElement | null>(null);
+  const splitRow = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     const nextHeight = storedHeight();
@@ -382,23 +383,22 @@ export function NodePanel({
     persist(HEIGHT_KEY, heightRef.current);
   };
 
-  // The divider between the neighbourhood and the tabs: the pane's box is
-  // measured once at grab time, so the split follows the pointer without
-  // re-measuring on every move.
+  // The divider between the neighbourhood and the tabs moves inside the full
+  // row, so measure the row (not the pane that grows with the split) once at
+  // grab time. The split follows the pointer without re-measuring per move.
   const onSplitDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     event.preventDefault();
     event.currentTarget.setPointerCapture(event.pointerId);
-    const box = pane.current?.getBoundingClientRect();
-    const left = box?.left ?? 0;
+    const box = splitRow.current?.getBoundingClientRect();
     const span = box?.width ?? window.innerWidth;
-    drag.current = { kind: "split", startX: event.clientX, start: splitRef.current, left, span };
+    drag.current = { kind: "split", startX: event.clientX, start: splitRef.current, span };
     setResizing(true);
   };
 
   const onSplitMove = (event: ReactPointerEvent<HTMLDivElement>) => {
     const current = drag.current;
     if (current?.kind !== "split") return;
-    applySplit((event.clientX - current.left) / Math.max(1, current.span));
+    applySplit(current.start + (event.clientX - current.startX) / Math.max(1, current.span));
   };
 
   const onSplitEnd = (event: ReactPointerEvent<HTMLDivElement>) => {
@@ -800,7 +800,7 @@ export function NodePanel({
               the right. No rule under the map: the tab rail directly below
               already draws the boundary, and two rules one hairline apart read
               as a box inside a box rather than as two regions. */}
-          <div className="flex min-h-0 flex-1">
+          <div ref={splitRow} className="flex min-h-0 flex-1">
             {collapsed ? (
               <button
                 type="button"
@@ -824,8 +824,8 @@ export function NodePanel({
               <div
                 ref={pane}
                 data-testid="map-neighborhood-pane"
-                className="relative flex min-h-0 min-w-0 flex-col border-r"
-                style={{ width: `${Math.round(split * 100)}%` }}
+                className="relative flex min-h-0 min-w-0 shrink-0 flex-col border-r"
+                style={{ width: `${split * 100}%` }}
               >
                 <div className="flex items-center justify-between border-b px-3 py-1">
                   <span className="text-[10px] font-medium uppercase tracking-wide text-muted-foreground">

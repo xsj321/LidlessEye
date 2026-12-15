@@ -368,6 +368,49 @@ test.describe("service map sheet", () => {
     await expect(page.locator('[data-testid="map-neighborhood-pane"]')).toBeVisible();
   });
 
+  test("the divider between the neighbourhood and the tabs follows the pointer", async ({
+    page,
+  }) => {
+    await mockApi(page);
+    await openMap(page, "shop/a");
+    await page.waitForFunction(() => {
+      const el = document.querySelector('[data-testid="map-panel"]');
+      return el ? Math.abs(el.getBoundingClientRect().bottom - window.innerHeight) < 1 : false;
+    });
+
+    const pane = page.locator('[data-testid="map-neighborhood-pane"]');
+    const handle = page.locator('[data-testid="map-split-resize"]');
+    const before = await pane.boundingBox();
+    const grip = await handle.boundingBox();
+    expect(before).not.toBeNull();
+    expect(grip).not.toBeNull();
+    if (!before || !grip) return;
+
+    const y = grip.y + grip.height / 2;
+    const x = grip.x + grip.width / 2;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + 96, y, { steps: 8 });
+    await expect
+      .poll(async () => (await pane.boundingBox())?.width ?? 0)
+      .toBeGreaterThan(before.width + 90);
+    const dragged = await pane.boundingBox();
+    expect(dragged).not.toBeNull();
+    if (!dragged) return;
+    // The pane edge must track the pointer 1:1, not scale with the pane's own
+    // (initially one third of the sheet) width.
+    expect(Math.abs(dragged.width - (before.width + 96))).toBeLessThanOrEqual(2);
+
+    await page.mouse.move(x + 96 - 48, y, { steps: 4 });
+    await expect
+      .poll(async () => {
+        const box = await pane.boundingBox();
+        return box ? Math.abs(box.width - (dragged.width - 48)) : 999;
+      })
+      .toBeLessThanOrEqual(2);
+    await page.mouse.up();
+  });
+
   test("focus keeps only the edges that touch the selected node", async ({ page }) => {
     await mockApi(page);
     await openMap(page, "shop/a");

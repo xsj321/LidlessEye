@@ -1,3 +1,8 @@
+## [0.5.4] - 2026-12-15
+
+### Fixed
+- The divider between the neighbourhood map and the node tabs now follows the pointer 1:1 while dragging: it measures the full pane row instead of the split-dependent left pane, and the pane width uses the fractional split instead of rounding to whole percentages.
+
 ## [0.5.3] - 2026-12-15
 
 ### Fixed
