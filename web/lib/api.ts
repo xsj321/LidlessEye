@@ -39,6 +39,18 @@ export class ApiError extends Error {
   }
 }
 
+/**
+ * A panel reload deliberately cancels its previous query. Callers must ignore
+ * that cancellation rather than show an error banner for a superseded answer.
+ */
+export function isSupersededError(error: unknown): boolean {
+  return (
+    (error instanceof Error && error.name === "AbortError") ||
+    (error instanceof ApiError && error.status === 499) ||
+    (error instanceof Error && error.message.includes("was superseded by a newer one"))
+  );
+}
+
 export function getToken(): string {
   try {
     return localStorage.getItem(TOKEN_KEY) ?? "";

@@ -1,3 +1,15 @@
+## [0.5.9] - 2026-12-16
+
+### Fixed
+- The node detail **Profiling** tab now issues only the flamegraph query the standalone flamegraph page uses; the hottest-function ranking is derived from that flamegraph tree locally, removing a competing `/top` scan that made the tab slower than opening the flamegraph directly.
+- Deep links to a service-map node are no longer cleared while the map topology is still loading, so SQL-initiated and URL-initiated node jumps keep their selected node.
+- Opening the SQL view from a SQL row now lands on the node detail's **SQL** tab directly, including under React strict mode.
+- SQL requests with different filters or directions no longer supersede each other in the same panel, removing the intermittent "the query was superseded by a newer one for the same panel" error.
+- SQL endpoint attribution now merges same-pod events that differ only in missing container metadata, so hover details and recent statements keep the resolved container name.
+
+### Added
+- Hovering a coloured SQL activity segment now lists the participating pods and containers alongside the statement.
+
 ## [0.5.8] - 2026-12-16
 
 ### Changed

@@ -37,15 +37,22 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import { api } from "@/lib/api";
+import { api, isSupersededError } from "@/lib/api";
 import { formatClock, formatCount, formatPercent } from "@/lib/format";
 import { useT } from "@/lib/i18n";
 import { dashboardStore } from "@/lib/store";
-import type { SqlHot, SqlInsightsPayload, SqlRecent } from "@/lib/types";
+import type {
+  SqlHot,
+  SqlInsightsPayload,
+  SqlRecent,
+  SqlStackEndpoint,
+  SqlStackSeries,
+} from "@/lib/types";
 import { useDashboard } from "@/lib/use-dashboard";
 import { cn } from "@/lib/utils";
 
 import { StackedBarChart, TimeChart } from "./service-map/charts";
+import type { StackedBarSeries } from "./service-map/charts";
 
 const SQL_COLORS = [
   "#5b9cf6",
@@ -120,7 +127,7 @@ function EndpointCell({
       {name ? (
         <button
           type="button"
-          onClick={() => dashboardStore.openServiceMapNode(name)}
+          onClick={() => dashboardStore.openServiceMapNode(name, "sql")}
           className="block max-w-full truncate text-left font-mono text-[11px] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           title={`${name} · ${detail || "open in service map"}`}
           data-testid="sql-endpoint-link"
@@ -259,7 +266,7 @@ function HotDetail({ entry, recent }: { entry: SqlHot; recent: SqlRecent[] }) {
               <button
                 key={client}
                 type="button"
-                onClick={() => dashboardStore.openServiceMapNode(client)}
+                onClick={() => dashboardStore.openServiceMapNode(client, "sql")}
                 className="inline-flex max-w-full items-center gap-1 rounded border bg-background/40 px-1.5 py-0.5 font-mono text-[10px] hover:bg-secondary/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 data-testid="sql-initiator-link"
                 title={`${client} · ${formatCount(calls)} calls · open in service map`}
@@ -371,11 +378,7 @@ export function SqlView() {
         setError(null);
         setUpdatedAt(Date.now());
       } catch (err) {
-        if (
-          stopped ||
-          id !== requestId.current ||
-          (err instanceof DOMException && err.name === "AbortError")
-        ) {
+        if (stopped || id !== requestId.current || isSupersededError(err)) {
           return;
         }
         setError(err instanceof Error ? err.message : String(err));
@@ -434,22 +437,79 @@ export function SqlView() {
 
   const stackSeries = useMemo(() => {
     if (!data) return [];
-    const stacks = data.stack?.length
+    const stacks: SqlStackSeries[] = data.stack?.length
       ? data.stack
       : data.hot.slice(0, 8).map((entry) => ({
           fingerprint: entry.fingerprint,
           sql: entry.sql,
           protocol: entry.protocol,
           points: entry.series,
+          endpoints: [],
         }));
-    const series = stacks.map((entry, index) => ({
-      name: `SQL ${index + 1}`,
-      title: entry.sql || entry.fingerprint,
-      color: SQL_COLORS[index % SQL_COLORS.length],
-      points: entry.points.map(
-        (point) => [Math.round(Number(point.at_ns) / 1e6), point.calls] as [number, number],
-      ),
-    }));
+    const series: StackedBarSeries[] = stacks.map((entry, index) => {
+      let endpoints: SqlStackEndpoint[] = entry.endpoints ?? [];
+      if (!endpoints.length) {
+        // Older servers don't carry attribution on the stack; the recent rows
+        // still name the pods and containers for this digest.
+        const derived = new Map<string, SqlStackEndpoint>();
+        for (const row of data.recent) {
+          if (row.fingerprint !== entry.fingerprint) continue;
+          const key = [
+            row.client,
+            row.server,
+            row.client_pod,
+            row.client_container,
+            row.server_pod,
+            row.server_container,
+          ].join("\u0001");
+          const known = derived.get(key);
+          if (known) known.calls += row.calls;
+          else {
+            derived.set(key, {
+              client: row.client,
+              server: row.server,
+              client_pod: row.client_pod,
+              client_container: row.client_container,
+              server_pod: row.server_pod,
+              server_container: row.server_container,
+              calls: row.calls,
+            });
+          }
+        }
+        endpoints = Array.from(derived.values()).sort((a, b) => b.calls - a.calls);
+      }
+      const describe = (service: string, pod: string, container: string) =>
+        [
+          service,
+          `${t("pods")} ${pod || "—"}`,
+          `${t("container")} ${container || "—"}`,
+        ]
+          .filter(Boolean)
+          .join(" · ");
+      const details = endpoints.slice(0, 2).map((endpoint) => {
+        const parts: string[] = [];
+        if (endpoint.client) {
+          parts.push(
+            `${t("Caller")}: ${describe(endpoint.client, endpoint.client_pod, endpoint.client_container)}`,
+          );
+        }
+        if (endpoint.server) {
+          parts.push(
+            `${t("Receiver")}: ${describe(endpoint.server, endpoint.server_pod, endpoint.server_container)}`,
+          );
+        }
+        return parts.join("  →  ");
+      });
+      return {
+        name: `SQL ${index + 1}`,
+        title: entry.sql || entry.fingerprint,
+        details,
+        color: SQL_COLORS[index % SQL_COLORS.length],
+        points: entry.points.map(
+          (point) => [Math.round(Number(point.at_ns) / 1e6), point.calls] as [number, number],
+        ),
+      };
+    });
     if (data.stack_other?.length) {
       series.push({
         name: t("Other"),

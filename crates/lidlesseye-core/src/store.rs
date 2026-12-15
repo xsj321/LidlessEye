@@ -4543,8 +4543,73 @@ impl Store {
                 sql: entry.sql.clone(),
                 protocol: entry.protocol.clone(),
                 points: entry.series.clone(),
+                endpoints: Vec::new(),
             })
             .collect();
+        // A digest can be issued by several pods and containers. Carry the
+        // busiest endpoint pairs on each stack series so the chart tooltip can
+        // name the pod and container for the hovered colour.
+        if !out.stack.is_empty() {
+            const MAX_ENDPOINTS_PER_DIGEST: usize = 4;
+            let placeholders = vec!["?"; out.stack.len()].join(", ");
+            let by_fingerprint: HashMap<String, usize> = out
+                .stack
+                .iter()
+                .enumerate()
+                .map(|(index, entry)| (entry.fingerprint.clone(), index))
+                .collect();
+            // Events for the same pod pair can arrive with and without a resolved
+            // container. Collapse them into one endpoint row and keep every
+            // non-empty container name instead of letting a blank row win.
+            let mut stmt = conn
+                .prepare(&format!(
+                    "SELECT fingerprint, client_id, server_id, \
+                            coalesce(string_agg(DISTINCT nullif(client_container, ''), ', '), '') \
+                                AS client_container, \
+                            coalesce(string_agg(DISTINCT nullif(server_container, ''), ', '), '') \
+                                AS server_container, \
+                            client_pod, server_pod, sum(calls) AS total \
+                     FROM {span} WHERE {where_sql} AND fingerprint IN ({placeholders}) \
+                     GROUP BY 1, 2, 3, 6, 7 ORDER BY 1, 8 DESC"
+                ))
+                .map_err(db_err)?;
+            let mut query_params = where_values.clone();
+            query_params.extend(
+                out.stack
+                    .iter()
+                    .map(|entry| duckdb::types::Value::Text(entry.fingerprint.clone())),
+            );
+            let mut rows = stmt
+                .query(duckdb::params_from_iter(query_params))
+                .map_err(db_err)?;
+            while let Some(row) = rows.next().map_err(db_err)? {
+                let fingerprint = row.get::<_, String>(0).map_err(db_err)?;
+                let Some(&index) = by_fingerprint.get(&fingerprint) else {
+                    continue;
+                };
+                if out.stack[index].endpoints.len() >= MAX_ENDPOINTS_PER_DIGEST {
+                    continue;
+                }
+                let text = |column: usize| -> String {
+                    row.get::<_, Option<String>>(column)
+                        .ok()
+                        .flatten()
+                        .unwrap_or_default()
+                };
+                let calls = row.get::<_, i64>(7).unwrap_or(0).max(0) as u64;
+                out.stack[index]
+                    .endpoints
+                    .push(crate::sql::SqlStackEndpoint {
+                        client: text(1),
+                        server: text(2),
+                        client_container: text(3),
+                        server_container: text(4),
+                        client_pod: text(5),
+                        server_pod: text(6),
+                        calls,
+                    });
+            }
+        }
         if out.hot.len() > stack_len {
             let mut top_points: HashMap<u64, u64> = HashMap::new();
             for entry in out.stack.iter() {
@@ -4572,11 +4637,14 @@ impl Store {
             let mut stmt = conn
                 .prepare_cached(&format!(
                     "SELECT bucket_ns, fingerprint, arg_max(sql, bucket_ns), protocol, \
-                            client_id, server_id, client_container, server_container, \
+                            client_id, server_id, \
+                            coalesce(string_agg(DISTINCT nullif(client_container, ''), ', '), '') \
+                                AS client_container, \
+                            coalesce(string_agg(DISTINCT nullif(server_container, ''), ', '), '') \
+                                AS server_container, \
                             client_pod, server_pod, sum(calls) \
                      FROM {span} WHERE {where_sql} \
-                     GROUP BY bucket_ns, fingerprint, protocol, client_id, server_id, \
-                              client_container, server_container, client_pod, server_pod \
+                     GROUP BY 1, 2, 4, 5, 6, 9, 10 \
                      ORDER BY bucket_ns DESC, sum(calls) DESC LIMIT ?"
                 ))
                 .map_err(db_err)?;
@@ -6900,6 +6968,12 @@ mod tests {
                 sql_events: vec![
                     observation("SELECT * FROM orders WHERE id = 1", "mysql", "shop/db"),
                     observation("SELECT * FROM orders WHERE id = 2", "mysql", "shop/db"),
+                    SqlObservation {
+                        client_container: String::new(),
+                        server_container: String::new(),
+                        calls: 1,
+                        ..observation("SELECT * FROM orders WHERE id = 3", "mysql", "shop/db")
+                    },
                 ],
                 ..Default::default()
             })
@@ -6925,14 +6999,14 @@ mod tests {
             .sql_insights(start, start + 30_000_000_000, 10_000_000_000, 10)
             .unwrap();
         assert_eq!(insight.summary.statements, 2);
-        assert_eq!(insight.summary.calls, 6);
+        assert_eq!(insight.summary.calls, 7);
         assert_eq!(insight.summary.clients, 1);
         assert_eq!(insight.summary.servers, 2);
         assert_eq!(insight.hot.len(), 2);
         let top = &insight.hot[0];
         assert_eq!(top.fingerprint, "select ?");
         assert_eq!(top.calls, 4);
-        assert!((top.share - 4.0 / 6.0).abs() < 1e-9);
+        assert!((top.share - 4.0 / 7.0).abs() < 1e-9);
         assert_eq!(top.series.len(), 1);
         assert_eq!(top.series[0].at_ns, start + 10_000_000_000);
         let orders = insight
@@ -6940,19 +7014,33 @@ mod tests {
             .iter()
             .find(|entry| entry.fingerprint.starts_with("select * from orders"))
             .unwrap();
-        assert_eq!(orders.calls, 2);
+        assert_eq!(orders.calls, 3);
+        assert_eq!(orders.series.len(), 1);
         assert!(orders.sql.starts_with("SELECT * FROM orders WHERE id ="));
-        assert_eq!(orders.series[0].calls, 2);
+        assert_eq!(orders.series[0].calls, 3);
         assert_eq!(insight.recent.len(), 2);
         assert_eq!(insight.recent[0].bucket_ns, start + 10_000_000_000);
         assert_eq!(insight.recent[0].calls, 4);
         assert_eq!(insight.buckets.len(), 3);
-        assert_eq!(insight.buckets[0].calls, 2);
+        assert_eq!(insight.buckets[0].calls, 3);
         assert_eq!(insight.buckets[1].calls, 4);
         assert_eq!(insight.buckets[2].calls, 0);
         assert_eq!(insight.facets.protocols, vec!["mysql", "postgres"]);
         assert_eq!(insight.facets.clients, vec!["shop/a"]);
         assert_eq!(insight.facets.servers, vec!["shop/db", "shop/pg"]);
+        let orders_stack = insight
+            .stack
+            .iter()
+            .find(|entry| entry.fingerprint.starts_with("select * from orders"))
+            .unwrap();
+        assert_eq!(orders_stack.endpoints.len(), 1);
+        assert_eq!(orders_stack.endpoints[0].client, "shop/a");
+        assert_eq!(orders_stack.endpoints[0].server, "shop/db");
+        assert_eq!(orders_stack.endpoints[0].client_pod, "a-1");
+        assert_eq!(orders_stack.endpoints[0].client_container, "app");
+        assert_eq!(orders_stack.endpoints[0].server_pod, "db-1");
+        assert_eq!(orders_stack.endpoints[0].server_container, "db");
+        assert_eq!(orders_stack.endpoints[0].calls, 3);
 
         let filtered = store
             .sql_insights_filtered(
@@ -6969,7 +7057,7 @@ mod tests {
             )
             .unwrap();
         assert_eq!(filtered.summary.statements, 1);
-        assert_eq!(filtered.summary.calls, 2);
+        assert_eq!(filtered.summary.calls, 3);
         assert_eq!(filtered.summary.servers, 1);
         assert_eq!(filtered.hot.len(), 1);
         assert_eq!(filtered.recent.len(), 1);

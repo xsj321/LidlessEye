@@ -187,11 +187,14 @@ export function ServiceMapView() {
   // workload went away). Closing the panel is the honest reaction: the numbers
   // it would keep displaying describe a node that is no longer on the map.
   useEffect(() => {
-    if (selected && !byId.has(selected)) {
+    // While a map is still loading there is nothing to check the selection
+    // against; clearing it here would drop a node supplied by a deep link or
+    // a cross-view jump before the first map payload arrives.
+    if (map && selected && !byId.has(selected)) {
       dashboardStore.setMapNode(null);
       setFocus(false);
     }
-  }, [byId, selected]);
+  }, [map, byId, selected]);
 
   // A cross-view jump asks the canvas to bring the node into view. Wait until
   // the map has it (the payload may still be loading) and apply each nonce once.

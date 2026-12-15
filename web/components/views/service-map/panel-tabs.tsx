@@ -14,7 +14,7 @@ import { useEffect, useState, type ReactNode } from "react";
 
 import { FlamegraphCanvas } from "@/components/canvas/flamegraph-canvas";
 import { Button } from "@/components/ui/button";
-import { api } from "@/lib/api";
+import { api, isSupersededError } from "@/lib/api";
 import { Separator } from "@/components/ui/separator";
 import { Skeleton } from "@/components/ui/skeleton";
 import { formatBytes, formatCount, formatDuration, formatPercent, formatValue } from "@/lib/format";
@@ -1147,9 +1147,9 @@ export function ProfilingTab({ node, data }: TabProps) {
         <Stat label="Profile total" value={total ? formatValue(total, unit) : "—"} hint={unit} />
         <Stat label="Functions" value={items.length || "—"} hint="exclusive time, top 12" />
         <Stat
-          label="Series"
-          value={data.profile?.series.length ? formatCount(data.profile.series.length) : "—"}
-          hint="labelled series in window"
+          label="Profile"
+          value={data.profileType ?? "—"}
+          hint="selected profile type"
         />
       </StatRow>
 
@@ -1158,7 +1158,9 @@ export function ProfilingTab({ node, data }: TabProps) {
           now gets the full width, and the flamegraph box is tall enough that a
           normal graph is readable without scrolling. */}
       <Section title="Hottest functions" hint={data.profileType ?? "selected profile"}>
-        {items.length ? (
+        {data.topLoading && !data.top ? (
+          <Skeleton className="h-48 w-full rounded-md" data-testid="map-chart-top-loading" />
+        ) : items.length ? (
           <RankingChart
             items={items}
             format={(value) => formatValue(value, unit)}
@@ -1383,7 +1385,7 @@ export function SqlTab({ node, range }: TabProps) {
         setLoading(false);
       })
       .catch((err: unknown) => {
-        if (signal.aborted) return;
+        if (signal.aborted || isSupersededError(err)) return;
         setError(err instanceof Error ? err.message : String(err));
         setLoading(false);
       });

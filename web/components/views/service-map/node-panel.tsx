@@ -35,9 +35,11 @@ import { Separator } from "@/components/ui/separator";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useT } from "@/lib/i18n";
 import { api } from "@/lib/api";
+import { dashboardStore } from "@/lib/store";
 import { KIND, healthTone, nodeLabel } from "@/lib/servicemap-graph";
 import { iso } from "@/lib/time";
 import type { ServiceInstance, ServiceMapEdge, ServiceMapNode } from "@/lib/types";
+import { useDashboard } from "@/lib/use-dashboard";
 import { cn } from "@/lib/utils";
 
 import { Neighborhood } from "./neighborhood";
@@ -237,6 +239,7 @@ export function NodePanel({
   onLayout,
 }: NodePanelProps) {
   const t = useT();
+  const dashboard = useDashboard();
   // The last node stays mounted while the panel slides out, so the drawer does
   // not empty itself in the middle of its own animation.
   const [shown, setShown] = useState<ServiceMapNode | null>(node);
@@ -249,10 +252,37 @@ export function NodePanel({
   // Tabs drive which request the data hook makes. Opening a node starts on the
   // cheap history answer; profiles, DNS and flamegraphs load only when their
   // own tab is selected instead of holding every tab behind one spinner.
-  const [tab, setTab] = useState<string>("slo");
+  const [tab, setTab] = useState<string>(() => {
+    // A jump from SQL names its tab before the panel mounts; starting on it
+    // avoids a throwaway SLO request while the effect below consumes the token.
+    const snapshot = dashboardStore.getSnapshot();
+    return snapshot.mapTab || "slo";
+  });
+  // Which node the effect below has already initialized its tab for. Strict
+  // mode runs effects twice; without this the second run sees the already
+  // consumed request and snaps a SQL jump back to SLO.
+  const tabNode = useRef<string | null>(null);
   useEffect(() => {
-    setTab("slo");
-  }, [current?.id]);
+    // The panel stays mounted while its node loads; do not consume the tab
+    // request before the node it belongs to is actually on screen.
+    if (!open || !current) {
+      tabNode.current = null;
+      return;
+    }
+    // A jump from SQL names the tab it wants (SQL); a plain map selection
+    // starts at the cheap SLO overview.
+    const snapshot = dashboardStore.getSnapshot();
+    if (snapshot.mapTab) {
+      setTab(snapshot.mapTab);
+      dashboardStore.consumeMapTab(snapshot.mapTabToken);
+      tabNode.current = current.id;
+      return;
+    }
+    if (tabNode.current !== current.id) {
+      setTab("slo");
+      tabNode.current = current.id;
+    }
+  }, [current?.id, dashboard.mapTabToken, open]);
   const data = useNodeData(current, range, tab as NodeTab);
   // Memory profiling is not something to switch on for the cluster, so the
   // answer is per workload and the switch for the node that is open is drawn

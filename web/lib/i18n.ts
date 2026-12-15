@@ -356,6 +356,9 @@ const ZH: Record<string, string> = {
   "Distinct clients issuing SQL": "发出 SQL 的不同客户端",
   "Distinct servers receiving SQL": "接收 SQL 的不同服务端",
 
+  Caller: "调用方",
+  Receiver: "接收方",
+  container: "容器",
   "SQL activity": "SQL 活动",
   "Observed calls per bucket across the window": "窗口内每个时间桶的观测调用",
   "Hover a coloured segment to see the SQL statement.":

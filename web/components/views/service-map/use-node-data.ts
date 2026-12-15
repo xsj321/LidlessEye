@@ -61,6 +61,8 @@ export interface NodeData {
   flamegraph: FlamegraphPayload | null;
   loading: boolean;
   profileLoading: boolean;
+  /** The hottest-functions ranking is still being fetched (Profiling tab). */
+  topLoading: boolean;
   /** The history/DNS/types answer has landed (or failed). */
   baseSettled: boolean;
   /** The profile for the selected type has landed (or failed, or none asked). */
@@ -162,6 +164,35 @@ const profileCache = new Map<string, ProfileData>();
 const FLAMEGRAPH_TTL_MS = 60_000;
 const flameCache = new Map<string, { at: number; payload: FlamegraphPayload | null }>();
 
+/**
+ * Exclusive time comes straight from the flamegraph tree: a node's value is
+ * the whole subtree, so subtracting its direct children leaves what the
+ * function itself spent. Asking `/top` for this rank meant a second heavy
+ * scan running beside the flamegraph query, which made the Profiling tab
+ * slower than opening the flamegraph page directly.
+ */
+function topFromFlamegraph(payload: FlamegraphPayload | null): TopPayload | null {
+  if (!payload || !payload.total || !payload.names?.length) return null;
+  const values = payload.values ?? [];
+  const childSum = new Array<number>(payload.names.length).fill(0);
+  payload.levels.forEach((parent, index) => {
+    if (parent >= 0 && parent < childSum.length) {
+      childSum[parent] += values[index] ?? 0;
+    }
+  });
+  const byName = new Map<string, number>();
+  payload.names.forEach((name, index) => {
+    if (payload.levels[index] < 0) return;
+    const self = (values[index] ?? 0) - childSum[index];
+    if (self > 0 && name) byName.set(name, (byName.get(name) ?? 0) + self);
+  });
+  const items = [...byName.entries()]
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 12)
+    .map(([name, self_value]) => ({ name, self_value, total_value: self_value }));
+  return items.length ? { items, unit: payload.unit, total_value: payload.total } : null;
+}
+
 function cachePut<T>(cache: Map<string, T>, key: string, value: T) {
   // Map iteration order doubles as LRU order: an updated entry moves to the
   // back, and only a genuinely new entry can push the oldest one out.
@@ -226,6 +257,7 @@ export function useNodeData(
   const [profileData, setProfileData] = useState<ProfileData | null>(null);
   const [profileSettledKey, setProfileSettledKey] = useState("");
   const [profileLoading, setProfileLoading] = useState(false);
+  const [topLoading, setTopLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const profileKey = `${key}|${profileType ?? ""}|${profileKind}`;
 
@@ -247,6 +279,7 @@ export function useNodeData(
     setDnsLoading(false);
     setTypesLoading(false);
     setProfileLoading(false);
+    setTopLoading(false);
     setHistorySettledKey("");
     setDnsSettledKey("");
     setTypesSettledKey("");
@@ -415,15 +448,8 @@ export function useNodeData(
     if (!selector || !profileType) {
       setProfileData(null);
       setProfileLoading(false);
+      setTopLoading(false);
       setProfileSettledKey(profileKey);
-      return;
-    }
-    const cached = profileCache.get(profileKey);
-    if (cached) {
-      setProfileData(cached);
-      setProfileLoading(false);
-      setProfileSettledKey(profileKey);
-      setError(null);
       return;
     }
     const controller = new AbortController();
@@ -435,55 +461,81 @@ export function useNodeData(
       profile_type: profileType,
       selector,
     };
+
+    if (profileKind === "series") {
+      const cached = profileCache.get(profileKey);
+      if (cached) {
+        setProfileData(cached);
+        setProfileLoading(false);
+        setProfileSettledKey(profileKey);
+        setError(null);
+        return;
+      }
+      setProfileLoading(true);
+      setProfileSettledKey("");
+      setError(null);
+      api
+        .timeseries(params, signal)
+        .then((profile) => {
+          if (signal.aborted) return;
+          const value: ProfileData = { profile, top: null, flamegraph: null };
+          cachePut(profileCache, profileKey, value);
+          setProfileData(value);
+          setError(null);
+        })
+        .catch((err: unknown) => {
+          if (signal.aborted) return;
+          setError(errorText(err));
+        })
+        .finally(() => {
+          if (signal.aborted) return;
+          setProfileLoading(false);
+          setProfileSettledKey(profileKey);
+        });
+      return () => controller.abort();
+    }
+
+    // Profiling asks the server for one thing only: the same flamegraph query
+    // the standalone page runs. The hottest-functions ranking is derived from
+    // that tree, so a second `/top` scan no longer competes with it.
+    const cachedFlame = flameCache.get(profileKey);
+    if (cachedFlame && Date.now() - cachedFlame.at < FLAMEGRAPH_TTL_MS) {
+      const payload = cachedFlame.payload;
+      setProfileData({ profile: null, top: topFromFlamegraph(payload), flamegraph: payload });
+      setProfileLoading(false);
+      setTopLoading(false);
+      setProfileSettledKey(profileKey);
+      setError(null);
+      return;
+    }
     setProfileLoading(true);
     setProfileSettledKey("");
+    setTopLoading(false);
     setError(null);
+    setProfileData({ profile: null, top: null, flamegraph: null });
 
-    const load = async (): Promise<ProfileData> => {
-      if (profileKind !== "full") {
-        const profile = await api.timeseries(params, signal);
-        return { profile, top: null, flamegraph: null };
-      }
-      const cachedFlame = flameCache.get(profileKey);
-      const freshFlame =
-        cachedFlame && Date.now() - cachedFlame.at < FLAMEGRAPH_TTL_MS
-          ? Promise.resolve(cachedFlame.payload)
-          : api
-              .flamegraph({ ...params, max_nodes: flamegraphMaxNodes }, signal)
-              .then((result) => {
-                const payload = result.total ? result : null;
-                const now = Date.now();
-                for (const [cacheKey, entry] of flameCache) {
-                  if (now - entry.at >= FLAMEGRAPH_TTL_MS) flameCache.delete(cacheKey);
-                }
-                cachePut(flameCache, profileKey, { at: now, payload });
-                return payload;
-              })
-              .catch(() => null);
-      const [profile, top, flamegraph] = await Promise.all([
-        api.timeseries(params, signal),
-        api.top({ ...params, limit: 12 }, signal).catch(() => null),
-        freshFlame,
-      ]);
-      return { profile, top, flamegraph };
-    };
-
-    load()
-      .then((value) => {
+    api
+      .flamegraph({ ...params, max_nodes: flamegraphMaxNodes }, signal)
+      .then((result) => {
         if (signal.aborted) return;
-        cachePut(profileCache, profileKey, value);
-        setProfileData(value);
-        setError(null);
+        const payload = result.total ? result : null;
+        const now = Date.now();
+        for (const [cacheKey, entry] of flameCache) {
+          if (now - entry.at >= FLAMEGRAPH_TTL_MS) flameCache.delete(cacheKey);
+        }
+        cachePut(flameCache, profileKey, { at: now, payload });
+        setProfileData({ profile: null, top: topFromFlamegraph(payload), flamegraph: payload });
+        setProfileLoading(false);
+        setProfileSettledKey(profileKey);
       })
       .catch((err: unknown) => {
         if (signal.aborted) return;
         setError(errorText(err));
-      })
-      .finally(() => {
-        if (signal.aborted) return;
+        setProfileData({ profile: null, top: null, flamegraph: null });
         setProfileLoading(false);
         setProfileSettledKey(profileKey);
       });
+
     return () => controller.abort();
   }, [
     key,
@@ -530,6 +582,7 @@ export function useNodeData(
     flamegraph: profileData?.flamegraph ?? null,
     loading: tab === "sql" ? false : !tabSettled,
     profileLoading,
+    topLoading,
     baseSettled: historyReady || dnsReady || typesReady,
     profileSettled: profileReady,
     ready: tabSettled,

@@ -179,12 +179,34 @@ const SQL_INSIGHTS = {
         { at_ns: 1_000_000_000_000, calls: 30 },
         { at_ns: 1_000_300_000_000_000, calls: 60 },
       ],
+      endpoints: [
+        {
+          client: "shop/a",
+          server: "shop/b",
+          client_container: "app",
+          server_container: "app",
+          client_pod: "uid-1",
+          server_pod: "uid-9",
+          calls: 90,
+        },
+      ],
     },
     {
       fingerprint: "update inventory set stock = ? where sku = ?",
       sql: "UPDATE inventory SET stock = ? WHERE sku = ?",
       protocol: "postgres",
       points: [{ at_ns: 1_000_000_000_000, calls: 30 }],
+      endpoints: [
+        {
+          client: "shop/a",
+          server: "shop/c",
+          client_container: "app",
+          server_container: "app",
+          client_pod: "uid-1",
+          server_pod: "uid-7",
+          calls: 30,
+        },
+      ],
     },
   ],
   stack_other: [],
@@ -1201,10 +1223,16 @@ test.describe("sql page", () => {
       )
       .toBe(true);
 
-    // The initiating node in the SQL detail leads back to the map drawer.
+    // The initiating node in the SQL detail leads back to the map drawer and
+    // lands directly on the SQL tab instead of making the operator find it.
     await page.locator('[data-testid="sql-initiator-link"]').first().click();
     await expect(page.locator('[data-testid="map-panel"]')).toHaveAttribute("data-state", "open");
     expect(page.url()).toContain("node=shop%2Fa");
+    await expect(page.locator('[data-testid="map-tab-sql"]')).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    await expect(page.locator('[data-testid="node-sql-statements"]')).toHaveCount(2);
   });
 });
 

@@ -399,6 +399,8 @@ export interface StackedBarSeries {
   name: string;
   /** Full description shown when hovering a coloured segment (the SQL text). */
   title: string;
+  /** Extra lines shown under the title, e.g. the pods and containers behind a SQL digest. */
+  details?: string[];
   color: string;
   /** Sparse `[milliseconds, value]` points. Missing buckets read as zero. */
   points: Array<[number, number]>;
@@ -474,10 +476,18 @@ export function StackedBarChart({
         const percent = total > 0 ? (count / total) * 100 : 0;
         const swatch = escapeHtml(entry.color);
         const title = escapeHtml(entry.title || entry.name);
+        const details = (entry.details ?? [])
+          .filter(Boolean)
+          .map(
+            (line) =>
+              `<div style="color:${THEME.axis};font-size:11px;margin-top:1px">${escapeHtml(line)}</div>`,
+          )
+          .join("");
         return (
           `<div style="max-width:420px;white-space:normal;word-break:break-word">` +
           `<div style="color:${THEME.axis};margin-bottom:2px">${escapeHtml(clock(times[dataIndex]))}</div>` +
           `<div style="margin-bottom:3px"><span style="display:inline-block;width:7px;height:7px;border-radius:2px;background:${swatch};margin-right:5px"></span>${title}</div>` +
+          details +
           `<div style="display:flex;gap:12px;justify-content:space-between;font-family:ui-monospace,monospace">` +
           `<span>${escapeHtml(format(count))}</span>` +
           `<span>${percent.toFixed(1)}%</span></div></div>`
@@ -550,7 +560,7 @@ export function StackedBarChart({
         label={label}
         describedBy={descriptionId}
         signature={`${formatSignature(format)}|${normalized ? "pct" : "count"}|${series
-          .map((entry) => `${entry.name}:${entry.title}`)
+          .map((entry) => `${entry.name}:${entry.title}:${(entry.details ?? []).join("/")}`)
           .join("\u0001")}`}
       />
       <DataTable

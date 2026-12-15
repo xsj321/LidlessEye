@@ -134,6 +134,23 @@ pub struct SqlStackSeries {
     pub sql: String,
     pub protocol: String,
     pub points: Vec<SqlPoint>,
+    /// Endpoints observed for this digest, busiest first. A digest is shared
+    /// across every pod that runs the same statement, so the chart needs this
+    /// attribution to answer "which pod and container was this?" on hover.
+    #[serde(default)]
+    pub endpoints: Vec<SqlStackEndpoint>,
+}
+
+/// One endpoint pair observed for a SQL digest.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct SqlStackEndpoint {
+    pub client: String,
+    pub server: String,
+    pub client_container: String,
+    pub server_container: String,
+    pub client_pod: String,
+    pub server_pod: String,
+    pub calls: u64,
 }
 
 /// One recent SQL row: digest-level aggregate for a bucket and endpoint pair.

@@ -433,11 +433,22 @@ export interface SqlInsightsPayload {
   facets?: SqlFacets;
 }
 
+export interface SqlStackEndpoint {
+  client: string;
+  server: string;
+  client_container: string;
+  server_container: string;
+  client_pod: string;
+  server_pod: string;
+  calls: number;
+}
+
 export interface SqlStackSeries {
   fingerprint: string;
   sql: string;
   protocol: string;
   points: SqlPoint[];
+  endpoints?: SqlStackEndpoint[];
 }
 
 export interface SqlFacets {

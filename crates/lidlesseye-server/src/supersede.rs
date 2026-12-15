@@ -115,6 +115,11 @@ fn identity(path: &str, query: Option<&str>) -> String {
         // The panel warms one ranking per profile type; those are separate
         // answers, not reloads of the same panel.
         &["profile_type"]
+    } else if path.ends_with("/sql") {
+        // A node's SQL tab asks for statements sent by the node and statements
+        // received by it in parallel; a different filter is a different
+        // answer. The window stays out so polling replaces the previous answer.
+        &["client", "server", "q", "protocol"]
     } else {
         &[]
     };
@@ -223,6 +228,31 @@ mod tests {
         assert_eq!(
             identity("/api/v1/top", Some("profile_type=alloc_space&limit=12")),
             "?profile_type=alloc_space"
+        );
+    }
+
+    #[test]
+    fn sql_directions_and_filters_are_separate_panels() {
+        let path = "/api/v1/sql";
+        // A node's SQL tab issues the sent and received queries together.
+        assert_ne!(
+            identity(path, Some("from=now-1h&until=now&client=default%2Fshop")),
+            identity(path, Some("from=now-1h&until=now&server=default%2Fshop"))
+        );
+        // Filters name separate answers; the time window does not.
+        assert_ne!(
+            identity(path, Some("client=default%2Fshop&q=select")),
+            identity(path, Some("client=default%2Fshop"))
+        );
+        assert_eq!(
+            identity(
+                path,
+                Some("from=old&until=old&client=default%2Fshop&q=select")
+            ),
+            identity(
+                path,
+                Some("from=new&until=new&client=default%2Fshop&q=select")
+            )
         );
     }
 }

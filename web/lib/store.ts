@@ -127,6 +127,9 @@ export interface DashboardState {
   mapNode: string;
   /** Bumped by cross-view navigation to ask the map to centre on `mapNode`. */
   mapCenterNonce: number;
+  /** One-shot tab request for the node panel, e.g. arriving from an SQL row. */
+  mapTab: string;
+  mapTabToken: number;
   /** One-shot filters/selection consumed by the SQL view (transient). */
   sqlFocus: SqlFocus | null;
 
@@ -193,6 +196,8 @@ function initialState(): DashboardState {
     mapMetric: "connections",
     mapNode: "",
     mapCenterNonce: 0,
+    mapTab: "",
+    mapTabToken: 0,
     sqlFocus: null,
 
     ready: false,
@@ -443,6 +448,8 @@ export class DashboardStore {
       // target fields before switching, so entering the map keeps them.
       mapNode: view === "servicemap" ? this.state.mapNode : "",
       mapCenterNonce: view === "servicemap" ? this.state.mapCenterNonce : 0,
+      mapTab: view === "servicemap" ? this.state.mapTab : "",
+      mapTabToken: view === "servicemap" ? this.state.mapTabToken : 0,
       // Drop the previous view's payload. Keeping it would flash a table of
       // the old window under the new tab until the request lands — and a
       // `tbody tr` that exists is indistinguishable from freshly loaded data.
@@ -473,19 +480,30 @@ export class DashboardStore {
   setMapNode(node: string | null) {
     const mapNode = node ?? "";
     if (mapNode === this.state.mapNode) return;
-    this.commit({ mapNode });
+    this.commit({ mapNode, mapTab: "" });
   }
 
-  /** Open a node's detail from another view (the SQL page). */
-  openServiceMapNode(node: string) {
+  /**
+   * Open a node's detail from another view (the SQL page). `tab` lets the
+   * caller land on the tab that explains the jump — an SQL row opens SQL.
+   */
+  openServiceMapNode(node: string, tab?: string) {
     if (!node) return;
     this.state = {
       ...this.state,
       mapNode: node,
       mapCenterNonce: this.state.mapCenterNonce + 1,
+      mapTab: tab ?? "",
+      mapTabToken: this.state.mapTabToken + 1,
     };
     if (this.state.view !== "servicemap") this.setView("servicemap");
     else this.commit({});
+  }
+
+  /** Mark a one-shot node-panel tab request as handled. */
+  consumeMapTab(token: number) {
+    if (this.state.mapTabToken !== token || this.state.mapTab === "") return;
+    this.commit({ mapTab: "" });
   }
 
   /** Open the SQL view filtered for a node or preselect a statement. */

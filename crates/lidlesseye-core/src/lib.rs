@@ -60,8 +60,8 @@ pub use servicemap::{
     servicemap_history, sql_fingerprint,
 };
 pub use sql::{
-    SqlBucket, SqlFacets, SqlFilter, SqlHot, SqlInsights, SqlPoint, SqlRecent, SqlStackSeries,
-    SqlSummary,
+    SqlBucket, SqlFacets, SqlFilter, SqlHot, SqlInsights, SqlPoint, SqlRecent, SqlStackEndpoint,
+    SqlStackSeries, SqlSummary,
 };
 pub use store::{
     BatchMeta, CompactStats, DB_FILE, MAX_SCAN_ROWS, NetMetric, PruneStats, S3Config,
