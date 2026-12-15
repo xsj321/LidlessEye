@@ -207,76 +207,54 @@ The series name stays the process name unless the pod index knows better, which
 is what makes a host install, a container and a cluster behave identically up to
 the point where the cluster has something more to say.
 
-## Storage: hot tier + Parquet (current)
+## Storage: Parquet-native, shared DuckDB
 
 Canonical modes are `disk` (default) and `s3`. Neither writes a persistent
-DuckDB database file: DuckDB is the in-process query engine for the current hot
-tier, while Parquet files (local, plus verified S3 objects in `s3` mode) are the
-only durable data.
+DuckDB database file, a WAL, or a memory hot table. DuckDB is the in-process
+SQL engine; the durable source of truth is Parquet files plus a per-tenant
+manifest.
 
 ```text
-<data-dir>/tenants/<tenant>/parquet/<table>/hour=<epoch-hour>/part-<stamp>-<rows>.parquet
-<data-dir>/tenants/<tenant>/parquet/<table>/hour=0/part-<stamp>-<rows>.parquet   # dictionaries
-s3://<bucket>/<prefix>/<tenant>/<table>/hour=<epoch-hour>-part-<stamp>.parquet   # s3 mode only
+<data-dir>/tenants/<tenant>/manifest.json
+<data-dir>/tenants/<tenant>/parquet/<table>/<file-id>.parquet
+s3://<bucket>/<prefix>/<tenant>/manifest.parquet
+s3://<bucket>/<prefix>/<tenant>/<table>/<file-id>.parquet
 ```
 
-Local files are sharded into `hour=<n>/` directories; archived objects are flat
-with the hour in the key. That asymmetry is deliberate: a `read_dir` is free,
-while a `glob()` resolves one directory at a time, so an `hour=<n>/` prefix in
-the bucket meant one LIST per archived hour on every start.
+The manifest lists `FileEntry { id, path, min_ns, max_ns, min_id, max_id,
+rows, bytes }` per table and the tenant's aggregate counters. It is published
+atomically and is the only index: queries build their file list from it and
+use explicit paths in `read_parquet([...], union_by_name=true,
+hive_partitioning=false)`; there is no glob or object-store LIST on the query
+path. The `frames` dictionary is mounted for every query; time tables are
+filtered by `min_ns`/`max_ns`, and `stacks`/`stack_frames` are also filtered by
+`stack_id` range.
 
-Writes go to `<table>_hot` tables. There are **no canonical VIEWs**: every read
-builds its own `FROM` clause from the hot table plus only the Parquet hours that
-overlap the requested window. That matters more than it sounds — `read_parquet`
-has to open the footer of every path it is given, including objects in S3, so a
-VIEW over the whole archive made a one-hour query pay for the entire retention
-window on every dashboard poll. Naming two hours instead of eighty-four turned
-a 60-second timeout into a sub-second scan.
+Ingest parses and validates the report, interns frames/stacks (with a bounded
+frame cache; the stack dictionary is not cached), stages rows in TEMP tables on
+a writer connection of the shared in-memory DuckDB database, and `COPY`s each
+table to ZSTD Parquet (row group size 122880). After the row counts are
+verified and, in `s3` mode, the objects are uploaded and verified, the manifest
+is published atomically and only then is the ingest acknowledged. There is no
+WAL: a failure leaves an invisible orphan file, which a later prune or startup
+reconciliation removes. If the S3 manifest cannot be read, publishing is
+blocked instead of overwriting the remote catalog with an empty one; the
+server can still start and serve reads from its local manifest snapshot.
 
-The pre-0.1.19 layouts (`<table>/h<hour>-*.parquet` locally and
-`<table>/hour=<hour>.parquet` in S3) are still indexed and read, so upgrading
-needs no rewrite of the archive: the index derives the hour from the directory
-component or, failing that, from the file name. Discovery is one
-`glob('{base}/*/*.parquet')` for the whole tenant — a LIST for the prefix plus
-one per table. Those files were tagged with the
-wall clock at write time rather than with the hour of their rows, so a flush that
-straddled a boundary can hold the previous hour's rows. While a legacy file is
-still present in a table, its window is widened by one hour on each side — two
-extra objects, in exchange for not losing the last minute of an hour on upgrade.
+One shared in-memory DuckDB database per server process serves all tenants and
+connections (default memory limit 1 GiB; spill files live under
+`parquet/.duckdb-tmp`). Queries scan only manifest-selected files, so
+projection and row-group zone maps skip unrelated data. Retention removes files
+by `max_ns` and enforces `--max-disk`; hourly compaction merges small files and
+swaps manifest entries while readers keep the old file set until their query
+finishes. In `s3` mode retired objects are removed with a signed `DELETE`, and
+startup reconciliation deletes unreferenced objects older than one hour.
+Legacy `lidlesseye.duckdb` files are exported once and renamed
+`lidlesseye.duckdb.migrated-*`; legacy mode names `duckdb` and `parquet` map to
+`disk` and `s3` with a warning.
 
-The partition hour is computed with `//`, not `/`. DuckDB's `/` is floating
-point and `CAST(double AS BIGINT)` rounds to nearest, so `start_ns/1e9/3600` put
-every event after half past into the *next* hour: half of each hour's data was
-invisible to a query whose window ended at "now".
-
-
-A flush writes a `.tmp` fragment, reads it back to verify the row count, then
-atomically renames it. Completed hours are merged into one final file on a
-**separate** in-memory connection, so an upload/merge does not hold the
-connection ingests use. The read side ignores fragments superseded by a newer
-final, which keeps counts correct even after a crash between publishing and
-cleanup.
-
-Reads and writes are also separated at the connection level: one writer
-connection owns the hot tables, and a small pool of cloned read connections
-serves queries concurrently under DuckDB's MVCC. Previously a single
-mutex-guarded connection serialised everything, so one wide scan queued every
-other request behind it until the HTTP deadline.
-
-Retention removes whole committed hours; `--max-disk` is a hard cap that evicts
-the oldest files first. Legacy `lidlesseye.duckdb` files are exported to
-Parquet once on first open and renamed to `*.migrated-*`; legacy mode values
-`duckdb` and `parquet` are mapped to `disk` and `s3` with a warning.
-
-`http_timeout` is in **seconds**; releases before 0.1.19 set it to `15000`,
-i.e. four hours, which let one half-open keep-alive socket hold a reader for the
-rest of the day. Metadata caching (`enable_http_metadata_cache`,
-`parquet_metadata_cache`) is enabled explicitly because DuckDB leaves it off —
-without it the same object was observed being re-read 151 times in a minute.
-
-The following sections describe the original file-per-tenant engine and the
-first Parquet/S3 prototype; they remain useful context for the schema and query
-SQL, but the layout above is what current releases ship.
+Both modes keep the same SQL schema and HTTP API. See
+[deployment.md](deployment.md) for Helm values and S3 credentials.
 
 ## Storage: DuckDB (legacy layout)
 
@@ -363,62 +341,6 @@ The store detects leftover `.leseg` files and logs a warning; it does not read
 them. There is no converter, because the old format and the new schema carry the
 same information and the sampler can simply re-ingest. A deployment that must
 keep old history should export it with the version that wrote it.
-
-## Storage: Parquet + S3
-
-A second backend trades the single DuckDB file for a tiered layout of Parquet
-objects. Select it with `--storage-mode=parquet` (or `server.storage.mode:
-parquet` in Helm; see [deployment.md](deployment.md)). DuckDB 2.0 is still the
-query engine — this mode changes only where the durable rows live.
-
-```text
-<data-dir>/tenants/<tenant>/
-  parquet/
-    <table>/h<epoch-hour>-<rows>.parquet   # small local files (staging)
-    manifest.json                          # cache of archived S3 object keys
-  # no lidlesseye.duckdb file: the hot tier is in memory
-s3://<bucket>/<prefix>/<tenant>/<table>/hour=<epoch-hour>.parquet
-```
-
-The lifecycle has three steps, run by a background task roughly every 10 s:
-
-1. **Hot** — writes land in an in-memory DuckDB `<table>_hot` table. Recent
-   windows are served straight from memory.
-2. **Flush** — `flush_hot` copies the hot rows into one small ZSTD-compressed
-   Parquet file per table, named with the current epoch hour, and empties the
-   hot table. Queries still see everything because the canonical table names
-   are VIEWs over `hot UNION read_parquet(<explicit local files>)`.
-3. **Archive** — once a local file is older than `--parquet-local-ttl`
-   (default `1h`, so whole hours are archived), `archive_local` merges that
-   hour's files into one large object, `COPY`s it to S3, records the key in
-   `manifest.json`, then deletes the local copies. Reads for older windows now
-   stream from S3.
-
-The design goal is near-zero-copy: DuckDB scans Parquet directly, pushing
-filters and projections into the scan and skipping row groups with zonemaps.
-A query over S3 uses HTTP range reads (the object store returns `206 Partial
-Content`); nothing is downloaded into the database first. All six tables are
-stored this way, including the service-map `net_nodes` / `net_edges` rows.
-
-Two details make this robust:
-
-- **No LIST on the query path.** VIEWs are built from an explicit list of file
-  paths (local files from `read_dir`, S3 objects from the manifest), not a glob.
-  Binding a query therefore never contacts S3, and an empty or temporarily
-  unreachable bucket is a non-event. The manifest is written atomically before
-  local files are removed, so a crash can leave a harmless extra file but never
-  lose an object.
-- **S3 is the source of truth.** On open, a best-effort `glob()` of each S3
-  prefix rebuilds the manifest from the bucket. Losing `manifest.json` (PVC
-  rebuild, replacement node, first start against an existing bucket) therefore
-  cannot hide archived data. Discovery failure is non-fatal so a misconfigured
-  or offline S3 never blocks startup.
-
-Both modes keep the same schema and the same read SQL, and both are selected at
-install time — an existing DuckDB deployment is unaffected. Parquet mode needs
-an S3-compatible endpoint; AWS S3, MinIO and other S3 API implementations work,
-with path-style URLs by default. See [deployment.md](deployment.md) for the
-Helm values and credentials.
 
 ## Query engine
 

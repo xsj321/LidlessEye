@@ -257,18 +257,10 @@ impl TenantStore {
             duckdb_memory_limit: self.base.duckdb_memory_limit.clone(),
             storage_mode: self.base.storage_mode,
             s3,
-            parquet_local_ttl_ns: self.base.parquet_local_ttl_ns,
-            flush_interval_ns: self.base.flush_interval_ns,
             // Per-tenant read connections, sized process-wide: the pool is
             // what lets one slow panel stop blocking the others.
             read_connections: self.base.read_connections,
-            ingest_mode: self.base.ingest_mode,
-            wal_segment_bytes: self.base.wal_segment_bytes,
-            wal_sync_interval_ms: self.base.wal_sync_interval_ms,
-            wal_max_pending_bytes: self.base.wal_max_pending_bytes,
-            wal_segment_age_ms: self.base.wal_segment_age_ms,
             max_series: limits.max_series,
-            wal_converters: self.base.wal_converters,
         };
         // Another registry over the same directory may be opening this tenant
         // right now. DuckDB writes its file header during open, so the two
@@ -396,10 +388,10 @@ impl TenantStore {
         total
     }
 
-    /// Run one Parquet compaction pass across all tenants: flush each hot tier
-    /// to local Parquet, merge completed hours, then archive files past the
-    /// local TTL to S3. Returns `(tenant, rows_flushed, files_uploaded,
-    /// files_merged)`. No-op when not in Parquet mode.
+    /// Run one Parquet compaction pass across all loaded tenants. Returns
+    /// `(tenant, rows_flushed, files_uploaded, files_merged)`. Native storage
+    /// has nothing buffered to flush, so `rows_flushed` and `files_uploaded`
+    /// stay zero unless a future maintenance step reports them.
     pub fn compaction_tick(&self, now_ns: u64) -> Vec<(TenantId, usize, usize, usize)> {
         let mut out = Vec::new();
         if !self.base.storage_mode.uses_parquet() {
@@ -409,32 +401,15 @@ impl TenantStore {
             let Some(store) = self.loaded_tenant(&id) else {
                 continue;
             };
-            let flushed = match store.flush_until_caught_up() {
-                Ok(n) => n,
-                Err(err) => {
-                    warn!(tenant = %id, error = %err, "parquet hot flush failed");
-                    continue;
-                }
-            };
-            let uploaded = match store.archive_local(now_ns) {
-                Ok(stats) => stats.files_uploaded,
-                Err(err) => {
-                    warn!(tenant = %id, error = %err, "parquet S3 archive failed");
-                    0
-                }
-            };
-            // Merge each finished hour into one file per table. Without this a
-            // five-minute ingest cadence leaves twelve files an hour, and every
-            // query pays to open all of their footers.
-            let merged = match store.compact_local() {
+            let merged = match store.compact(now_ns) {
                 Ok(stats) => stats.files_merged,
                 Err(err) => {
-                    warn!(tenant = %id, error = %err, "parquet local compaction failed");
+                    warn!(tenant = %id, error = %err, "parquet compaction failed");
                     0
                 }
             };
-            if flushed > 0 || uploaded > 0 || merged > 0 {
-                out.push((id, flushed, uploaded, merged));
+            if merged > 0 {
+                out.push((id, 0, 0, merged));
             }
         }
         out

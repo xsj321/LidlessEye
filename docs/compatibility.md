@@ -204,11 +204,10 @@ it means "ask the runtime to publish its symbols", not "install debuginfo".
 ## What the differences mean in practice
 
 - **Storage.** Pyroscope ships blocks to object storage and compacts them;
-  LidlessEye writes one transactional batch per report into a local DuckDB file.
-  A query is an aggregation over `samples` filtered by time and profile type,
-  with zone maps skipping row groups outside the window. There is no compaction
-  step and no background rewrite — but also no cross-node deduplication and no
-  cold tier, and the file is single-writer.
+  LidlessEye writes Parquet files and publishes a per-tenant manifest, with
+  DuckDB as the query engine. A query scans only the files overlapping its time
+  window, and zone maps skip row groups inside them. Hourly compaction merges
+  small files; there is no cross-node deduplication.
 - **Scaling.** Pyroscope scales horizontally into microservices. LidlessEye
   scales by running one instance per node (or per tenant group) — which is what
   an eBPF agent needs anyway, since the profiles are node-local.

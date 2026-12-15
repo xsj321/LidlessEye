@@ -33,9 +33,9 @@ tolerations: []
 affinity: {}
 
 server:
-  # DuckDB takes an exclusive lock on each tenant database file. Two replicas
-  # sharing a PVC would fail at startup, so the Deployment uses `Recreate` and
-  # this must stay 1. Scale by sharding tenants across independent deployments.
+  # A single writer avoids two servers racing on the same tenant's manifest
+  # during a rollout, so the Deployment uses `Recreate` and this must stay 1.
+  # Scale by sharding tenants across independent deployments.
   replicaCount: 1
 
   service:
@@ -43,10 +43,8 @@ server:
     port: 4040
     annotations: {}
 
-  # Retention is enforced by a background task: batches older than this are
-  # deleted, and the estimate of the retained data is trimmed to `maxDisk`.
-  # DuckDB does not shrink the file, so the PVC must be sized for the
-  # high-water mark rather than for `maxDisk` alone.
+  # Retention is enforced by a background task: committed Parquet files older
+  # than this are removed, and oldest files are evicted when `maxDisk` is hit.
   retention: 7d
   maxDisk: 40GB
 
@@ -59,18 +57,13 @@ server:
   queryConcurrency: 4
 
   # Physical storage backend. Neither mode writes a persistent DuckDB file:
-  #   disk - in-memory hot tier + local Parquet finals (default).
-  #   s3   - in-memory hot tier + local staging, uploaded to S3 only after the
-  #          object has been verified readable; the PVC keeps no DuckDB file.
+  #   disk - local Parquet files + manifest (default).
+  #   s3   - Parquet files and manifest in S3, verified before acknowledgement;
+  #          the PVC keeps a local manifest snapshot and spill files.
   # Old values `duckdb` and `parquet` are accepted with a warning and mapped
   # to `disk` / `s3`; existing databases are exported to Parquet on first open.
   storage:
     mode: disk
-    # Maximum data-loss window when a pod is killed before a flush.
-    flushInterval: 10s
-    # How long a local fragment may wait before being merged (and, in s3 mode,
-    # uploaded). Queries read local files inside this window.
-    localTTL: 1h
     # S3-compatible object store, used only when mode=s3. Works with AWS
     # S3 and with MinIO-style servers. For AWS, leave endpoint empty and set
     # urlStyle to "host"; for MinIO use endpoint + urlStyle=path + useSSL=false.

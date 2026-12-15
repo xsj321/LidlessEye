@@ -136,7 +136,7 @@ sudo ./target/release/lidlesseye serve --agent --data-dir ./data
 # 或者用发布镜像（由 deploy/docker/Dockerfile 构建，同一 digest 镜像到
 # ghcr.io/xsj321/lidlesseye）
 docker run --rm -p 4040:4040 -v lidlesseye-data:/var/lib/lidlesseye \
-  docker.io/xsj321/lidlesseye:0.4.65
+  docker.io/xsj321/lidlesseye:0.5.0
 ```
 
 ### 服务端 + agent
@@ -158,7 +158,7 @@ helm install lidlesseye deploy/helm/lidlesseye \
   --set server.auth.enabled=true
 ```
 
-存储默认为每个租户一个 DuckDB 文件。对于数据量大或留存期长的场景，`--set server.storage.mode=parquet` 可切换到分层 Parquet + S3 存储（内存热层 → 本地 Parquet → 每小时归档到 S3，查询通过 DuckDB 零拷贝扫描读回）；凭证和端点在 `server.storage.s3` 下配置。两种模式与完整参数见 [deployment.md](docs/deployment.md)。
+存储为原生 Parquet：每次写入先落地 Parquet 文件并在确认前发布租户 manifest。`server.storage.mode=disk`（默认）将文件保存在 PVC，`s3` 保存到 S3 兼容对象存储。DuckDB 仅作为进程内查询引擎，由所有租户共享；没有持久化 DuckDB 文件、WAL 或内存热层。S3 凭据和端点在 `server.storage.s3` 下配置。两种模式与完整参数见 [deployment.md](docs/deployment.md)。
 
 ## 嵌入自己的程序
 
@@ -282,7 +282,7 @@ cargo fmt --all --check
 
 ## 参与贡献
 
-欢迎提 issue 和 pull request。[CONTRIBUTING.md](CONTRIBUTING.md) 说明了改动必须通过的检查与看板的设计规则；[SECURITY.md](SECURITY.md) 说明如何私下报告安全问题。发布由 tag 驱动 —— `git tag v0.4.65 && git push origin v0.4.65` —— `.github/workflows/release.yml` 会发布说明与 Helm chart。
+欢迎提 issue 和 pull request。[CONTRIBUTING.md](CONTRIBUTING.md) 说明了改动必须通过的检查与看板的设计规则；[SECURITY.md](SECURITY.md) 说明如何私下报告安全问题。发布由 tag 驱动 —— `git tag v0.5.0 && git push origin v0.5.0` —— `.github/workflows/release.yml` 会发布说明与 Helm chart。
 
 ## 许可证
 

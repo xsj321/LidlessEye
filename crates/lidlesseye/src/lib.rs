@@ -109,14 +109,6 @@ pub struct Builder {
     query_concurrency: Option<usize>,
     storage_mode: Option<lidlesseye_core::StorageMode>,
     s3: Option<lidlesseye_core::S3Config>,
-    parquet_local_ttl: Option<Duration>,
-    storage_flush_interval: Option<Duration>,
-    ingest_mode: lidlesseye_core::IngestMode,
-    wal_segment_bytes: Option<u64>,
-    wal_sync_interval_ms: Option<u64>,
-    wal_max_pending_bytes: Option<u64>,
-    wal_segment_age_ms: Option<u64>,
-    wal_converters: Option<usize>,
     auth_token: Option<String>,
     read_only: bool,
     cors: Option<String>,
@@ -159,14 +151,6 @@ impl Default for Builder {
             query_concurrency: None,
             storage_mode: None,
             s3: None,
-            parquet_local_ttl: None,
-            storage_flush_interval: None,
-            ingest_mode: lidlesseye_core::IngestMode::Async,
-            wal_segment_bytes: None,
-            wal_sync_interval_ms: None,
-            wal_max_pending_bytes: None,
-            wal_segment_age_ms: None,
-            wal_converters: None,
             auth_token: None,
             read_only: false,
             cors: None,
@@ -253,51 +237,6 @@ impl Builder {
     /// Configure the S3-compatible store used by Parquet mode.
     pub fn s3(mut self, s3: lidlesseye_core::S3Config) -> Self {
         self.s3 = Some(s3);
-        self
-    }
-
-    /// How long archived Parquet stays on local disk before removal.
-    pub fn parquet_local_ttl(mut self, ttl: Duration) -> Self {
-        self.parquet_local_ttl = Some(ttl);
-        self
-    }
-
-    /// How often the in-memory hot tier is flushed to Parquet. This bounds the
-    /// data-loss window if the process is killed.
-    pub fn storage_flush_interval(mut self, interval: Duration) -> Self {
-        self.storage_flush_interval = Some(interval);
-        self
-    }
-
-    /// Choose how an ingest is acknowledged (`async` writes the segment log and
-    /// answers 202; `sync` waits for the DuckDB commit).
-    pub fn ingest_mode(mut self, mode: lidlesseye_core::IngestMode) -> Self {
-        self.ingest_mode = mode;
-        self
-    }
-
-    /// Segment log size, group-commit interval and backlog cap.
-    pub fn wal(
-        mut self,
-        segment_bytes: Option<u64>,
-        sync_interval_ms: Option<u64>,
-        max_pending_bytes: Option<u64>,
-    ) -> Self {
-        self.wal_segment_bytes = segment_bytes;
-        self.wal_sync_interval_ms = sync_interval_ms;
-        self.wal_max_pending_bytes = max_pending_bytes;
-        self
-    }
-
-    /// How long a segment may stay open before the converter picks it up.
-    pub fn wal_segment_age(mut self, millis: u64) -> Self {
-        self.wal_segment_age_ms = Some(millis);
-        self
-    }
-
-    /// Number of converter threads per tenant.
-    pub fn wal_converters(mut self, count: Option<usize>) -> Self {
-        self.wal_converters = count;
         self
     }
 
@@ -461,14 +400,6 @@ impl Builder {
             query_concurrency: self.query_concurrency,
             storage_mode: self.storage_mode,
             s3: self.s3.clone(),
-            parquet_local_ttl_ns: self.parquet_local_ttl.map(|d| d.as_nanos() as u64),
-            storage_flush_interval_ns: self.storage_flush_interval.map(|d| d.as_nanos() as u64),
-            ingest_mode: self.ingest_mode,
-            wal_segment_bytes: self.wal_segment_bytes,
-            wal_sync_interval_ms: self.wal_sync_interval_ms,
-            wal_max_pending_bytes: self.wal_max_pending_bytes,
-            wal_segment_age_ms: self.wal_segment_age_ms,
-            wal_converters: self.wal_converters,
             auth_token: self.auth_token.clone(),
             tenant_tokens,
             allowed_tenants: self.allowed_tenants.clone(),
@@ -664,7 +595,7 @@ impl LidlessEye {
     /// Ingest a batch of reports, waiting for the commit.
     ///
     /// This is the in-process path used by tests and by callers that want the
-    /// batch ids back; the HTTP listener uses the configurable ingest mode.
+    /// batch ids back; ingest is committed before either path returns.
     pub async fn ingest_many(&self, reports: Vec<Report>) -> Result<Vec<Arc<BatchMeta>>> {
         self.http
             .ingest_committed(&self.tenant, reports)

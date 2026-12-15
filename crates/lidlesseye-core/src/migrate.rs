@@ -50,6 +50,16 @@ pub fn migrate_legacy(root: &Path) -> Result<MigrationStats> {
         if exists == 0 {
             continue;
         }
+        if def.name == "net_edges" {
+            // Older releases predate these trailing columns; give them the
+            // same defaults the current schema uses so readers can bind.
+            conn.execute_batch(
+                "ALTER TABLE net_edges ADD COLUMN IF NOT EXISTS rtt_samples BIGINT DEFAULT 0;\n\
+                 ALTER TABLE net_edges ADD COLUMN IF NOT EXISTS host VARCHAR DEFAULT '';\n\
+                 ALTER TABLE net_edges ADD COLUMN IF NOT EXISTS sql VARCHAR DEFAULT '';",
+            )
+            .map_err(|e| Error::Db(format!("upgrading legacy net_edges columns: {e}")))?;
+        }
         let dir = root.join("parquet").join(def.name);
         std::fs::create_dir_all(&dir)?;
         let mut hours: Vec<i64> = Vec::new();

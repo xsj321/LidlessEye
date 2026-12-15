@@ -164,7 +164,7 @@ Prerequisites: Linux ≥ 5.5 with BTF (`/sys/kernel/btf/vmlinux`), `clang`, root
 # or the published image, which is built from deploy/docker/Dockerfile and
 # mirrored to ghcr.io/xsj321/lidlesseye under the same digest
 docker run --rm -p 4040:4040 -v lidlesseye-data:/var/lib/lidlesseye \
-  docker.io/xsj321/lidlesseye:0.4.65
+  docker.io/xsj321/lidlesseye:0.5.0
 ```
 
 ### Server and agents
@@ -186,18 +186,19 @@ helm install lidlesseye deploy/helm/lidlesseye \
   --set server.auth.enabled=true
 ```
 
-Storage defaults to one DuckDB file per tenant. For large or long-lived
-datasets, `--set server.storage.mode=parquet` switches the server to tiered
-Parquet objects in S3 (memory hot tier → local Parquet → hourly S3 archive,
-read back through zero-copy DuckDB scans); credentials and endpoint are set
-under `server.storage.s3`. Both modes and the full option list are documented
-in [deployment.md](docs/deployment.md).
+Storage is Parquet-native: every ingest writes Parquet files and publishes a
+per-tenant manifest before it is acknowledged. `server.storage.mode=disk`
+(default) keeps the files on the PVC; `s3` stores them in an S3-compatible
+bucket. DuckDB is only the in-process query engine, shared by all tenants;
+there is no persistent DuckDB database file, WAL, or memory hot tier. S3
+credentials and endpoint are set under `server.storage.s3`. Both modes and the
+full option list are documented in [deployment.md](docs/deployment.md).
 
 ## Embed it
 
 ```toml
 [dependencies]
-lidlesseye = "0.4"
+lidlesseye = "0.5"
 ```
 
 ```rust
@@ -318,7 +319,7 @@ The browser test seeds two tenants and fails on any console error, so a renderin
 Issues and pull requests are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) lists the
 gates a change has to pass and the design rules the dashboard is held to;
 [SECURITY.md](SECURITY.md) explains how to report a vulnerability privately.
-Releases are tag-driven — `git tag v0.4.65 && git push origin v0.4.65` — and the
+Releases are tag-driven — `git tag v0.5.0 && git push origin v0.5.0` — and the
 workflow in `.github/workflows/release.yml` publishes the notes and the chart.
 
 ## License

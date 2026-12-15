@@ -37,7 +37,7 @@ enum Command {
     Collect(CollectArgs),
     /// Import reports from files or stdin.
     Ingest(IngestArgs),
-    /// Flush a running server's tenant hot tier to Parquet (manual RPO control).
+    /// Compact a running server's tenant Parquet files (manual maintenance).
     Flush(FlushArgs),
     /// Inspect a data directory from the terminal.
     Query(QueryArgs),
@@ -77,30 +77,7 @@ struct ServeArgs {
     /// process keep answering `/api/v1/health` while a wide scan runs.
     #[arg(long, env = "LIDLESSEYE_QUERY_CONCURRENCY", default_value = "4")]
     query_concurrency: usize,
-    /// How an ingest is acknowledged: `async` writes it to the segment log and
-    /// answers 202, `sync` waits for the DuckDB commit (useful for tests and
-    /// ad-hoc `curl` uploads that query immediately).
-    #[arg(long, env = "LIDLESSEYE_INGEST_MODE", default_value = "async")]
-    ingest_mode: String,
-    /// Roll the active segment log file at this many bytes.
-    #[arg(long, env = "LIDLESSEYE_WAL_SEGMENT_BYTES")]
-    wal_segment_bytes: Option<u64>,
-    /// Group-commit interval for the segment log, in milliseconds. This is the
-    /// maximum data loss on an unclean shutdown.
-    #[arg(long, env = "LIDLESSEYE_WAL_SYNC_MS", default_value = "100")]
-    wal_sync_ms: u64,
-    /// Refuse uploads once this many bytes of segment log are unconverted.
-    #[arg(long, env = "LIDLESSEYE_WAL_MAX_PENDING_BYTES")]
-    wal_max_pending_bytes: Option<u64>,
-    /// Seal the active segment once it is this old (milliseconds), so a quiet
-    /// tenant's last upload becomes queryable without waiting for the next one.
-    #[arg(long, env = "LIDLESSEYE_WAL_SEGMENT_AGE_MS", default_value = "2000")]
-    wal_segment_age_ms: u64,
-    /// Converter threads per tenant (default: half the cores, at most four).
-    /// DuckDB appends do not conflict, so these run in parallel.
-    #[arg(long, env = "LIDLESSEYE_WAL_CONVERTERS")]
-    wal_converters: Option<usize>,
-    /// Physical storage backend: `disk` (in-memory hot tier + local Parquet,
+    /// Physical storage backend: `disk` (local Parquet,
     /// default) or `s3` (same hot tier, verified S3 archive). Legacy values
     /// `duckdb` and `parquet` are mapped with a warning; migrate old data first.
     #[arg(long, env = "LIDLESSEYE_STORAGE_MODE", default_value = "disk")]
@@ -129,14 +106,6 @@ struct ServeArgs {
     /// S3 URL style: `path` (MinIO) or `host` (AWS).
     #[arg(long, env = "LIDLESSEYE_S3_URL_STYLE")]
     s3_url_style: Option<String>,
-    /// How long compacted Parquet stays local before S3 upload/removal
-    /// (`1h` by default; shorter values are useful for testing).
-    #[arg(long, env = "LIDLESSEYE_PARQUET_LOCAL_TTL")]
-    parquet_local_ttl: Option<String>,
-    /// How often the in-memory hot tier is flushed to Parquet. This is the
-    /// maximum data-loss window if the process is killed (`10s` by default).
-    #[arg(long, env = "LIDLESSEYE_FLUSH_INTERVAL", default_value = "10s")]
-    flush_interval: String,
     #[arg(long, env = "LIDLESSEYE_AUTH_TOKEN")]
     auth_token: Option<String>,
     /// Bind a bearer token to a tenant: `--tenant-token <token>=<tenant>`
@@ -288,12 +257,12 @@ struct IngestArgs {
 
 #[derive(Debug, Args)]
 struct FlushArgs {
-    /// Running LidlessEye server whose hot tier should be flushed.
+    /// Running LidlessEye server whose tenant Parquet should be compacted.
     #[arg(long, env = "LIDLESSEYE_SERVER")]
     server: String,
     #[arg(long, env = "LIDLESSEYE_AUTH_TOKEN")]
     auth_token: Option<String>,
-    /// Tenant whose hot tier should be flushed.
+    /// Tenant whose Parquet files should be compacted.
     #[arg(long, default_value = "default")]
     tenant: String,
     /// Header the server reads the tenant from.
@@ -425,12 +394,6 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
             use_ssl: args.s3_use_ssl,
             url_style: args.s3_url_style.clone(),
         });
-    let parquet_local_ttl = match &args.parquet_local_ttl {
-        Some(value) => Some(parse_duration(value)?),
-        None => None,
-    };
-    let flush_interval = parse_duration(&args.flush_interval)?;
-
     let mut builder = Builder::new()
         .data_dir(&args.data_dir)
         .listen(&args.listen)
@@ -443,10 +406,6 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
     if let Some(s3) = s3 {
         builder = builder.s3(s3);
     }
-    if let Some(ttl) = parquet_local_ttl {
-        builder = builder.parquet_local_ttl(ttl);
-    }
-    builder = builder.storage_flush_interval(flush_interval);
     builder = builder
         .auth_token(args.auth_token.clone())
         .cors(args.cors.clone())
@@ -464,19 +423,7 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
         .collect_netmap(!args.no_netmap)
         .tenant(args.tenant)
         .tenant_header(args.tenant_header)
-        .max_tenants(args.max_tenants)
-        .ingest_mode(match args.ingest_mode.to_ascii_lowercase().as_str() {
-            "async" => lidlesseye::core::IngestMode::Async,
-            "sync" => lidlesseye::core::IngestMode::Sync,
-            other => bail!("unknown --ingest-mode `{other}`; expected `async` or `sync`"),
-        })
-        .wal(
-            args.wal_segment_bytes,
-            Some(args.wal_sync_ms),
-            args.wal_max_pending_bytes,
-        )
-        .wal_segment_age(args.wal_segment_age_ms)
-        .wal_converters(args.wal_converters);
+        .max_tenants(args.max_tenants);
     for (token, tenant) in args.tenant_tokens {
         builder = builder.tenant_token(token, tenant);
     }
@@ -902,13 +849,8 @@ async fn ingest(args: IngestArgs) -> anyhow::Result<()> {
             );
             count += 1;
         }
-        // This process owns the in-memory hot tier. Without a flush before it
-        // exits, the imported reports would exist only in the heap and a later
-        // `query`/`flush` process would open an empty store. A CLI import must
-        // be durable when it returns.
-        let moved = store.flush_hot()?;
         println!(
-            "imported {count} reports into {} as tenant `{tenant}` and flushed {moved} rows to Parquet",
+            "imported {count} reports into {} as tenant `{tenant}` (Parquet written)",
             dir.display()
         );
         return Ok(());
@@ -1017,9 +959,10 @@ async fn flush(args: FlushArgs) -> anyhow::Result<()> {
     if let Some(token) = &args.auth_token {
         request = request.bearer_auth(token);
     }
-    let response = request.send().await.with_context(|| {
-        format!("failed to reach {url}; the hot tier lives in the server process, not on disk")
-    })?;
+    let response = request
+        .send()
+        .await
+        .with_context(|| format!("failed to reach {url}; is the server running?"))?;
     let status = response.status();
     let body = response.text().await.unwrap_or_default();
     if !status.is_success() {
@@ -1028,8 +971,10 @@ async fn flush(args: FlushArgs) -> anyhow::Result<()> {
     let value: serde_json::Value = serde_json::from_str(&body)
         .with_context(|| format!("flush returned invalid JSON: {body}"))?;
     println!(
-        "flushed {} rows from tenant `{}` to Parquet",
-        value["rows"].as_u64().unwrap_or(0),
+        "compacted tenant `{}`: merged {} files into {}, reclaimed {} bytes",
+        value["files_merged"].as_u64().unwrap_or(0),
+        value["files_written"].as_u64().unwrap_or(0),
+        value["bytes_reclaimed"].as_u64().unwrap_or(0),
         id
     );
     Ok(())

@@ -86,11 +86,6 @@ fn serve_env(args: &[&str], env: &[(&str, &str)]) -> Serving {
             "0",
             "--max-disk",
             "0",
-            // These tests assert on the write that precedes the query, so they
-            // need the commit-before-answer mode. The asynchronous default is
-            // covered by the server's own HTTP tests.
-            "--ingest-mode",
-            "sync",
         ])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -445,7 +440,7 @@ fn serve_answers_over_a_real_socket() {
 }
 
 #[test]
-fn flush_command_flushes_the_server_hot_tier() {
+fn flush_command_compacts_tenant_parquet() {
     let dir = temp_dir("flush");
     let server = serve(&["--data-dir", dir.join("data").to_str().unwrap()]);
     let base = server.base_url.clone();
@@ -486,11 +481,7 @@ fn flush_command_flushes_the_server_hot_tier() {
         out.stdout,
         out.stderr
     );
-    assert!(
-        out.stdout.contains("flushed ") && out.stdout.contains("rows"),
-        "{}",
-        out.stdout
-    );
+    assert!(out.stdout.contains("compacted tenant"), "{}", out.stdout);
 
     let query = run(
         &[

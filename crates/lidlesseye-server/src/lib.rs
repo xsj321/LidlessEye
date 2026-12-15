@@ -392,11 +392,11 @@ impl QueryGuard {
 }
 
 /// What an ingest call did.
+///
+/// Every successful ingest writes Parquet and publishes the manifest before
+/// returning, so there is no queued variant any more.
 #[derive(Debug, Clone)]
 pub enum IngestOutcome {
-    /// Written to the segment log; the converter will turn it into Parquet.
-    Queued(lidlesseye_core::wal::Appended),
-    /// Committed to DuckDB before returning.
     Committed(Vec<Arc<BatchMeta>>),
 }
 
@@ -457,10 +457,8 @@ impl AppState {
 
     /// Persist several reports of one tenant.
     ///
-    /// In [`IngestMode::Async`] the upload goes to the segment log and the
-    /// answer is `Queued` the moment it is written — no DuckDB, no queue, no
-    /// writer latency. In [`IngestMode::Sync`] it is committed before the
-    /// answer, which is what tests and ad-hoc `curl` uploads need.
+    /// Native storage has no write-ahead log: the Parquet files are written
+    /// and the catalog is published before this returns.
     pub async fn ingest_many(
         &self,
         tenant: &TenantId,
@@ -469,44 +467,18 @@ impl AppState {
         self.ingest_many_with(tenant, reports, false).await
     }
 
-    /// [`AppState::ingest_many`], optionally waiting for the `fsync`.
-    ///
-    /// `durable` is what `?sync=1` asks for: the upload is already accepted
-    /// either way, but a caller that is about to kill the process — a test, a
-    /// script, a pprof push — can ask for the bytes to be on the platter first.
+    /// [`AppState::ingest_many`]. `durable` is kept for API compatibility:
+    /// every successful native ingest is already durable.
     pub async fn ingest_many_with(
         &self,
         tenant: &TenantId,
         reports: Vec<Report>,
-        durable: bool,
+        _durable: bool,
     ) -> Result<IngestOutcome, ApiError> {
         if self.inner.cfg.read_only {
             return Err(ApiError::forbidden("server is read-only"));
         }
         let store = self.writable_tenant_async(tenant).await?;
-        if store.config().ingest_mode == lidlesseye_core::IngestMode::Async {
-            // One encoded append; the fsync happens on its own thread. Only the
-            // log is touched, so a flush or a merge can no longer delay an
-            // agent's upload.
-            let appended = tokio::task::spawn_blocking(move || {
-                let appended = store.append_durable(&reports)?;
-                if durable {
-                    let appended = lidlesseye_core::wal::Appended {
-                        synced: store.await_durable(&appended, std::time::Duration::from_secs(5)),
-                        ..appended
-                    };
-                    return Ok::<_, lidlesseye_core::Error>(appended);
-                }
-                Ok(appended)
-            })
-            .await
-            .map_err(|err| ApiError::internal(format!("ingest task failed: {err}")))??;
-            self.inner
-                .metrics
-                .ingest_reports
-                .fetch_add(appended.reports as u64, Ordering::Relaxed);
-            return Ok(IngestOutcome::Queued(appended));
-        }
         self.ingest_committed_with(store, tenant, reports)
             .await
             .map(IngestOutcome::Committed)
@@ -609,7 +581,13 @@ impl AppState {
                 .ingest_errors
                 .fetch_add(errors.len() as u64, Ordering::Relaxed);
             if metas.is_empty() {
-                return Err(ApiError::bad_request(errors.join("; ")));
+                // Ingest can fail because the object store or the Parquet write
+                // is unavailable. That is transient and retryable, not a
+                // malformed client request.
+                return Err(ApiError::unavailable(format!(
+                    "ingest was not committed: {}",
+                    errors.join("; ")
+                )));
             }
             warn!(
                 rejected = errors.len(),
@@ -699,21 +677,13 @@ impl LidlessEye {
             duckdb_memory_limit: cfg.duckdb_memory_limit.clone(),
             storage_mode: cfg.storage_mode.unwrap_or_default(),
             s3: cfg.s3.clone(),
-            parquet_local_ttl_ns: cfg.parquet_local_ttl_ns,
-            flush_interval_ns: cfg.storage_flush_interval_ns,
             // Match the pool to the read-slot cap: a larger pool would just
             // queue on the semaphore instead, a smaller one would make the
             // semaphore pointless.
             read_connections: cfg.query_concurrency(),
-            ingest_mode: cfg.ingest_mode,
-            wal_segment_bytes: cfg.wal_segment_bytes,
-            wal_sync_interval_ms: cfg.wal_sync_interval_ms,
-            wal_max_pending_bytes: cfg.wal_max_pending_bytes,
-            wal_segment_age_ms: cfg.wal_segment_age_ms,
-            // The per-tenant cap moves into the store so the converter can
-            // enforce it in one batch instead of one query per report.
+            // Per-tenant series limits are enforced by the server before an
+            // upload is passed to the store.
             max_series: None,
-            wal_converters: cfg.wal_converters,
         };
         let registry = TenantStore::open_with_limits(
             &cfg.data_dir,
@@ -1008,14 +978,10 @@ impl LidlessEye {
         // Only the lease holder maintains storage; a standby keeps its readers
         // warm and refuses writes, so the two can never rotate the same files.
         let lease_for_tasks = inner_lease.clone();
-        let flush_interval = cfg
-            .storage_flush_interval_ns
-            .map(Duration::from_nanos)
-            .unwrap_or(Duration::from_secs(10));
         let compact_interval = cfg
             .prune_interval
-            .min(Duration::from_secs(10))
-            .min(flush_interval);
+            .min(Duration::from_secs(60))
+            .max(Duration::from_secs(1));
         let compact = tokio::spawn(async move {
             let mut ticker = tokio::time::interval(compact_interval.max(Duration::from_secs(1)));
             ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);

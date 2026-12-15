@@ -9,8 +9,15 @@
 
 use std::collections::HashMap;
 
+#[cfg(target_os = "linux")]
 use lidlesseye_ebpf::goheap::GoHeap;
 
+#[cfg(not(target_os = "linux"))]
+fn main() {
+    eprintln!("the goheap example reads /proc and is only available on Linux");
+}
+
+#[cfg(target_os = "linux")]
 fn main() {
     let wanted: Vec<u32> = std::env::args()
         .skip(1)
@@ -65,6 +72,7 @@ fn main() {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn pids() -> Vec<u32> {
     let mut out = Vec::new();
     let Ok(dir) = std::fs::read_dir("/proc") else {

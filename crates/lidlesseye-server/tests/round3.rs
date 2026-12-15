@@ -58,7 +58,10 @@ fn deep_report(service: &str, per_stack: u64, stacks: usize) -> serde_json::Valu
 // volume
 // ---------------------------------------------------------------------------
 
-/// 2000 individual ingest requests: a year of a 99 Hz sampler on a small fleet.
+/// 2000 reports uploaded in batches: a year of a 99 Hz sampler on a small
+/// fleet, where agents flush a handful of reports per request. Native ingest
+/// is durable before acknowledging, so one report per request is dominated by
+/// one Parquet/catalog commit per sample instead of the upload volume.
 #[tokio::test]
 async fn ingest_throughput_holds_up() {
     let dir = tempfile::tempdir().unwrap();
@@ -66,21 +69,28 @@ async fn ingest_throughput_holds_up() {
 
     let started = Instant::now();
     let mut accepted = 0usize;
-    for i in 0..2_000u64 {
+    const BATCH: usize = 50;
+    for request in 0..(2_000 / BATCH) {
+        let reports: Vec<serde_json::Value> = (0..BATCH)
+            .map(|i| {
+                let index = (request * BATCH + i) as u64;
+                deep_report("bulk", 10_000 + index, 4)
+            })
+            .collect();
         let (status, body) = call(
             &app,
             "POST",
             "/ingest",
-            Some(deep_report("bulk", 10_000 + i, 4)),
+            Some(json!({ "reports": reports })),
             &[],
         )
         .await;
-        assert_eq!(status, StatusCode::OK, "request {i}: {body}");
-        accepted += 1;
+        assert_eq!(status, StatusCode::OK, "request {request}: {body}");
+        accepted += body["accepted"].as_u64().unwrap() as usize;
     }
     let elapsed = started.elapsed();
     println!(
-        "ingest: {accepted} requests in {elapsed:?} ({:.0}/s)",
+        "ingest: {accepted} reports in {elapsed:?} ({:.0} reports/s)",
         accepted as f64 / elapsed.as_secs_f64()
     );
     assert_eq!(accepted, 2_000);
@@ -460,9 +470,6 @@ async fn the_disk_cap_evicts_oldest_first() {
                 );
             }
             store.append(&builder.finish()).unwrap();
-            // Each flush is one eviction unit. Flushing once at the end would
-            // make a single oversized generation that the cap must drop whole.
-            store.flush_hot().unwrap();
         }
         assert_eq!(store.stats().batch_count, 20);
         // The cap is applied to committed Parquet files, so measure the bytes
@@ -596,7 +603,6 @@ async fn unrelated_files_in_the_data_dir_are_ignored() {
     )
     .unwrap();
     assert_eq!(fg.total, 777);
-    store.flush_hot().unwrap();
 
     let reopened = TenantStore::open(dir.path(), StoreConfig::new(dir.path())).unwrap();
     let store = reopened.open_tenant(&tenant).unwrap();

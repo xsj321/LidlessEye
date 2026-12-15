@@ -84,18 +84,18 @@ pod/span data.
 
 ## `POST /api/v1/flush`
 
-Flush the caller tenant's in-memory hot tier into Parquet before the configured
-`--flush-interval` elapses. The hot tier lives in the server process, so this is
-a server endpoint rather than a filesystem operation. The CLI equivalent is
-`lidlesseye flush --server <url> --tenant <id>`.
+There is no in-memory hot tier to flush: ingest writes Parquet and publishes
+the manifest before returning. This endpoint is kept for clients that call it;
+it runs a compaction pass for the caller tenant and reports how many small
+files were merged.
 
 ```json
-{ "tenant": "default", "rows": 128, "mode": "disk" }
+{ "tenant": "default", "rows": 0, "mode": "disk",
+  "files_merged": 2, "files_written": 1, "bytes_reclaimed": 4096 }
 ```
 
-`rows` counts all hot rows moved by the flush (batches, samples, frames and
-dictionary rows). The endpoint uses the same authentication, tenant header and
-read-only check as `/ingest`.
+The endpoint uses the same authentication, tenant header and read-only check as
+`/ingest`.
 
 ## Time ranges
 
@@ -453,7 +453,7 @@ Reading this endpoint never creates a tenant; the first write does.
 
 ```json
 {
-  "version": "0.4.65",
+  "version": "0.5.0",
   "tenant": "acme",
   "uptime_seconds": 812,
   "store": { "batch_count": 480, "total_bytes": 8416712,
@@ -472,24 +472,22 @@ Every counter here belongs to the caller's tenant. Process-wide totals are on
 must not be able to read another tenant's ingest volume. `tenants` and
 `uptime_seconds` are the only process-level numbers, and neither is sensitive.
 
-Inside `store`, `total_bytes` is the physical footprint of the tenant's
-database on disk — the database file plus its `.wal` — and `logical_bytes` is
-`SUM(batches.bytes)`, the estimated size of the data still retained. They
-diverge after retention or eviction: DuckDB frees rows inside existing row
-groups without shrinking the file, so `total_bytes` stays at its high-water
-mark while `logical_bytes` falls. They also diverge in the other direction
-right after a burst of ingest, when the rows are still in the write-ahead log.
-The disk cap is enforced against `logical_bytes`; use `total_bytes` for actual
-volume provisioning.
+Inside `store`, `total_bytes` is the physical size of the tenant's committed
+Parquet files reported by the manifest (local files in `disk` mode, uploaded
+objects in `s3` mode), and `logical_bytes` is `SUM(batches.bytes)`, the
+estimated size of the retained data. Retention and eviction remove whole files
+and update the manifest, so both counters track what is actually stored; the
+disk cap is enforced against `logical_bytes` and oldest files are evicted
+first.
 
 ## Operations
 
 | Endpoint | Response |
 | --- | --- |
-| `GET /api/v1/health` | `{"status":"ok","version":"0.4.65","uptime_seconds":42}`, always 200 |
+| `GET /api/v1/health` | `{"status":"ok","version":"0.5.0","uptime_seconds":42}`, always 200 |
 | `GET /api/v1/ready` | `204` when the store holds no batches yet, `200` otherwise — both mean "ready to serve" |
 | `GET /api/v1/stats` | store counters (batches, physical/logical bytes, value, earliest/latest), series count, tenant count, and ingest/query counters — all for the caller's tenant |
-| `GET /api/v1/version` | `{"name":"lidlesseye","version":"0.4.65","multi_tenant":true,"tenant_header":"X-Scope-OrgID"}` |
+| `GET /api/v1/version` | `{"name":"lidlesseye","version":"0.5.0","multi_tenant":true,"tenant_header":"X-Scope-OrgID"}` |
 | `GET /metrics` | Prometheus text format |
 
 ### Metrics

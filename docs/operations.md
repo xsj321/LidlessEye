@@ -14,9 +14,10 @@ cost us time, it is written down here rather than left for the next person.
 | `le-disk-lidlesseye` Service | ClusterIP | Write traffic may go to either replica (307 redirects) |
 | `le-disk-lidlesseye-read` Service | ClusterIP | Read-only replica only |
 
-One PersistentVolumeClaim holds the WAL segments and the Parquet files. Both
-replicas mount it, which is what makes the lease file (`<data-dir>/active.lease`)
-meaningful: they can see each other's claim.
+One PersistentVolumeClaim holds the Parquet files and the tenant manifests in
+`disk` mode (in `s3` mode the PVC only holds the local manifest snapshot and
+spill/cache files). Both replicas mount it, which is what makes the lease file
+(`<data-dir>/active.lease`) meaningful: they can see each other's claim.
 
 ## 2. Install
 
@@ -87,11 +88,10 @@ understand newer Parquet columns.
 
 What is irreplaceable, in order:
 
-1. `<data-dir>/tenants/<t>/tenants/<t>/parquet/` — every committed sample.
-2. `<data-dir>/tenants/<t>/…/wal/` — the segments not yet converted. Losing these
-   costs up to one conversion cycle.
-3. `<data-dir>/directives.json`, `profiling-directives.json` — which workloads a
-   human switched a reader on for. Small, and tedious to reconstruct.
+1. `<data-dir>/tenants/<t>/manifest.json` and
+   `<data-dir>/tenants/<t>/parquet/` - the manifest and every committed sample.
+2. `<data-dir>/tenants/<t>/directives.json`, `profiling-directives.json` - which
+   workloads a human switched a reader on for. Small, and tedious to reconstruct.
 
 `active.lease` and `cache/` are not worth backing up.
 
@@ -103,8 +103,9 @@ kubectl -n disk exec deploy/le-disk-lidlesseye -- \
   tar -C /var/lib/lidlesseye -czf - tenants default-tenant-id > backup.tgz
 ```
 
-In `--storage-mode s3` the Parquet files are already remote and only the WAL
-window is local, so backing up the bucket is enough.
+In `--storage-mode s3` the Parquet files and the remote manifest are already in
+the bucket, so backing up the bucket is enough; the local manifest snapshot is
+only a read cache.
 
 **Restore**
 
@@ -142,8 +143,9 @@ where queries keep answering while the database quietly shrinks.
 | `GET /api/v1/role` | API | `{holder, active, fence, lease_file}` |
 | `GET /api/v1/capabilities` | API | Per reader: state, pods, attached processes |
 
-Expected RPO/RTO with two replicas: RPO is one flush interval (10 s, the WAL on
-the shared volume replays it); RTO is `TTL + TICK ≈ 10–13 s`.
+An acknowledged ingest is already durable: Parquet files and the manifest are
+published before the response. With two replicas, RPO is zero for acknowledged
+writes; RTO is `TTL + TICK` (about 10-13 s) for lease takeover.
 
 ## 6. Troubleshooting
 

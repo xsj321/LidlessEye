@@ -254,12 +254,7 @@ pub async fn ingest(
 
     let count = reports.len();
     let samples: usize = reports.iter().map(|r| r.stacks.len()).sum();
-    let want_durable = params
-        .get("sync")
-        .is_some_and(|value| matches!(value, "1" | "true" | "yes"));
-    let outcome = state
-        .ingest_many_with(&caller.tenant, reports, want_durable)
-        .await?;
+    let outcome = state.ingest_many(&caller.tenant, reports).await?;
     // Only now is the batch really in: a failure above leaves the id unclaimed,
     // so the agent's spool can still deliver it later.
     if let Some(batch) = headers
@@ -274,47 +269,25 @@ pub async fn ingest(
         .ingest_bytes
         .fetch_add(body.len() as u64, Ordering::Relaxed);
 
-    // `202 Accepted` is the honest status for the asynchronous path: the data
-    // is on stable storage (within the group-commit window) but not yet
-    // queryable, because the converter has not written its Parquet file. The
-    // segment name and `durable` flag let a client tell the two apart.
-    let (status, body) = match outcome {
-        crate::IngestOutcome::Queued(appended) => (
-            StatusCode::ACCEPTED,
-            json!({
-                "accepted": count,
-                "samples": samples,
-                "bytes": body.len(),
-                "format": format,
-                "tenant": caller.tenant.to_string(),
-                "queued": true,
-                "segment": format!("seg-{:012}", appended.segment),
-                "durable": appended.synced,
-                "rejected": rejected,
-            }),
-        ),
-        crate::IngestOutcome::Committed(metas) => {
-            let batch_ids: Vec<String> = metas
-                .iter()
-                .map(|m| format!("batch-{}", m.batch_id))
-                .collect();
-            (
-                StatusCode::OK,
-                json!({
-                    "accepted": count,
-                    "batches": batch_ids.len(),
-                    "samples": samples,
-                    "bytes": body.len(),
-                    "format": format,
-                    "tenant": caller.tenant.to_string(),
-                    "queued": false,
-                    "ids": batch_ids,
-                    "rejected": rejected,
-                }),
-            )
-        }
-    };
-    Ok((status, Json(body)).into_response())
+    // Every successful ingest is already written to Parquet and published in
+    // the catalog before it returns, so the response is always an immediate 200.
+    let crate::IngestOutcome::Committed(metas) = outcome;
+    let batch_ids: Vec<String> = metas
+        .iter()
+        .map(|m| format!("batch-{}", m.batch_id))
+        .collect();
+    let body = json!({
+        "accepted": count,
+        "batches": batch_ids.len(),
+        "samples": samples,
+        "bytes": body.len(),
+        "format": format,
+        "tenant": caller.tenant.to_string(),
+        "queued": false,
+        "ids": batch_ids,
+        "rejected": rejected,
+    });
+    Ok((StatusCode::OK, Json(body)).into_response())
 }
 
 fn bad_payload(err: lidlesseye_core::Error) -> ApiError {
@@ -323,10 +296,10 @@ fn bad_payload(err: lidlesseye_core::Error) -> ApiError {
 
 /// `POST /api/v1/flush`
 ///
-/// Move the caller tenant's in-memory hot tier to local Parquet before the
-/// configured cadence. The hot tier belongs to the running server process, so
-/// this must be a server endpoint: opening the data directory in another
-/// process would only create a second, empty hot tier.
+/// There is no in-memory hot tier to flush: ingest has already written and
+/// published Parquet. The endpoint is kept for clients that call it, triggers
+/// one compaction pass for the caller tenant, and reports how many small files
+/// were merged.
 pub async fn flush(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -334,14 +307,18 @@ pub async fn flush(
     let caller = state.authorize(&headers)?;
     let store = state.writable_tenant_async(&caller.tenant).await?;
     let mode = store.config().storage_mode.canonical().as_str().to_string();
-    let rows = tokio::task::spawn_blocking(move || store.flush_durable())
+    let now = lidlesseye_core::now_ns();
+    let stats = tokio::task::spawn_blocking(move || store.compact(now))
         .await
         .map_err(|err| ApiError::internal(format!("flush task failed: {err}")))?
         .map_err(ApiError::from)?;
     Ok(Json(json!({
         "tenant": caller.tenant.to_string(),
-        "rows": rows,
+        "rows": 0,
         "mode": mode,
+        "files_merged": stats.files_merged,
+        "files_written": stats.files_written,
+        "bytes_reclaimed": stats.bytes_reclaimed,
     }))
     .into_response())
 }
@@ -950,28 +927,6 @@ pub async fn metrics(State(state): State<AppState>) -> Response {
     let registry = state.registry();
     let ids = registry.tenant_ids();
     let store = registry.total_stats();
-    // Ingest health is a backlog, not a queue: the log holds what the converter
-    // has not written yet, and `convert_failures` is the only signal that it is
-    // stuck rather than busy.
-    let mut pending_bytes = 0u64;
-    let mut pending_segments = 0u64;
-    let mut converted_segments = 0u64;
-    let mut converted_reports = 0u64;
-    let mut convert_nanos = 0u64;
-    let mut convert_failures = 0u64;
-    for id in &ids {
-        let Some(loaded) = registry.loaded_tenant(id) else {
-            continue;
-        };
-        let (bytes, segments) = loaded.wal_stats();
-        pending_bytes += bytes;
-        pending_segments += segments as u64;
-        let (segments, reports, nanos, failures) = loaded.convert_stats();
-        converted_segments += segments;
-        converted_reports += reports;
-        convert_nanos += nanos;
-        convert_failures += failures;
-    }
     let cache = state.inner.cache.stats();
     let fsck = state.inner.fsck.last();
     let extra = vec![
@@ -979,27 +934,6 @@ pub async fn metrics(State(state): State<AppState>) -> Response {
         ("lidlesseye_storage_bytes", store.total_bytes.to_string()),
         ("lidlesseye_stored_value", store.total_value.to_string()),
         ("lidlesseye_tenants", ids.len().to_string()),
-        ("lidlesseye_ingest_log_bytes", pending_bytes.to_string()),
-        (
-            "lidlesseye_ingest_log_segments",
-            pending_segments.to_string(),
-        ),
-        (
-            "lidlesseye_ingest_converted_segments_total",
-            converted_segments.to_string(),
-        ),
-        (
-            "lidlesseye_ingest_converted_reports_total",
-            converted_reports.to_string(),
-        ),
-        (
-            "lidlesseye_ingest_convert_nanos_total",
-            convert_nanos.to_string(),
-        ),
-        (
-            "lidlesseye_ingest_convert_failures_total",
-            convert_failures.to_string(),
-        ),
         // Replica role and cache/fsck state: the three things an operator
         // cannot otherwise see without opening the JSON endpoints by hand.
         (

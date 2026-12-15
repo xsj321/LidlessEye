@@ -114,15 +114,17 @@ fn check_tenant(base: &Path, tenant: &str, present: &mut BTreeSet<String>) -> Te
         tenant: tenant.to_string(),
         ..Default::default()
     };
-    // The layout nests the tenant twice: `<data>/tenants/<id>/tenants/<id>/parquet`.
-    // The outer directory is the registry's bookkeeping, the inner one is the
-    // store's own tree, and only the inner one holds files.
-    let root = base
+    // Current layout: `<data>/tenants/<id>/parquet/<table>/<id>.parquet`.
+    // Older releases partitioned under `hour=*` directories; both are scanned
+    // so a tenant that still has hour-partitioned files stays visible.
+    let current = base.join("tenants").join(tenant).join("parquet");
+    let legacy = base
         .join("tenants")
         .join(tenant)
         .join("tenants")
         .join(tenant)
         .join("parquet");
+    let root = if current.is_dir() { current } else { legacy };
     let tables = match std::fs::read_dir(&root) {
         Ok(entries) => entries,
         Err(_) => return check,
@@ -132,51 +134,68 @@ fn check_tenant(base: &Path, tenant: &str, present: &mut BTreeSet<String>) -> Te
         if !table_path.is_dir() {
             continue;
         }
-        let hours = match std::fs::read_dir(&table_path) {
-            Ok(entries) => entries,
-            Err(_) => continue,
-        };
-        for hour in hours.flatten() {
-            let hour_path = hour.path();
-            let name = hour_path
-                .file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .into_owned();
-            if !hour_path.is_dir() || !name.starts_with("hour=") {
-                continue;
-            }
-            let mut in_hour = 0usize;
-            let files = match std::fs::read_dir(&hour_path) {
-                Ok(entries) => entries,
-                Err(_) => continue,
-            };
-            for file in files.flatten() {
-                let path = file.path();
-                if path.extension().and_then(|ext| ext.to_str()) != Some("parquet") {
+        // Legacy hour directories: count them and notice empty ones. Native
+        // files live directly in the table directory and are picked up by the
+        // recursive scan below.
+        if let Ok(hours) = std::fs::read_dir(&table_path) {
+            for hour in hours.flatten() {
+                let hour_path = hour.path();
+                let name = hour_path
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned();
+                if !hour_path.is_dir() || !name.starts_with("hour=") {
                     continue;
                 }
-                in_hour += 1;
-                check.files += 1;
-                let size = file.metadata().map(|meta| meta.len()).unwrap_or(0);
-                check.bytes += size;
-                if !is_parquet(&path) {
-                    check.unreadable.push(relative(&path, base));
+                let mut in_hour = 0usize;
+                if let Ok(files) = std::fs::read_dir(&hour_path) {
+                    for file in files.flatten() {
+                        if file.path().extension().and_then(|ext| ext.to_str()) == Some("parquet") {
+                            in_hour += 1;
+                        }
+                    }
                 }
-                present.insert(relative(&path, base));
+                if in_hour == 0 {
+                    check.empty_hours.push(format!(
+                        "{}/{}",
+                        table_path.file_name().unwrap_or_default().to_string_lossy(),
+                        name
+                    ));
+                } else {
+                    check.hours += 1;
+                }
             }
-            if in_hour == 0 {
-                check.empty_hours.push(format!(
-                    "{}/{}",
-                    table_path.file_name().unwrap_or_default().to_string_lossy(),
-                    name
-                ));
-            } else {
-                check.hours += 1;
+        }
+        let mut files = Vec::new();
+        collect_parquet_files(&table_path, &mut files);
+        for path in files {
+            check.files += 1;
+            let size = std::fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0);
+            check.bytes += size;
+            let relative_path = relative(&path, base);
+            if !is_parquet(&path) {
+                check.unreadable.push(relative_path.clone());
             }
+            present.insert(relative_path);
         }
     }
     check
+}
+
+fn collect_parquet_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(_) => return,
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            collect_parquet_files(&path, out);
+        } else if path.extension().and_then(|ext| ext.to_str()) == Some("parquet") {
+            out.push(path);
+        }
+    }
 }
 
 /// A Parquet file starts and ends with the four magic bytes.
@@ -212,7 +231,7 @@ fn relative(path: &Path, data_dir: &Path) -> String {
     path.strip_prefix(data_dir)
         .unwrap_or(path)
         .to_string_lossy()
-        .into_owned()
+        .replace('\\', "/")
 }
 
 /// Group a report by tenant for the endpoint.
@@ -228,12 +247,7 @@ pub fn by_tenant(report: &FsckReport) -> BTreeMap<String, TenantCheck> {
 /// The parquet tree under a data root, for tests.
 #[allow(dead_code)]
 pub fn tenant_paths(data_root: &Path, tenant: &str) -> PathBuf {
-    data_root
-        .join("tenants")
-        .join(tenant)
-        .join("tenants")
-        .join(tenant)
-        .join("parquet")
+    data_root.join("tenants").join(tenant).join("parquet")
 }
 
 /// Turn the registry root into the directory that holds every tenant.
@@ -308,6 +322,26 @@ mod tests {
         );
         assert!(first.tenants[0].vanished.is_empty());
         std::fs::remove_file(hour.join("part-0.parquet")).unwrap();
+        let second = fsck.run(
+            &root.join("tenants").join("default"),
+            &["default".to_string()],
+        );
+        assert_eq!(second.tenants[0].vanished.len(), 1);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_flat_parquet_file_that_disappears_is_reported() {
+        let root = std::env::temp_dir().join(format!("fsck-flat-{}", lidlesseye_core::now_ns()));
+        let table = tenant_paths(&root, "default").join("samples");
+        write_parquet(&table, "1.parquet", b"PAR1xxxxxxPAR1");
+        let fsck = Fsck::default();
+        let first = fsck.run(
+            &root.join("tenants").join("default"),
+            &["default".to_string()],
+        );
+        assert_eq!(first.tenants[0].files, 1);
+        std::fs::remove_file(table.join("1.parquet")).unwrap();
         let second = fsck.run(
             &root.join("tenants").join("default"),
             &["default".to_string()],

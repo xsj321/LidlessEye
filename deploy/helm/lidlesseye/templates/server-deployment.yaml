@@ -55,8 +55,6 @@ spec:
                    to the flag's own default rather than render empty. */}}
             - --query-concurrency={{ ternary .Values.server.queryConcurrency 4 (hasKey .Values.server "queryConcurrency") }}
             - --storage-mode={{ .Values.server.storage.mode }}
-            {{- /* Releases predating this key must keep the 10s RPO default. */}}
-            - --flush-interval={{ ternary .Values.server.storage.flushInterval "10s" (hasKey .Values.server.storage "flushInterval") }}
             {{- if or (eq .Values.server.storage.mode "parquet") (eq .Values.server.storage.mode "s3") }}
             - --s3-bucket={{ .Values.server.storage.s3.bucket }}
             - --s3-prefix={{ .Values.server.storage.s3.prefix }}
@@ -64,7 +62,6 @@ spec:
             - --s3-region={{ .Values.server.storage.s3.region }}
             - --s3-url-style={{ .Values.server.storage.s3.urlStyle }}
             - --s3-use-ssl={{ .Values.server.storage.s3.useSSL }}
-            - --parquet-local-ttl={{ .Values.server.storage.localTTL }}
             {{- end }}
             {{- range .Values.server.tenants.allowed }}
             - --allowed-tenant={{ . }}

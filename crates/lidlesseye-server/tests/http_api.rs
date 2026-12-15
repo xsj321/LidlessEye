@@ -25,10 +25,6 @@ fn config(dir: &Path) -> ServerConfig {
     ServerConfig {
         listen: "127.0.0.1:0".parse().unwrap(),
         data_dir: dir.to_path_buf(),
-        // These tests assert on the result of the write that precedes them, so
-        // they need the commit-before-answer mode. The asynchronous default is
-        // covered separately by `ingest_is_queued_and_becomes_visible`.
-        ingest_mode: lidlesseye_core::IngestMode::Sync,
         ..Default::default()
     }
 }
@@ -226,7 +222,7 @@ async fn ingest_then_query_roundtrip() {
 }
 
 #[tokio::test]
-async fn flush_endpoint_persists_the_hot_tier() {
+async fn ingest_persists_parquet_immediately() {
     let dir = tempfile::tempdir().unwrap();
     let app = router(dir.path()).await;
 
@@ -240,36 +236,22 @@ async fn flush_endpoint_persists_the_hot_tier() {
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
 
-    let (status, flushed) = call(&app, "POST", "/api/v1/flush", None, &[]).await;
-    assert_eq!(status, StatusCode::OK, "{flushed}");
-    assert_eq!(flushed["tenant"], "default");
-    assert!(
-        flushed["rows"].as_u64().unwrap_or(0) > 0,
-        "flush did not move any rows: {flushed}"
-    );
-
-    // Fragments live in `hour=<n>/` shards, so the listing has to recurse one
-    // level. A flat `read_dir` here would keep passing only if the layout
-    // regressed back to unsharded files.
+    // The native store writes a complete Parquet file and publishes its
+    // manifest before acknowledging the request. There is no hot tier to flush.
     let samples = dir.path().join("tenants/default/parquet/samples");
     let parquet_files: Vec<_> = std::fs::read_dir(&samples)
         .unwrap()
         .flatten()
-        .flat_map(|entry| {
-            let path = entry.path();
-            if path.is_dir() {
-                std::fs::read_dir(path)
-                    .map(|dir| dir.flatten().map(|file| file.path()).collect::<Vec<_>>())
-                    .unwrap_or_default()
-            } else {
-                vec![path]
-            }
-        })
+        .map(|entry| entry.path())
         .filter(|path| path.extension().is_some_and(|ext| ext == "parquet"))
         .collect();
     assert!(!parquet_files.is_empty(), "no Parquet samples were written");
 
-    // Flushing moves rows to disk; it must not hide them from queries.
+    let (status, flushed) = call(&app, "POST", "/api/v1/flush", None, &[]).await;
+    assert_eq!(status, StatusCode::OK, "{flushed}");
+    assert_eq!(flushed["tenant"], "default");
+    assert_eq!(flushed["rows"], 0, "there is no hot tier: {flushed}");
+
     let (status, fg) = call(
         &app,
         "GET",
@@ -283,9 +265,9 @@ async fn flush_endpoint_persists_the_hot_tier() {
 }
 
 #[tokio::test]
-async fn s3_staging_full_applies_backpressure() {
+async fn s3_upload_failure_is_not_acknowledged() {
     let dir = tempfile::tempdir().unwrap();
-    // Accept and drop S3 requests so startup discovery fails immediately.
+    // Accept and drop S3 requests, so any upload attempt fails.
     let s3_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let s3_endpoint = s3_listener.local_addr().unwrap().to_string();
     let incoming = s3_listener.try_clone().unwrap();
@@ -296,7 +278,6 @@ async fn s3_staging_full_applies_backpressure() {
     });
     let mut cfg = config(dir.path());
     cfg.storage_mode = Some(StorageMode::S3);
-    cfg.max_disk_bytes = Some(1);
     cfg.s3 = Some(S3Config {
         bucket: "unused".into(),
         prefix: "test".into(),
@@ -307,21 +288,8 @@ async fn s3_staging_full_applies_backpressure() {
     });
     let app = router_with(dir.path(), cfg).await;
 
-    let (status, body) = call(
-        &app,
-        "POST",
-        "/ingest",
-        Some(report("checkout", "cpu", 10)),
-        &[],
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-
-    let (status, body) = call(&app, "POST", "/api/v1/flush", None, &[]).await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-
-    // Local files in S3 mode are unconfirmed staging. A full staging area
-    // must refuse new writes instead of deleting the only copy to make room.
+    // The object must be uploaded before the catalog is published and the
+    // request is acknowledged. A failed upload must not report success.
     let (status, body) = call(
         &app,
         "POST",
@@ -334,7 +302,7 @@ async fn s3_staging_full_applies_backpressure() {
     assert!(
         body["error"]
             .as_str()
-            .is_some_and(|e| e.contains("staging")),
+            .is_some_and(|e| e.contains("not committed")),
         "{body}"
     );
 }
@@ -1475,23 +1443,12 @@ async fn an_upload_of_only_invalid_reports_is_rejected() {
     );
 }
 
-/// The asynchronous ingest path acknowledges before the data is queryable.
-///
-/// This is the production mode: an upload is appended to the segment log and
-/// answered with 202, and the converter turns it into Parquet a moment later.
-/// The old shape — one writer thread, one queue, the request waiting for the
-/// commit — is what filled up and started returning 503 on a busy cluster.
+/// Every accepted upload is persisted before the response and is queryable
+/// immediately.
 #[tokio::test]
-async fn ingest_is_queued_then_becomes_visible() {
-    use std::time::{Duration, Instant};
-
+async fn ingest_is_committed_before_acknowledgement() {
     let dir = tempfile::tempdir().unwrap();
-    let mut cfg = config(dir.path());
-    cfg.ingest_mode = lidlesseye_core::IngestMode::Async;
-    // Keep the test fast: seal and convert within a couple of hundred
-    // milliseconds instead of waiting for the production cadence.
-    cfg = cfg.wal_segment_age(50).wal(None, Some(0), None);
-    let app = router_with(dir.path(), cfg).await;
+    let app = router(dir.path()).await;
 
     let (status, body) = call(
         &app,
@@ -1501,45 +1458,29 @@ async fn ingest_is_queued_then_becomes_visible() {
         &[],
     )
     .await;
-    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["accepted"], 1);
-    assert_eq!(body["queued"], true, "{body}");
-    assert!(body["segment"].as_str().is_some(), "{body}");
+    assert_eq!(body["queued"], false, "{body}");
+    assert!(!body["ids"].as_array().unwrap().is_empty(), "{body}");
 
-    // The write is not queryable until the converter has run. The polls ask
-    // `fresh=1`: the read cache holds an aggregate for ten seconds, and without
-    // the bypass the empty answer from before the conversion would be replayed
-    // for the whole deadline.
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        let (status, graph) = call(
-            &app,
-            "GET",
-            "/api/v1/flamegraph?from=now-1h&type=cpu&fresh=1",
-            None,
-            &[],
-        )
-        .await;
-        assert_eq!(status, StatusCode::OK, "{graph}");
-        if graph["total"] == 1_000_000_000i64 {
-            break;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "the converter never made the upload queryable: {graph}"
-        );
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    let (status, graph) = call(
+        &app,
+        "GET",
+        "/api/v1/flamegraph?from=now-1h&type=cpu",
+        None,
+        &[],
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{graph}");
+    assert_eq!(graph["total"], 1_000_000_000i64, "{graph}");
 }
 
-/// An explicit flush makes an asynchronous upload visible immediately.
+/// Flush remains a compatibility endpoint; a synchronous native ingest has
+/// already written everything.
 #[tokio::test]
-async fn flush_converts_pending_segments() {
+async fn flush_after_native_ingest_is_a_noop() {
     let dir = tempfile::tempdir().unwrap();
-    let mut cfg = config(dir.path());
-    cfg.ingest_mode = lidlesseye_core::IngestMode::Async;
-    cfg = cfg.wal(None, Some(0), None);
-    let app = router_with(dir.path(), cfg).await;
+    let app = router(dir.path()).await;
 
     let (status, body) = call(
         &app,
@@ -1549,10 +1490,11 @@ async fn flush_converts_pending_segments() {
         &[],
     )
     .await;
-    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    assert_eq!(status, StatusCode::OK, "{body}");
 
     let (status, body) = call(&app, "POST", "/api/v1/flush", None, &[]).await;
     assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["rows"], 0, "{body}");
 
     let (status, graph) = call(
         &app,

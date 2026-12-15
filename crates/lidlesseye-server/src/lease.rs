@@ -1,8 +1,8 @@
 //! Which replica is allowed to write.
 //!
-//! Two replicas over the same data directory must not both flush, compact,
-//! prune or archive: they would race on the same Parquet files and the same
-//! WAL, which is exactly the class of bug that cost a week of data before.
+//! Two replicas over the same data directory must not both compact, prune or
+//! publish manifests: they would race on the same Parquet files and manifest,
+//! which is exactly the class of bug that cost a week of data before.
 //! Rather than invent a distributed consensus, this uses the one thing both
 //! replicas already share — the data directory — for a lease file:
 //!

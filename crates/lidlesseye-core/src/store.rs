@@ -162,31 +162,30 @@ fn net_metric_column(metric: NetMetric) -> &'static str {
 /// How rows are physically stored.
 ///
 /// Neither canonical mode creates a persistent DuckDB database file. DuckDB is
-/// an in-process query engine for the current hot tier; every durable row is a
+/// an in-process query engine shared by the tenants; every durable row is a
 /// Parquet file (or, in `s3` mode, a verified S3 object).
 ///
-/// * [`StorageMode::Disk`] flushes hot rows to local Parquet fragments, merges
-///   each completed hour into one deterministic final file and then removes
-///   the fragments. The PVC holds only Parquet data files.
-/// * [`StorageMode::S3`] reuses the same flush/merge protocol, uploads the
-///   merged file to S3 and removes the local staging copy only after the
-///   object has been read back successfully.
+/// * [`StorageMode::Disk`] writes Parquet files to the local disk and indexes
+///   them in a per-tenant manifest. The PVC holds only Parquet data files.
+/// * [`StorageMode::S3`] uploads and verifies each Parquet object and the
+///   manifest in S3 before acknowledging the ingest; the PVC keeps a local
+///   manifest snapshot and spill files.
 ///
-/// Reads scan the hot tables and all Parquet files through canonical-name
-/// VIEWs, so filters/projections are pushed into the Parquet scan and remote
-/// data is streamed rather than copied into the database.
+/// Reads scan only the files selected by the manifest, so filters/projections
+/// are pushed into the Parquet scan and remote data is streamed rather than
+/// copied into the database.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum StorageMode {
     /// Legacy DuckDB file mode. Only kept for migration/old fixtures; no new
     /// deployment may select it.
     #[serde(rename = "duckdb")]
     DuckDb,
-    /// In-memory DuckDB hot tier, Parquet files on local disk. This is the
-    /// default and needs no object store.
+    /// Parquet files and manifest on local disk. This is the default and needs
+    /// no object store.
     #[serde(rename = "disk")]
     #[default]
     Disk,
-    /// In-memory hot tier, local Parquet staging, S3 as the archive.
+    /// Parquet files and manifest in S3, verified before acknowledgement.
     #[serde(rename = "s3")]
     S3,
     /// Legacy name for [`StorageMode::S3`]. Accepted with a warning so old
@@ -196,7 +195,7 @@ pub enum StorageMode {
 }
 
 impl StorageMode {
-    /// Whether this mode uses the in-memory hot tier + Parquet layout.
+    /// Whether this mode uses the Parquet layout.
     pub fn uses_parquet(self) -> bool {
         matches!(
             self,
@@ -258,29 +257,6 @@ pub struct S3Config {
     pub url_style: Option<String>,
 }
 
-/// How an ingest is acknowledged.
-///
-/// `Async` is the production path: the upload is appended to the segment log
-/// and answered immediately, and a background converter turns it into Parquet.
-/// `Sync` keeps the old behaviour 鈥攖he caller waits for the DuckDB commit 鈥?// which tests, `curl` scripts and the pprof push path rely on for immediate
-/// query visibility.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum IngestMode {
-    #[default]
-    Async,
-    Sync,
-}
-
-impl IngestMode {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            IngestMode::Async => "async",
-            IngestMode::Sync => "sync",
-        }
-    }
-}
-
 /// Tunables for the storage engine.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StoreConfig {
@@ -306,56 +282,16 @@ pub struct StoreConfig {
     /// S3 connection used only in [`StorageMode::Parquet`] mode.
     #[serde(default)]
     pub s3: Option<S3Config>,
-    /// How long a completed Parquet fragment may wait on local disk before it
-    /// is merged (and, in `s3` mode, uploaded). `None` uses one hour.
-    #[serde(default)]
-    pub parquet_local_ttl_ns: Option<u64>,
-    /// How often the in-memory hot tier is flushed to a Parquet fragment.
-    /// This is the maximum exposure window (RPO) if the process is killed
-    /// before a flush. `None` uses ten seconds.
-    #[serde(default)]
-    pub flush_interval_ns: Option<u64>,
     /// Number of read connections opened onto the same in-memory database.
     ///
-    /// Reads used to share one mutex-guarded connection, so a single wide scan
-    /// put every other request in a queue that ended in a 408. DuckDB is
-    /// MVCC: separate connections can read concurrently while the writer
-    /// commits. `None` derives a small pool from the thread count.
+    /// Separate connections can read concurrently while the writer commits.
+    /// `None` derives a small pool from the thread count.
     #[serde(default)]
     pub read_connections: Option<usize>,
-    /// Acknowledge an ingest before it reaches DuckDB (the default) or after.
-    #[serde(default)]
-    pub ingest_mode: IngestMode,
-    /// Roll the active segment log file at this size.
-    #[serde(default)]
-    pub wal_segment_bytes: Option<u64>,
-    /// Group-commit interval for the segment log: at most one `fsync` per
-    /// window, shared by every upload that arrives inside it. This is also the
-    /// maximum data loss on an unclean shutdown, and it is two orders of
-    /// magnitude smaller than the old "everything in the hot tier" window.
-    #[serde(default)]
-    pub wal_sync_interval_ms: Option<u64>,
-    /// Refuse uploads once this many bytes are waiting to be converted.
-    /// Backpressure is measured in bytes, not in queue entries.
-    #[serde(default)]
-    pub wal_max_pending_bytes: Option<u64>,
-    /// Seal the active segment once it is this old. Bounds how long a quiet
-    /// tenant's last upload waits before it becomes queryable.
-    #[serde(default)]
-    pub wal_segment_age_ms: Option<u64>,
-    /// Per-tenant cap on distinct series. Enforced by the converter, which can
-    /// batch the check, rather than on the ingest path where it would cost one
-    /// query per report.
+    /// Per-tenant cap on distinct series, enforced before a new series is
+    /// committed.
     #[serde(default)]
     pub max_series: Option<usize>,
-    /// Converter threads per tenant.
-    ///
-    /// DuckDB documents that concurrent appends never conflict, even on the
-    /// same table, so converting N segments in parallel is safe; the flush
-    /// (`COPY` + `DELETE`) is what must stay serialised, and it is. `None`
-    /// derives a small number from the available cores.
-    #[serde(default)]
-    pub wal_converters: Option<usize>,
 }
 
 impl StoreConfig {
@@ -368,44 +304,9 @@ impl StoreConfig {
             duckdb_memory_limit: None,
             storage_mode: StorageMode::Disk,
             s3: None,
-            parquet_local_ttl_ns: None,
-            flush_interval_ns: None,
             read_connections: None,
-            ingest_mode: IngestMode::Async,
-            wal_segment_bytes: None,
-            wal_sync_interval_ms: None,
-            wal_max_pending_bytes: None,
-            wal_segment_age_ms: None,
             max_series: None,
-            wal_converters: None,
         }
-    }
-
-    /// Effective number of converter threads for one tenant.
-    pub fn converters(&self) -> usize {
-        self.wal_converters.unwrap_or_else(|| {
-            std::thread::available_parallelism()
-                .map(|n| (n.get() / 2).clamp(1, 4))
-                .unwrap_or(1)
-        })
-    }
-
-    /// Effective segment log configuration.
-    pub fn wal_options(&self) -> crate::wal::WalOptions {
-        let mut opts = crate::wal::WalOptions::default();
-        if let Some(bytes) = self.wal_segment_bytes {
-            opts.segment_bytes = bytes.max(64 * 1024);
-        }
-        if let Some(ms) = self.wal_sync_interval_ms {
-            opts.sync_interval = std::time::Duration::from_millis(ms);
-        }
-        if let Some(bytes) = self.wal_max_pending_bytes {
-            opts.max_pending_bytes = bytes.max(1024 * 1024);
-        }
-        if let Some(ms) = self.wal_segment_age_ms {
-            opts.segment_age = std::time::Duration::from_millis(ms.max(10));
-        }
-        opts
     }
 
     /// Effective number of read connections.
@@ -417,16 +318,6 @@ impl StoreConfig {
     /// query-concurrency limit the server applies.
     pub fn read_connections(&self) -> usize {
         self.read_connections.unwrap_or(4).clamp(1, 32)
-    }
-
-    /// Effective local Parquet TTL: one hour unless overridden.
-    pub fn parquet_local_ttl_ns(&self) -> u64 {
-        self.parquet_local_ttl_ns.unwrap_or(3_600_000_000_000)
-    }
-
-    /// Effective hot-tier flush interval: ten seconds unless overridden.
-    pub fn flush_interval_ns(&self) -> u64 {
-        self.flush_interval_ns.unwrap_or(10_000_000_000)
     }
 
     /// Reject configurations that would start an empty store.
@@ -441,14 +332,12 @@ impl StoreConfig {
 
     /// Effective DuckDB memory limit: the configured value or the default.
     ///
-    /// Four gigabytes, not one: the profiling read path now asks the engine to
-    /// resolve stacks (`stack_frames`) and keep the frames dictionary warm, and
-    /// a one-gigabyte ceiling was measured evicting the frames between polls,
-    /// which put every flamegraph back at ~124 ms instead of ~9 ms. The limit is
-    /// a ceiling for query hash tables and the parquet cache, not a reservation:
-    /// an idle pod stays around 150 MB.
+    /// One gigabyte keeps the DuckDB spill budget inside a 2 GiB pod that also
+    /// runs the server, Arrow allocations and the page cache. Operators with
+    /// headroom can raise it; a wide query spills to `temp_directory` instead
+    /// of taking the process down with it.
     pub fn duckdb_memory_limit(&self) -> &str {
-        self.duckdb_memory_limit.as_deref().unwrap_or("4GB")
+        self.duckdb_memory_limit.as_deref().unwrap_or("1GB")
     }
 }
 
@@ -476,6 +365,14 @@ pub struct PruneStats {
     /// signal in that mode.
     pub removed_files: usize,
     pub removed_bytes: u64,
+}
+
+/// Result of one compaction pass.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+pub struct CompactStats {
+    pub files_merged: usize,
+    pub files_written: usize,
+    pub bytes_reclaimed: u64,
 }
 
 /// One ingested batch: one accepted report.
@@ -995,15 +892,68 @@ fn run_guarded<T>(job: impl FnOnce() -> Result<T>) -> Result<T> {
     }
 }
 
+/// One in-memory DuckDB engine shared by every tenant under the same data
+/// directory. The query engine only ever scans Parquet; the shared database
+/// carries the empty typed relations and per-connection temp staging tables.
+struct SharedEngine {
+    base: Mutex<Connection>,
+}
+
+static ENGINES: OnceLock<Mutex<HashMap<PathBuf, Arc<SharedEngine>>>> = OnceLock::new();
+
+/// Data directory that owns the shared engine for `cfg`. Tenants live under
+/// `<data>/tenants/<id>`, so they all map back to `<data>`.
+fn engine_scope(cfg: &StoreConfig) -> PathBuf {
+    let root = std::fs::canonicalize(&cfg.root).unwrap_or_else(|_| cfg.root.clone());
+    let is_tenant = root
+        .parent()
+        .and_then(Path::file_name)
+        .is_some_and(|name| name == "tenants");
+    if is_tenant && let Some(data_dir) = root.parent().and_then(Path::parent) {
+        return data_dir.to_path_buf();
+    }
+    root
+}
+
+fn shared_engine(cfg: &StoreConfig, spill_path: &Path) -> Result<Arc<SharedEngine>> {
+    let key = engine_scope(cfg);
+    let mut engines = ENGINES.get_or_init(|| Mutex::new(HashMap::new())).lock();
+    if let Some(engine) = engines.get(&key) {
+        return Ok(engine.clone());
+    }
+    let mut duckdb_config = duckdb::Config::default();
+    if let Some(threads) = cfg.threads {
+        duckdb_config = duckdb_config
+            .threads(threads as i64)
+            .map_err(|err| Error::Db(format!("setting DuckDB threads: {err}")))?;
+    }
+    let conn = Connection::open_in_memory_with_flags(duckdb_config)
+        .map_err(|err| Error::Db(format!("opening shared DuckDB: {err}")))?;
+    tune_connection(&conn, spill_path, cfg)?;
+    crate::native::create_empty_tables(&conn)?;
+    let engine = Arc::new(SharedEngine {
+        base: Mutex::new(conn),
+    });
+    engines.insert(key, engine.clone());
+    Ok(engine)
+}
+
+impl SharedEngine {
+    fn connection(&self) -> Result<Connection> {
+        self.base
+            .lock()
+            .try_clone()
+            .map_err(|err| Error::Db(format!("cloning the shared DuckDB connection: {err}")))
+    }
+}
+
 /// Thread-safe profile store.
 ///
-/// DuckDB's Rust binding exposes no separate `Database` handle, but a
-/// `Connection` can be cloned onto the same in-memory database. That is what
-/// the pool below uses: one writer connection owns the hot tables, and several
-/// read connections serve queries concurrently under DuckDB's MVCC. Previously
-/// a single mutex-guarded connection serialised everything, so one wide scan
-/// queued every other request behind it until the HTTP deadline (a 408 that
-/// looked like a broken server).
+/// All stores belonging to one data directory share a single in-memory DuckDB
+/// instance; each store owns only its Parquet manifest, bounded dictionary
+/// caches, and a connection pool onto that engine. Queries scan Parquet
+/// directly. Staging tables are TEMP tables on the writer connection, so no
+/// hot tier exists in the shared database.
 pub struct Store {
     cfg: StoreConfig,
     /// Writer connection: hot-table inserts, flushes, DDL, maintenance.
@@ -1048,43 +998,16 @@ pub struct Store {
     /// Layout and lifecycle of the local/S3 Parquet files. Always present:
     /// canonical modes never keep a persistent DuckDB database.
     parquet: ParquetState,
-    /// Append-only ingest log. The HTTP path writes here and returns; a
-    /// converter thread turns closed segments into Parquet. This is what keeps
-    /// a slow DuckDB commit out of an agent's request latency.
-    wal: crate::wal::SegmentLog,
-    /// Converter telemetry: segments and reports moved from the log into
-    /// Parquet, and how long that took. Exposed per tenant on `/metrics`, which
-    /// is the only way to see a converter falling behind before the backlog
-    /// reaches its cap.
-    converted_segments: std::sync::atomic::AtomicU64,
-    converted_reports: std::sync::atomic::AtomicU64,
-    convert_nanos: std::sync::atomic::AtomicU64,
-    convert_failures: std::sync::atomic::AtomicU64,
-    /// Only one converter pass runs at a time.
-    ///
-    /// The background thread and an explicit `/flush` both call
-    /// `convert_pending`; without this the same segment could be decoded twice
-    /// and its rows inserted twice, which double-counts a window. Taking the
-    /// lock *before* listing segments is what makes the list authoritative.
-    convert_lock: parking_lot::Mutex<()>,
-    /// Gate between appends and flushes.
-    ///
-    /// A flush is `COPY` followed by `DELETE`, two statements over the same
-    /// rows. Running it next to an append loses data: a row committed between
-    /// the copy and the delete is removed without ever being written to
-    /// Parquet. DuckDB lets appends run in parallel (they never conflict), so
-    /// the gate is a read lock for appends and a write lock for flushes 鈥?   /// appends stay concurrent, flushes stay exclusive.
-    flush_gate: parking_lot::RwLock<()>,
-    /// Second in-memory connection used by compaction and S3 upload. It only
-    /// opens Parquet files, so a long merge/upload no longer blocks queries
-    /// or ingests on the connection that owns the hot tables.
+    /// The single source of truth for durable Parquet files and id counters.
+    native: crate::native::NativeState,
+    /// Second in-memory connection used by compaction and uploads. It only
+    /// opens Parquet files, so a long merge/upload does not block queries or
+    /// ingests on the writer connection.
     maintenance_conn: Mutex<Connection>,
-    /// Wall-clock instant of the last local Parquet compaction pass. The
-    /// compaction tick runs every few seconds; rewriting an hour's files that
-    /// often would cost more than it saves.
+    /// Wall-clock instant of the last compaction pass. The compaction tick runs
+    /// every few seconds; rewriting files that often would cost more than it
+    /// saves.
     last_compact_ns: std::sync::atomic::AtomicU64,
-    /// Last successful hot-tier flush, for the configured RPO cadence.
-    last_flush_ns: std::sync::atomic::AtomicU64,
     /// Row counts, sums and time bounds of `batches`, carried forward by every
     /// path that changes them.
     ///
@@ -1139,6 +1062,19 @@ impl RowAgg {
             total_value: self.total_value,
             earliest_ns: self.earliest_ns,
             latest_ns: self.latest_ns,
+        }
+    }
+
+    /// Rebuild the arithmetic summary from manifest metadata, without reading
+    /// any Parquet file.
+    fn from_native(native: &crate::native::NativeState) -> RowAgg {
+        let (batch_count, total_value, logical_bytes, earliest_ns, latest_ns) = native.batch_agg();
+        RowAgg {
+            batch_count,
+            total_value,
+            logical_bytes,
+            earliest_ns,
+            latest_ns,
         }
     }
 }
@@ -1524,20 +1460,16 @@ impl Store {
         format!("{name}_hot")
     }
 
-    /// `FROM`-clause for a canonical table restricted to a time window.
-    ///
-    /// Every read uses this instead of naming a VIEW. The relation is the hot
-    /// tier plus only the Parquet hours that can overlap `[from_ns, until_ns)`:
-    /// a one-hour query over a week of history names one file, where a VIEW
-    /// over the whole archive would make DuckDB open every footer in the
-    /// retention window before it could return a single row.
+    /// `FROM`-clause for a canonical table restricted to a time window. Only
+    /// the Parquet files named by the manifest whose ranges overlap the window
+    /// are mounted; there is no persistent hot tier.
     fn span(&self, table: &str, from_ns: u64, until_ns: u64) -> String {
-        parquet::table_span(&self.parquet, table, from_ns, until_ns)
+        self.native.span(table, from_ns, until_ns)
     }
 
     /// [`Store::span`] over the whole dataset, for aggregates with no window.
     fn span_all(&self, table: &str) -> String {
-        parquet::table_span_all(&self.parquet, table)
+        self.native.span_all(table)
     }
 }
 
@@ -1567,6 +1499,7 @@ impl Store {
         // Upgrade path: an existing database from an older release must be
         // exported before the in-memory store starts, otherwise it would look
         // like an empty installation and silently hide all history.
+        let had_manifest = cfg.root.join("manifest.json").exists();
         crate::migrate::migrate_legacy(&cfg.root)?;
         let mode = cfg.storage_mode.canonical();
         if cfg.storage_mode.is_legacy() {
@@ -1577,54 +1510,67 @@ impl Store {
                 "legacy storage mode mapped to its canonical replacement"
             );
         }
-        let parquet_state =
-            ParquetState::new(&cfg.root, mode, cfg.s3.as_ref(), cfg.parquet_local_ttl_ns());
+        let parquet_state = ParquetState::new(&cfg.root, cfg.s3.as_ref());
         std::fs::create_dir_all(&parquet_state.dir).map_err(Error::Io)?;
+        let native = crate::native::NativeState::open(
+            &cfg.root,
+            parquet_state.dir.clone(),
+            mode,
+            parquet_state.s3_base(),
+            cfg.s3.clone(),
+        )?;
 
-        let mut duckdb_config = duckdb::Config::default();
-        if let Some(threads) = cfg.threads {
-            duckdb_config = duckdb_config
-                .threads(threads as i64)
-                .map_err(|err| Error::Db(format!("setting DuckDB threads: {err}")))?;
-        }
-
-        // `open_in_memory_with_flags` 鈥攏ot `open_in_memory` 鈥攂ecause the
-        // configured thread count has to reach the config object. There is no
-        // DuckDB file in either canonical mode; the durable dataset is Parquet.
-        let conn = Connection::open_in_memory_with_flags(duckdb_config)
-            .map_err(|err| Error::Db(format!("opening in-memory DuckDB: {err}")))?;
-        tune_connection(&conn, &parquet_state.dir.join(".duckdb-tmp"), &cfg)?;
+        let engine = shared_engine(&cfg, &parquet_state.dir.join(".duckdb-tmp"))?;
+        let conn = engine.connection()?;
         if mode == StorageMode::S3 {
             let s3 = cfg.s3.as_ref().expect("validated above");
             parquet::configure_s3(&conn, s3)?;
         }
-        parquet::create_schema(&conn, &parquet_state)?;
+        // Staging is TEMP, so its tables live only on this writer connection
+        // and never leak into the shared engine or another tenant.
+        crate::native::create_staging(&conn)?;
+        if !had_manifest && mode != StorageMode::S3 {
+            native.import_existing_parquet(&conn)?;
+        }
         if mode == StorageMode::S3 {
-            let s3 = cfg.s3.as_ref().expect("validated above");
-            match parquet::discover_s3_objects(&conn, &parquet_state, s3) {
-                Ok(0) | Err(_) => {} // nothing archived yet, or S3 unreachable
-                Ok(n) => info!(objects = n, "discovered archived S3 objects"),
+            let remote_manifest_loaded = native.load_remote_manifest(&conn)?;
+            if remote_manifest_loaded {
+                // Only safe once the published manifest was actually adopted;
+                // an empty local catalog means "first start", not "delete the
+                // whole bucket".
+                if let Err(err) = native.reconcile_remote(std::time::Duration::from_secs(3600)) {
+                    tracing::warn!(error = %err, "S3 orphan reconciliation deferred");
+                }
             }
         }
         info!(
             elapsed_ms = started.elapsed().as_millis(),
             stage = "schema",
-            "in-memory store ready"
+            "parquet-native store ready"
         );
 
         // A separate connection for merges/uploads: it opens Parquet files and
-        // S3 objects, never the hot tables. A slow upload can no longer make
-        // every ingest and query wait on it.
+        // S3 objects, never the staging tables.
         let extras = std::time::Instant::now();
-        let maintenance_conn = Connection::open_in_memory()
-            .map_err(|err| Error::Db(format!("opening maintenance DuckDB: {err}")))?;
+        let maintenance_conn = engine.connection()?;
         if mode == StorageMode::S3 {
             parquet::configure_s3(&maintenance_conn, cfg.s3.as_ref().expect("validated above"))?;
         }
         // Readers share the same in-memory database through cloned
-        // connections, so queries no longer serialise on the writer. The
-        // settings above are database-wide and come along with the clone.
-        let readers = ReaderPool::new(&conn, cfg.read_connections(), cfg.s3.as_ref())?;
+        // connections, so queries no longer serialise on the writer. Clone
+        // from a fresh connection (no TEMP staging tables) so readers see only
+        // the shared empty relations and Parquet files.
+        let reader_base = engine.connection()?;
+        let readers = ReaderPool::new(
+            &reader_base,
+            cfg.read_connections(),
+            if mode == StorageMode::S3 {
+                cfg.s3.as_ref()
+            } else {
+                None
+            },
+        )?;
+        drop(reader_base);
         info!(
             stage = "connections",
             readers = cfg.read_connections(),
@@ -1632,65 +1578,19 @@ impl Store {
             "auxiliary connections ready"
         );
 
-        info!(stage = "id_counters", "loading store id counters");
-        let ids_started = std::time::Instant::now();
-        let ids = {
-            // Ids are monotonic and archived by hour, so the newest shard plus
-            // the hot tier already contains the maximum. Mounting every file
-            // in a large archive for three `MAX` lookups used to cost tens of
-            // seconds on the first request to a cold tenant.
-            let frames_span = parquet::table_span_newest(&parquet_state, "frames");
-            let stacks_span = parquet::table_span_newest(&parquet_state, "stacks");
-            let batches_span = parquet::table_span_newest(&parquet_state, "batches");
-            let max_frame: i64 = conn
-                .query_row(
-                    &format!("SELECT COALESCE(MAX(frame_id), 0) FROM {frames_span}"),
-                    [],
-                    |row| row.get(0),
-                )
-                .unwrap_or(0);
-            let max_stack: i64 = conn
-                .query_row(
-                    &format!("SELECT COALESCE(MAX(stack_id), 0) FROM {stacks_span}"),
-                    [],
-                    |row| row.get(0),
-                )
-                .unwrap_or(0);
-            let max_batch: i64 = conn
-                .query_row(
-                    &format!("SELECT COALESCE(MAX(batch_id), 0) FROM {batches_span}"),
-                    [],
-                    |row| row.get(0),
-                )
-                .unwrap_or(0);
-            // Counters resume *after* the highest id in use; taking `max`
-            // verbatim would hand the next append an id that already exists.
-            // frame ids are u32 on the wire, so the counter may not wrap.
-            Ids {
-                next_frame: u32::try_from(max_frame.saturating_add(1)).unwrap_or(u32::MAX),
-                next_stack: max_stack.max(0) as u64 + 1,
-                next_batch: max_batch.max(0) as u64 + 1,
-            }
+        let (next_frame, next_stack, next_batch) = native.ids();
+        let ids = Ids {
+            next_frame,
+            next_stack,
+            next_batch,
         };
 
-        info!(
-            stage = "id_counters",
-            elapsed_ms = ids_started.elapsed().as_millis(),
-            "id counters loaded"
-        );
-
-        let wal = crate::wal::SegmentLog::open(cfg.root.join("wal"), cfg.wal_options())?;
         let store = Store {
             cfg,
-            wal,
-            converted_segments: std::sync::atomic::AtomicU64::new(0),
-            converted_reports: std::sync::atomic::AtomicU64::new(0),
-            convert_nanos: std::sync::atomic::AtomicU64::new(0),
-            convert_failures: std::sync::atomic::AtomicU64::new(0),
-            convert_lock: parking_lot::Mutex::new(()),
-            flush_gate: parking_lot::RwLock::new(()),
+            native,
             conn: Mutex::new(conn),
             writer: OnceLock::new(),
+            maintenance_conn: Mutex::new(maintenance_conn),
             telemetry: LockTelemetry::default(),
             readers,
             frame_cache: Mutex::new(HashMap::new()),
@@ -1701,9 +1601,7 @@ impl Store {
             dict_saved_at: parking_lot::Mutex::new(None),
             ids: Mutex::new(ids),
             parquet: parquet_state,
-            maintenance_conn: Mutex::new(maintenance_conn),
             last_compact_ns: std::sync::atomic::AtomicU64::new(0),
-            last_flush_ns: std::sync::atomic::AtomicU64::new(now_ns()),
             agg: Mutex::new(None),
             series_cache: Mutex::new(None),
             #[cfg(test)]
@@ -1729,24 +1627,6 @@ impl Store {
     pub fn open_shared(cfg: StoreConfig) -> Result<Arc<Self>> {
         let store = Arc::new(Self::open(cfg)?);
         store.start_writer();
-        // Anything the previous process left in the log is recovered *before*
-        // the store is handed out. Without this, the first request after a
-        // crash opens the tenant, races the converter and answers with the
-        // empty dataset it saw a moment earlier 鈥攚hich reads as data loss and
-        // is the one thing the log exists to prevent.
-        let (bytes, segments) = store.wal_stats();
-        if segments > 0 {
-            info!(
-                root = %store.cfg.root.display(),
-                segments,
-                bytes,
-                "converting the ingest log left by the previous process"
-            );
-            if let Err(err) = store.convert_pending() {
-                warn!(error = %err, "could not recover the ingest log; the converter will retry");
-            }
-        }
-        store.start_converter();
         Ok(store)
     }
 
@@ -1872,11 +1752,31 @@ impl Store {
         self.parquet.dir.clone()
     }
 
-    /// Re-scan the Parquet tree so a read-only replica picks up what the writer
-    /// has published since it opened. A writer does not need this: every flush
-    /// refreshes its own index.
+    /// Re-read the manifest so a read-only replica picks up what the writer has
+    /// published since it opened. A writer does not need this: every commit
+    /// updates its own catalog.
     pub fn refresh_parquet_index(&self) {
-        self.parquet.refresh_local_index();
+        let result = if self.cfg.storage_mode.canonical() == StorageMode::S3 {
+            let conn = self.maintenance_conn.lock();
+            self.native.reload_manifest(Some(&conn))
+        } else {
+            self.native.reload_manifest(None)
+        };
+        match result {
+            Ok(()) => {
+                let (next_frame, next_stack, next_batch) = self.native.ids();
+                let mut ids = self.ids.lock();
+                ids.next_frame = next_frame;
+                ids.next_stack = next_stack;
+                ids.next_batch = next_batch;
+                drop(ids);
+                *self.agg.lock() = Some(RowAgg::from_native(&self.native));
+                *self.series_cache.lock() = None;
+            }
+            Err(err) => {
+                tracing::warn!(error = %err, "could not refresh the storage manifest");
+            }
+        }
     }
 
     /// Kept for API compatibility; the schema is created on open.
@@ -2049,45 +1949,6 @@ impl Store {
         }
     }
 
-    /// Append an upload to the segment log and return immediately.
-    ///
-    /// This is the ingest path in [`IngestMode::Async`]. The cost is one
-    /// encoded append plus, at most once per `sync_interval`, one `fsync`
-    /// shared with every other upload in that window. Nothing here waits for
-    /// DuckDB, so a flush, a merge or a slow disk can no longer turn an agent's
-    /// upload into a thirty-second timeout.
-    pub fn append_durable(&self, reports: &[Report]) -> Result<crate::wal::Appended> {
-        self.wal.append(reports)
-    }
-
-    /// Wait until an append is on stable storage.
-    ///
-    /// Only `?sync=1` callers pay this; the default answer is "written", which
-    /// is what the 202 means.
-    pub fn await_durable(
-        &self,
-        appended: &crate::wal::Appended,
-        timeout: std::time::Duration,
-    ) -> bool {
-        self.wal
-            .await_durable(appended.segment, appended.offset, timeout)
-    }
-
-    /// Pending segment-log bytes and how many closed segments are waiting.
-    pub fn wal_stats(&self) -> (u64, usize) {
-        (self.wal.pending_bytes(), self.wal.closed_segments().len())
-    }
-
-    /// Converter counters: `(segments, reports, total_nanos, failures)`.
-    pub fn convert_stats(&self) -> (u64, u64, u64, u64) {
-        (
-            self.converted_segments.load(Ordering::Relaxed),
-            self.converted_reports.load(Ordering::Relaxed),
-            self.convert_nanos.load(Ordering::Relaxed),
-            self.convert_failures.load(Ordering::Relaxed),
-        )
-    }
-
     /// How many series in `reports` the store has never seen.
     ///
     /// Deduplicated by key first, so a batch of two hundred reports over ten
@@ -2110,262 +1971,6 @@ impl Store {
             }
         }
         fresh
-    }
-
-    /// Convert every closed segment into Parquet and retire it.
-    ///
-    /// Single-threaded entry point used by `/flush` and by tests. The
-    /// converters call [`Store::convert_ready_on`] with their own connection,
-    /// and segment claiming keeps the two from ever picking the same file.
-    pub fn convert_pending(&self) -> Result<crate::wal::ConvertStats> {
-        let conn = self.lock_conn(ConnUser::Flush);
-        self.convert_ready_on(&conn, usize::MAX)
-    }
-
-    /// Convert up to `max_segments` claimed segments on `conn`.
-    ///
-    /// Rows are appended first (one transaction per segment, so a bad report
-    /// costs only itself), then the hot tier is flushed before the segment is
-    /// retired: a segment may only disappear once its rows are a Parquet file.
-    /// If the flush fails the segment is parked in the `.flush` state and the
-    /// next pass retries only the flush 鈥攔e-appending would double-count.
-    fn convert_ready_on(
-        &self,
-        conn: &Connection,
-        max_segments: usize,
-    ) -> Result<crate::wal::ConvertStats> {
-        let mut stats = crate::wal::ConvertStats::default();
-        let started = Instant::now();
-
-        // A parked flush means rows are already in the hot tier. Flushing now
-        // retires every parked segment, so they are handled before new claims.
-        let parked = self.wal.pending_flush();
-        if !parked.is_empty() {
-            match self.flush_all_hot_on(conn) {
-                Ok(rows) => {
-                    stats.flushed_rows += rows;
-                    for seq in &parked {
-                        self.wal.finish_flush(*seq);
-                    }
-                    stats.segments += parked.len();
-                }
-                Err(err) => {
-                    self.convert_failures.fetch_add(1, Ordering::Relaxed);
-                    return Err(err);
-                }
-            }
-        }
-
-        for _ in 0..max_segments {
-            let Some(seq) = self.wal.claim_next() else {
-                break;
-            };
-            let reports = match self.wal.read_claimed(seq) {
-                Ok(Some(reports)) => reports,
-                Ok(None) => continue,
-                Err(err) => {
-                    // Unreadable: leave it out of the queue so it cannot block
-                    // everything behind it, and say so once.
-                    warn!(segment = seq, error = %err, "skipping an unreadable segment");
-                    self.wal.finish_claim(seq);
-                    continue;
-                }
-            };
-            let count = reports.len();
-            if let Some(max) = self.cfg.max_series
-                && self
-                    .series_count()
-                    .saturating_add(self.new_series_count(&reports))
-                    > max
-            {
-                warn!(
-                    tenant = %self.cfg.root.display(),
-                    series = max,
-                    reports = count,
-                    "rejecting a converted batch: the tenant is at its series limit"
-                );
-                self.wal.finish_claim(seq);
-                stats.segments += 1;
-                stats.reports += count;
-                stats.rejected += count;
-                continue;
-            }
-
-            let results = self.append_many_on(conn, &reports);
-            let rejected = results.iter().filter(|result| result.is_err()).count();
-            if count > 0 && rejected == count {
-                // The insert itself failed (not a per-report rejection): put the
-                // segment back and try again on the next pass.
-                self.convert_failures.fetch_add(1, Ordering::Relaxed);
-                self.wal.release_claim(seq);
-                continue;
-            }
-            match self.flush_all_hot_on(conn) {
-                Ok(rows) => {
-                    self.wal.finish_claim(seq);
-                    stats.segments += 1;
-                    stats.reports += count;
-                    stats.rejected += rejected;
-                    stats.flushed_rows += rows;
-                }
-                Err(err) => {
-                    self.wal.mark_flushing(seq);
-                    self.convert_failures.fetch_add(1, Ordering::Relaxed);
-                    warn!(segment = seq, error = %err, "flush failed; the segment is parked");
-                    return Err(err);
-                }
-            }
-        }
-
-        if stats.segments > 0 {
-            self.converted_segments
-                .fetch_add(stats.segments as u64, Ordering::Relaxed);
-            self.converted_reports
-                .fetch_add(stats.reports as u64, Ordering::Relaxed);
-            self.convert_nanos
-                .fetch_add(started.elapsed().as_nanos() as u64, Ordering::Relaxed);
-            debug!(
-                stage = "wal_convert",
-                segments = stats.segments,
-                reports = stats.reports,
-                rejected = stats.rejected,
-                rows = stats.flushed_rows,
-                "converted segments"
-            );
-        }
-        Ok(stats)
-    }
-
-    /// Move the whole hot tier to Parquet, however many slices that takes.
-    ///
-    /// The converter needs the rows of a segment on disk before it may delete
-    /// the segment, so unlike the cadence-driven flush this must actually
-    /// finish rather than move one bounded slice and return.
-    fn flush_all_hot(&self) -> Result<usize> {
-        const MAX_SLICES: usize = 64;
-        let conn = self.lock_conn(ConnUser::Flush);
-        let mut total = 0usize;
-        for _ in 0..MAX_SLICES {
-            let moved = self.flush_chunk_on(&conn)?;
-            total += moved;
-            if moved < parquet::FLUSH_CHUNK_ROWS {
-                break;
-            }
-        }
-        Ok(total)
-    }
-
-    /// [`Store::flush_all_hot`] on a connection the caller owns.
-    fn flush_all_hot_on(&self, conn: &Connection) -> Result<usize> {
-        const MAX_SLICES: usize = 64;
-        let mut total = 0usize;
-        for _ in 0..MAX_SLICES {
-            let moved = self.flush_chunk_on(conn)?;
-            total += moved;
-            if moved < parquet::FLUSH_CHUNK_ROWS {
-                break;
-            }
-        }
-        Ok(total)
-    }
-
-    /// Start the segment converter.
-    ///
-    /// One thread per store: decoding is CPU work that must not sit on the
-    /// writer, and the insert it hands over is already batched into a single
-    /// transaction, so a second decoder would only contend for the same writer.
-    pub fn start_converter(self: &Arc<Self>) {
-        // Durability runs on its own thread, like a database's WAL writer.
-        // Doing the `fsync` inside `append` meant the unluckiest upload of each
-        // interval paid for flushing every other upload's bytes 鈥攎easured at
-        // 873 ms p50 under a 32-client burst.
-        let sync_interval = self.cfg.wal_options().sync_interval;
-        if !sync_interval.is_zero() {
-            let weak = Arc::downgrade(self);
-            let spawned = std::thread::Builder::new()
-                .name(format!("store-walsync-{}", self.cfg.root.display()))
-                .spawn(move || {
-                    let tick = (sync_interval / 2).max(std::time::Duration::from_millis(5));
-                    loop {
-                        let Some(store) = weak.upgrade() else {
-                            return;
-                        };
-                        if let Err(err) = store.wal.sync_active() {
-                            warn!(error = %err, "fsync of the ingest log failed");
-                        }
-                        drop(store);
-                        std::thread::sleep(tick);
-                    }
-                });
-            if let Err(err) = spawned {
-                warn!(error = %err, "could not start the ingest log sync thread");
-            }
-        }
-
-        // One converter per worker. Each gets its own cloned connection: DuckDB
-        // appends do not conflict, so the only shared state between them is the
-        // segment directory, where claiming is a rename and therefore atomic.
-        let converters = self.cfg.converters();
-        let clones = {
-            let conn = self.conn.lock();
-            let mut clones = Vec::with_capacity(converters);
-            for _ in 0..converters {
-                match conn.try_clone() {
-                    Ok(clone) => {
-                        if let Some(s3) = self.cfg.s3.as_ref()
-                            && let Err(err) = parquet::configure_s3(&clone, s3)
-                        {
-                            warn!(error = %err, "configuring a converter connection");
-                        }
-                        clones.push(clone);
-                    }
-                    Err(err) => {
-                        warn!(error = %err, "cloning a converter connection");
-                        break;
-                    }
-                }
-            }
-            clones
-        };
-        if clones.is_empty() {
-            warn!("no converter connection could be opened; the ingest log will not drain");
-            return;
-        }
-        for (index, conn) in clones.into_iter().enumerate() {
-            let weak = Arc::downgrade(self);
-            let spawned = std::thread::Builder::new()
-                .name(format!("store-convert{index}-{}", self.cfg.root.display()))
-                .spawn(move || {
-                    loop {
-                        let Some(store) = weak.upgrade() else {
-                            return;
-                        };
-                        // A trickle of uploads must not sit unqueryable just
-                        // because the segment never reached its size limit.
-                        store.wal.seal_if_due();
-                        let mut did_work = false;
-                        match store.convert_ready_on(&conn, CONVERT_SEGMENTS_PER_PASS) {
-                            Ok(stats) if stats.segments > 0 => did_work = true,
-                            Ok(_) => {}
-                            Err(_) => std::thread::sleep(std::time::Duration::from_millis(100)),
-                        }
-                        if did_work {
-                            continue;
-                        }
-                        drop(store);
-                        if let Some(store) = weak.upgrade() {
-                            store
-                                .wal
-                                .wait_for_segment(std::time::Duration::from_millis(200));
-                        } else {
-                            return;
-                        }
-                    }
-                });
-            if let Err(err) = spawned {
-                warn!(error = %err, "could not start a segment converter");
-            }
-        }
     }
 
     /// Commit one batch on whichever thread called this.
@@ -2403,18 +2008,21 @@ impl Store {
     /// conversion of N segments can proceed in parallel instead of queueing on
     /// one writer.
     fn append_many_on(&self, conn: &Connection, reports: &[Report]) -> Vec<Result<Arc<BatchMeta>>> {
-        // Held for the whole transaction: a flush that copies and deletes the
-        // same rows must not interleave with this insert. Other appends only
-        // take the read side, so they still run in parallel.
-        let _no_flush_in_flight = self.flush_gate.read();
+        // Clear a transaction left aborted by an earlier failure before any
+        // staging DDL runs; otherwise DuckDB refuses every statement.
+        let _ = conn.execute_batch("ROLLBACK");
+        if let Err(err) = crate::native::create_staging(conn) {
+            let message = err.to_string();
+            return reports
+                .iter()
+                .map(|_| Err(Error::Db(message.clone())))
+                .collect();
+        }
         let mut out: Vec<Option<Result<Arc<BatchMeta>>>> =
             (0..reports.len()).map(|_| None).collect();
         let mut prepared: Vec<PreparedBatch<'_>> = Vec::with_capacity(reports.len());
 
         for (index, report) in reports.iter().enumerate() {
-            // Validate here rather than trusting the caller: `append_owned`
-            // always did, and a batch is only safe to share a transaction if
-            // one bad report can still be refused on its own.
             if let Err(err) = report.validate() {
                 out[index] = Some(Err(err));
                 continue;
@@ -2426,8 +2034,6 @@ impl Store {
                 ids.next_batch = ids.next_batch.saturating_add(1);
                 id
             };
-            // Interning frames and stacks before the transaction means a bad
-            // report is rejected on its own, without a half-written batch.
             match self.prepare_rows(report) {
                 Ok(rows) => {
                     let bytes = rows.samples.len() as u64 * 24
@@ -2456,67 +2062,90 @@ impl Store {
             #[cfg(test)]
             self.commits
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let frames_t = self.wtable("frames");
-            let stacks_t = self.wtable("stacks");
-            let stack_frames_t = self.wtable("stack_frames");
-            let samples_t = self.wtable("samples");
-            let batches_t = self.wtable("batches");
             let written = (|| -> Result<Vec<Arc<BatchMeta>>> {
-                in_transaction(conn, "COMMIT", |conn| -> Result<()> {
-                    // `Appender` instead of prepared statements: the same rows
-                    // go through the engine's bulk path. Measured on this
-                    // build, a prepared `execute` costs ~0.9 ms per row and
-                    // `append_row` ~0.002 ms, which was the difference between
-                    // a 300-report upload taking 4.4 s and a few milliseconds.
-                    {
-                        let mut appender = conn.appender(&frames_t).map_err(db_err)?;
-                        for batch in &prepared {
-                            for (id, frame) in &batch.rows.frames {
-                                appender
-                                    .append_row(params![
-                                        *id as i32,
-                                        frame.module.as_str(),
-                                        frame.symbol.as_str(),
-                                        frame.file.as_str(),
-                                        frame.line as i32
-                                    ])
-                                    .map_err(db_err)?;
-                            }
-                        }
-                        appender.flush().map_err(db_err)?;
-                    }
-                    {
-                        let mut appender = conn.appender(&stacks_t).map_err(db_err)?;
-                        for batch in &prepared {
-                            for (id, frames) in &batch.rows.stacks {
-                                appender
-                                    .append_row(params![*id as i64, pack_frames(frames)])
-                                    .map_err(db_err)?;
-                            }
-                        }
-                        appender.flush().map_err(db_err)?;
-                    }
-                    // The relational view of the same dictionary rows, derived
-                    // here rather than staged in `PendingBatch`: it costs one
-                    // pass over rows that are already in memory, while a second
-                    // staged vector would double the per-flush allocation.
-                    {
-                        let mut appender = conn.appender(&stack_frames_t).map_err(db_err)?;
-                        for batch in &prepared {
-                            for (id, frames) in &batch.rows.stacks {
-                                for (ord, frame) in frames.iter().enumerate() {
+                // Stage rows are transient. Every row goes to Parquet before
+                // the manifest names the new file; the DuckDB staging tables
+                // are emptied and never hold a second copy of the history.
+                let entries = in_transaction(
+                    conn,
+                    "COMMIT",
+                    |conn| -> Result<Vec<(&'static str, crate::native::FileEntry)>> {
+                        conn.execute_batch(
+                            "DELETE FROM stage_frames; DELETE FROM stage_stacks; \
+                             DELETE FROM stage_stack_frames; DELETE FROM stage_batches; \
+                             DELETE FROM stage_samples; DELETE FROM stage_net_nodes; \
+                             DELETE FROM stage_net_edges;",
+                        )
+                        .map_err(db_err)?;
+                        {
+                            let mut appender = conn.appender("stage_frames").map_err(db_err)?;
+                            for batch in &prepared {
+                                for (id, frame) in &batch.rows.frames {
                                     appender
-                                        .append_row(params![*id as i64, ord as i32, *frame as i32])
+                                        .append_row(params![
+                                            *id as i32,
+                                            frame.module.as_str(),
+                                            frame.symbol.as_str(),
+                                            frame.file.as_str(),
+                                            frame.line as i32
+                                        ])
                                         .map_err(db_err)?;
                                 }
                             }
+                            appender.flush().map_err(db_err)?;
                         }
-                        appender.flush().map_err(db_err)?;
-                    }
-                    {
-                        let mut appender = conn.appender(&samples_t).map_err(db_err)?;
-                        for batch in &prepared {
-                            for (stack_id, value) in &batch.rows.samples {
+                        {
+                            let mut appender = conn.appender("stage_stacks").map_err(db_err)?;
+                            for batch in &prepared {
+                                for (id, frames) in &batch.rows.stacks {
+                                    appender
+                                        .append_row(params![*id as i64, pack_frames(frames)])
+                                        .map_err(db_err)?;
+                                }
+                            }
+                            appender.flush().map_err(db_err)?;
+                        }
+                        {
+                            let mut appender =
+                                conn.appender("stage_stack_frames").map_err(db_err)?;
+                            for batch in &prepared {
+                                for (id, frames) in &batch.rows.stacks {
+                                    for (ord, frame) in frames.iter().enumerate() {
+                                        appender
+                                            .append_row(params![
+                                                *id as i64,
+                                                ord as i32,
+                                                *frame as i32
+                                            ])
+                                            .map_err(db_err)?;
+                                    }
+                                }
+                            }
+                            appender.flush().map_err(db_err)?;
+                        }
+                        {
+                            let mut appender = conn.appender("stage_samples").map_err(db_err)?;
+                            for batch in &prepared {
+                                for (stack_id, value) in &batch.rows.samples {
+                                    appender
+                                        .append_row(params![
+                                            batch.batch_id as i64,
+                                            batch.report.profile_type.as_str(),
+                                            batch.report.service_name.as_str(),
+                                            batch.labels.as_str(),
+                                            ts(batch.report.start_ns),
+                                            ts(batch.report.end_ns),
+                                            *stack_id as i64,
+                                            *value as i64
+                                        ])
+                                        .map_err(db_err)?;
+                                }
+                            }
+                            appender.flush().map_err(db_err)?;
+                        }
+                        {
+                            let mut appender = conn.appender("stage_batches").map_err(db_err)?;
+                            for batch in &prepared {
                                 appender
                                     .append_row(params![
                                         batch.batch_id as i64,
@@ -2525,40 +2154,28 @@ impl Store {
                                         batch.labels.as_str(),
                                         ts(batch.report.start_ns),
                                         ts(batch.report.end_ns),
-                                        *stack_id as i64,
-                                        *value as i64
+                                        batch.total_value as i64,
+                                        batch.rows.samples.len() as i64,
+                                        batch.bytes as i64,
+                                        ts(batch.created_ns)
                                     ])
                                     .map_err(db_err)?;
                             }
+                            appender.flush().map_err(db_err)?;
                         }
-                        appender.flush().map_err(db_err)?;
-                    }
-                    {
-                        let mut appender = conn.appender(&batches_t).map_err(db_err)?;
-                        for batch in &prepared {
-                            appender
-                                .append_row(params![
-                                    batch.batch_id as i64,
-                                    batch.report.profile_type.as_str(),
-                                    batch.report.service_name.as_str(),
-                                    batch.labels.as_str(),
-                                    ts(batch.report.start_ns),
-                                    ts(batch.report.end_ns),
-                                    batch.total_value as i64,
-                                    batch.rows.samples.len() as i64,
-                                    batch.bytes as i64,
-                                    ts(batch.created_ns)
-                                ])
-                                .map_err(db_err)?;
-                        }
-                        appender.flush().map_err(db_err)?;
-                    }
-                    Ok(())
-                })?;
-                // Fold every batch into the catalogue aggregate before releasing
-                // the writer. A caller that appends and then asks for stats must
-                // see its own write, and a recount can only run while it owns
-                // this connection.
+                        self.flush_prepared_staging(conn, &prepared)
+                    },
+                )?;
+                {
+                    let ids = self.ids.lock();
+                    self.native.commit_batch_on(
+                        Some(conn),
+                        entries,
+                        ids.next_frame,
+                        ids.next_stack,
+                        ids.next_batch,
+                    )?;
+                }
                 if let Some(agg) = self.agg.lock().as_mut() {
                     for batch in &prepared {
                         agg.add(
@@ -2601,8 +2218,27 @@ impl Store {
                     }
                 }
                 Err(err) => {
-                    // One transaction, one outcome: a commit that failed wrote
-                    // nothing, so every report in it failed.
+                    // Frames interning happened before the transaction. If
+                    // the Parquet write or manifest publish fails, those
+                    // cache entries must not survive: a later batch reusing
+                    // the frame would skip writing its definition and leave
+                    // stacks pointing at an id that was never committed.
+                    {
+                        let mut cache = self.frame_cache.lock();
+                        for batch in &prepared {
+                            for (id, frame) in &batch.rows.frames {
+                                let key = (
+                                    frame.module.clone(),
+                                    frame.symbol.clone(),
+                                    frame.file.clone(),
+                                    frame.line,
+                                );
+                                if cache.get(&key).copied() == Some(*id) {
+                                    cache.remove(&key);
+                                }
+                            }
+                        }
+                    }
                     let message = format!("the batch was not committed: {err}");
                     for batch in &prepared {
                         out[batch.index] = Some(Err(Error::Db(message.clone())));
@@ -2618,6 +2254,170 @@ impl Store {
             .collect()
     }
 
+    /// Write every non-empty staging table to its own Parquet file and return
+    /// manifest entries. Called inside the ingest transaction; files not named
+    /// by the manifest are orphaned and invisible after a crash.
+    fn flush_prepared_staging(
+        &self,
+        conn: &Connection,
+        prepared: &[PreparedBatch<'_>],
+    ) -> Result<Vec<(&'static str, crate::native::FileEntry)>> {
+        let mut min_start = u64::MAX;
+        let mut max_end = 0u64;
+        let mut min_frame = u32::MAX;
+        let mut max_frame = 0u32;
+        let mut min_stack = u64::MAX;
+        let mut max_stack = 0u64;
+        let mut sum_total = 0u64;
+        let mut sum_logical = 0u64;
+        for batch in prepared {
+            min_start = min_start.min(batch.report.start_ns);
+            max_end = max_end.max(batch.report.end_ns);
+            sum_total = sum_total.saturating_add(batch.total_value);
+            sum_logical = sum_logical.saturating_add(batch.bytes);
+            for (id, _) in &batch.rows.frames {
+                min_frame = min_frame.min(*id);
+                max_frame = max_frame.max(*id);
+            }
+            for (id, _) in &batch.rows.stacks {
+                min_stack = min_stack.min(*id);
+                max_stack = max_stack.max(*id);
+            }
+        }
+        let mut entries = Vec::new();
+        let mut push = |table: &'static str,
+                        min_ns: u64,
+                        max_ns: u64,
+                        min_id: u64,
+                        max_id: u64|
+         -> Result<()> {
+            if let Some(entry) =
+                self.write_stage_parquet(conn, table, min_ns, max_ns, min_id, max_id)?
+            {
+                entries.push((table, entry));
+            }
+            Ok(())
+        };
+        push("frames", 0, u64::MAX, min_frame as u64, max_frame as u64)?;
+        if min_stack != u64::MAX {
+            push("stacks", min_start, max_end, min_stack, max_stack)?;
+            push("stack_frames", min_start, max_end, min_stack, max_stack)?;
+        }
+        push("batches", min_start, max_end, 0, 0)?;
+        push("samples", min_start, max_end, 0, 0)?;
+        drop(push);
+        if let Some((_, entry)) = entries.iter_mut().find(|(table, _)| *table == "batches") {
+            entry.batch_count = prepared.len() as u64;
+            entry.total_value = sum_total;
+            entry.logical_bytes = sum_logical;
+        }
+        Ok(entries)
+    }
+
+    fn write_stage_parquet(
+        &self,
+        conn: &Connection,
+        table: &'static str,
+        min_ns: u64,
+        max_ns: u64,
+        min_id: u64,
+        max_id: u64,
+    ) -> Result<Option<crate::native::FileEntry>> {
+        let count: i64 = conn
+            .query_row(&format!("SELECT COUNT(*) FROM stage_{table}"), [], |row| {
+                row.get(0)
+            })
+            .map_err(db_err)?;
+        if count == 0 {
+            return Ok(None);
+        }
+        let id = self.native.alloc_file_id();
+        let (rel, _tmp_hint) = self.native.target_path(table, id);
+        let tmp = self
+            .parquet
+            .dir
+            .join(format!(".write-{id}-{table}.parquet"));
+        let tmp_sql = tmp.to_string_lossy().replace('\\', "/");
+        let esc = |s: &str| s.replace('\'', "''");
+        let opts = "(FORMAT PARQUET, COMPRESSION ZSTD, ROW_GROUP_SIZE 122880)";
+        let result = (|| -> Result<crate::native::FileEntry> {
+            conn.execute_batch(&format!(
+                "COPY (SELECT * FROM stage_{table}) TO '{}' {opts}",
+                esc(&tmp_sql)
+            ))
+            .map_err(db_err)?;
+            let staged: i64 = conn
+                .query_row(
+                    &format!("SELECT COUNT(*) FROM read_parquet('{}')", esc(&tmp_sql)),
+                    [],
+                    |row| row.get(0),
+                )
+                .map_err(db_err)?;
+            if staged != count {
+                return Err(Error::Db(format!(
+                    "stage {table} row count changed while writing Parquet ({staged} != {count})"
+                )));
+            }
+            let bytes = std::fs::metadata(&tmp)?.len();
+            let path = if rel.starts_with("s3://") {
+                let remote = esc(&rel);
+                conn.execute_batch(&format!(
+                    "COPY (SELECT * FROM read_parquet('{}')) TO '{}' {opts}",
+                    esc(&tmp_sql),
+                    remote
+                ))
+                .map_err(db_err)?;
+                let remote_count: i64 = conn
+                    .query_row(
+                        &format!("SELECT COUNT(*) FROM read_parquet('{}')", remote),
+                        [],
+                        |row| row.get(0),
+                    )
+                    .map_err(db_err)?;
+                if remote_count != count {
+                    return Err(Error::Db(format!(
+                        "S3 Parquet {table} row count mismatch ({remote_count} != {count})"
+                    )));
+                }
+                let _ = std::fs::remove_file(&tmp);
+                rel.clone()
+            } else {
+                let target = self.native.root().join(&rel);
+                if let Some(parent) = target.parent() {
+                    std::fs::create_dir_all(parent)?;
+                }
+                if target.exists() {
+                    let _ = std::fs::remove_file(&target);
+                }
+                std::fs::rename(&tmp, &target)?;
+                rel.clone()
+            };
+            Ok(crate::native::FileEntry {
+                id,
+                path,
+                min_ns,
+                max_ns,
+                min_id,
+                max_id,
+                rows: count as u64,
+                bytes,
+                batch_count: 0,
+                total_value: 0,
+                logical_bytes: 0,
+            })
+        })();
+        if result.is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+        match result {
+            Ok(entry) => {
+                conn.execute_batch(&format!("DELETE FROM stage_{table}"))
+                    .map_err(db_err)?;
+                Ok(Some(entry))
+            }
+            Err(err) => Err(err),
+        }
+    }
     /// Turn a report into the three row sets the transaction will insert.
     ///
     /// Deduplication happens twice and for two different reasons: frames are
@@ -2963,28 +2763,9 @@ impl Store {
             .copied()
             .filter(|id| !out.contains_key(id))
             .collect();
-        let mut blob =
-            self.load_stacks_from(conn, &self.span("stacks", from_ns, until_ns), &unresolved)?;
+        let mut blob = self.load_stacks_from(conn, "stacks", &unresolved)?;
         for (id, frames) in blob.drain() {
             out.entry(id).or_insert(frames);
-        }
-        if out.len() < wanted.len() {
-            // A row can legitimately sit outside the window: files written
-            // before dictionaries were sharded live in `hour=0`, and a stack
-            // written after the warm pass may not be in the current window yet.
-            // Only ids above the warm watermark can still be found this way;
-            // anything at or below it was already in the snapshot the cache
-            // holds, so retrying is a full dictionary read that cannot succeed
-            // 鈥攚hich is what kept every later query at the old cost.
-            let watermark = self.stacks_max_id.load(Ordering::Acquire);
-            let missing: Vec<u64> = wanted
-                .iter()
-                .copied()
-                .filter(|id| !out.contains_key(id) && *id > watermark)
-                .collect();
-            if !missing.is_empty() {
-                out.extend(self.load_stacks_from(conn, &self.span_all("stacks"), &missing)?);
-            }
         }
         if rel_ms >= 20 || out.len() < wanted.len() {
             info!(
@@ -3050,7 +2831,7 @@ impl Store {
     fn load_stacks_from(
         &self,
         conn: &Connection,
-        span: &str,
+        _span: &str,
         ids: &[u64],
     ) -> Result<HashMap<u64, Vec<u32>>> {
         if ids.is_empty() {
@@ -3085,39 +2866,17 @@ impl Store {
         // couple of microseconds a row. Read the dictionary and keep only the
         // ids this scan asked about.
         let wanted: HashSet<u64> = missing.iter().copied().collect();
-        // `stacks_max_id` marks how far the cache is *complete*: every stack row
-        // with an id at or below it is in the cache, so an id below it that
-        // missed above does not exist at all and is answered without reading
-        // anything. Without that distinction a single id that was never cached
-        // re-read the whole dictionary on every poll
-        // (`scanned=641971 wanted=76194`).
-        let cached_upto = self.stacks_max_id.load(Ordering::Acquire);
-        if missing.iter().all(|&id| id <= cached_upto) {
-            return Ok(out);
-        }
-        // `stack_id` is allocated monotonically, so anything newer than the
-        // cache lives in the last row groups and DuckDB's zone maps skip the
-        // rest. Ask for the tail only when every missing id is newer than
-        // everything already known.
-        let filter = if cached_upto > 0 && missing.iter().all(|&id| id > cached_upto) {
-            format!(" WHERE stack_id > {cached_upto}")
-        } else {
-            String::new()
-        };
+        // Name only the stack files whose id range can contain the missing ids.
+        let span = self.native.span_ids("stacks", &missing);
         let mut stmt = conn
-            .prepare_cached(&format!("SELECT stack_id, frames FROM {span}{filter}"))
+            .prepare_cached(&format!("SELECT stack_id, frames FROM {span}"))
             .map_err(db_err)?;
         let mut rows = stmt.query([]).map_err(db_err)?;
-        // Every row read is cached, not just the ones this query asked for:
-        // only then does `stacks_max_id` mean what it says. Rows are buffered
-        // so the cache write lock is taken once, after the scan.
         let budget = DICT_CACHE_ROWS.saturating_sub(self.stacks_by_id.read().len());
         let mut all: Vec<(u64, Vec<u32>)> = Vec::new();
-        let mut max_seen = 0u64;
         while let Some(row) = rows.next().map_err(db_err)? {
             seen += 1;
             let id = row.get::<_, i64>(0).map_err(db_err)?.max(0) as u64;
-            max_seen = max_seen.max(id);
             let blob: Vec<u8> = row.get(1).map_err(db_err)?;
             let frames = unpack_frames(&blob);
             if wanted.contains(&id) {
@@ -3129,19 +2888,12 @@ impl Store {
         }
         drop(rows);
         drop(stmt);
-        // The cache is complete up to `max_seen` only when nothing had to be
-        // dropped on the floor; once the budget is exhausted the watermark
-        // stops moving and misses fall back to a scan, which is correct.
-        let complete = all.len() == seen as usize;
         let inserted = all.len();
         if !all.is_empty() {
             let mut cache = self.stacks_by_id.write();
-            for (id, frames) in all {
-                cache.insert(id, std::sync::Arc::new(frames));
+            for (id, frames) in &all {
+                cache.insert(*id, std::sync::Arc::new(frames.clone()));
             }
-        }
-        if complete && max_seen > cached_upto {
-            self.stacks_max_id.fetch_max(max_seen, Ordering::AcqRel);
         }
         self.maybe_save_dict_cache(inserted);
         let elapsed = started.elapsed();
@@ -3169,7 +2921,6 @@ impl Store {
         // read 鈥攁 minute on a real tenant, which timed out the first query
         // after a restart 鈥攕o the cache fills from the scans that need it.
         let started = std::time::Instant::now();
-        let span = self.span_all("frames");
         let mut out = HashMap::with_capacity(ids.len());
         let mut seen = 0u64;
         let mut missing: Vec<u32> = Vec::with_capacity(ids.len());
@@ -3188,31 +2939,19 @@ impl Store {
             return Ok(out);
         }
         let wanted: HashSet<u32> = missing.iter().copied().collect();
-        // Same contract as [`Store::stacks_max_id`]: the cache holds every
-        // frame with an id at or below the watermark, so a miss below it means
-        // the frame does not exist.
-        let cached_upto = self.frames_max_id.load(Ordering::Acquire);
-        if missing.iter().all(|&id| id <= cached_upto) {
-            return Ok(out);
-        }
-        let filter = if cached_upto > 0 && missing.iter().all(|&id| id > cached_upto) {
-            format!(" WHERE frame_id > {cached_upto}")
-        } else {
-            String::new()
-        };
+        let missing64: Vec<u64> = missing.iter().map(|id| *id as u64).collect();
+        let span = self.native.span_ids("frames", &missing64);
         let mut stmt = conn
             .prepare_cached(&format!(
-                "SELECT frame_id, module, symbol, file, line FROM {span}{filter}"
+                "SELECT frame_id, module, symbol, file, line FROM {span}"
             ))
             .map_err(db_err)?;
         let mut rows = stmt.query([]).map_err(db_err)?;
         let budget = FRAME_CACHE_ROWS.saturating_sub(self.frames_by_id.read().len());
         let mut all: Vec<(u32, Frame)> = Vec::new();
-        let mut max_seen = 0u32;
         while let Some(row) = rows.next().map_err(db_err)? {
             seen += 1;
             let id = row.get::<_, i64>(0).map_err(db_err)?.max(0) as u32;
-            max_seen = max_seen.max(id);
             let frame = Frame {
                 module: row.get(1).map_err(db_err)?,
                 symbol: row.get(2).map_err(db_err)?,
@@ -3229,16 +2968,12 @@ impl Store {
         }
         drop(rows);
         drop(stmt);
-        let complete = all.len() == seen as usize;
         let inserted = all.len();
         if !all.is_empty() {
             let mut cache = self.frames_by_id.write();
             for (id, frame) in all {
                 cache.insert(id, std::sync::Arc::new(frame));
             }
-        }
-        if complete && max_seen > cached_upto {
-            self.frames_max_id.fetch_max(max_seen, Ordering::AcqRel);
         }
         self.maybe_save_dict_cache(inserted);
         let elapsed = started.elapsed();
@@ -3271,78 +3006,8 @@ impl Store {
     /// carries its own completeness watermarks 鈥攕o a stale or missing file only
     /// means more ids are fetched from Parquet.
     fn restore_dict_cache(&self) {
-        if !DICT_CACHE_ENABLED {
-            // The file is pure cache, so leaving it behind only means the next
-            // process that turns the cache back on restores stale entries. Drop
-            // it, and reclaim the disk it was holding on a tenant that is no
-            // longer allowed to keep the rows in memory (117 MiB on the tenant
-            // that motivated this).
-            let path = self.dict_cache_path();
-            if std::fs::remove_file(&path).is_ok() {
-                info!(path = %path.display(), "discarded the dictionary cache; residency caching is off");
-            }
-            return;
-        }
-        let path = self.dict_cache_path();
-        let bytes = match std::fs::read(&path) {
-            Ok(bytes) => bytes,
-            Err(_) => return,
-        };
-        let cache: DictCache = match bincode::deserialize(&bytes) {
-            Ok(cache) => cache,
-            Err(err) => {
-                debug!(path = %path.display(), error = %err, "ignoring unreadable dictionary cache");
-                return;
-            }
-        };
-        if cache.version != DICT_CACHE_VERSION {
-            debug!(
-                version = cache.version,
-                "ignoring dictionary cache from another layout"
-            );
-            return;
-        }
-        let started = std::time::Instant::now();
-        let (stacks, frames) = (cache.stacks.len(), cache.frames.len());
-        {
-            let mut map = self.stacks_by_id.write();
-            map.reserve(stacks);
-            for (id, frames) in cache.stacks {
-                map.insert(id, std::sync::Arc::new(frames));
-            }
-        }
-        {
-            let mut map = self.frames_by_id.write();
-            map.reserve(frames);
-            for (id, frame) in cache.frames {
-                map.insert(id, std::sync::Arc::new(frame));
-            }
-        }
-        // Only claim the watermarks the file actually carried: entries past
-        // them were never written down, so they must still be fetched.
-        self.stacks_max_id
-            .fetch_max(cache.stacks_upto, Ordering::AcqRel);
-        self.frames_max_id
-            .fetch_max(cache.frames_upto, Ordering::AcqRel);
-        // The counters were seeded from the stored tables, but a cache entry can
-        // outlive the rows that named it (retention drops whole hours), and
-        // handing that id to a new frame would alias the stale entry.
-        {
-            let mut ids = self.ids.lock();
-            ids.next_frame = ids.next_frame.max(cache.frames_upto.saturating_add(1));
-            ids.next_stack = ids.next_stack.max(cache.stacks_upto.saturating_add(1));
-        }
-        *self.dict_saved_at.lock() = Some(std::time::Instant::now());
-        info!(
-            stage = "dict_cache",
-            path = %path.display(),
-            stacks,
-            frames,
-            stacks_upto = cache.stacks_upto,
-            frames_upto = cache.frames_upto,
-            elapsed_ms = started.elapsed().as_millis() as u64,
-            "dictionaries restored from disk"
-        );
+        // Dictionaries are loaded on demand from the Parquet files named by the
+        // manifest. There is no full-history cache to restore at open.
     }
 
     /// Write both dictionary caches to disk.
@@ -3351,74 +3016,11 @@ impl Store {
     /// the rename leaves the previous file intact, which is why the write goes
     /// through a temp file at all.
     fn save_dict_cache(&self) {
-        if !DICT_CACHE_ENABLED {
-            return;
-        }
-        let started = std::time::Instant::now();
-        let cache = DictCache {
-            version: DICT_CACHE_VERSION,
-            stacks_upto: self.stacks_max_id.load(Ordering::Acquire),
-            frames_upto: self.frames_max_id.load(Ordering::Acquire),
-            stacks: self
-                .stacks_by_id
-                .read()
-                .iter()
-                .map(|(id, frames)| (*id, (**frames).clone()))
-                .collect(),
-            frames: self
-                .frames_by_id
-                .read()
-                .iter()
-                .map(|(id, frame)| (*id, (**frame).clone()))
-                .collect(),
-        };
-        let dir = self.cfg.root.join("cache");
-        if std::fs::create_dir_all(&dir).is_err() {
-            return;
-        }
-        let path = dir.join(DICT_CACHE_FILE);
-        let tmp = dir.join(format!("{DICT_CACHE_FILE}.tmp"));
-        let bytes = match bincode::serialize(&cache) {
-            Ok(bytes) => bytes,
-            Err(err) => {
-                debug!(error = %err, "could not serialize dictionary cache");
-                return;
-            }
-        };
-        if let Err(err) = std::fs::write(&tmp, &bytes) {
-            debug!(error = %err, "could not write dictionary cache");
-            return;
-        }
-        if std::fs::rename(&tmp, &path).is_err() {
-            let _ = std::fs::remove_file(&tmp);
-            return;
-        }
-        *self.dict_saved_at.lock() = Some(std::time::Instant::now());
-        info!(
-            stage = "dict_cache",
-            path = %path.display(),
-            bytes = bytes.len(),
-            stacks = cache.stacks.len(),
-            frames = cache.frames.len(),
-            elapsed_ms = started.elapsed().as_millis() as u64,
-            "dictionaries saved to disk"
-        );
+        // The dictionary cache is a bounded, derived LRU; it is not persisted.
     }
 
-    /// Persist the dictionaries if the scan that just ran moved them, at most
-    /// once a minute: a flush every ten seconds would otherwise rewrite the
-    /// file for a handful of new ids.
-    fn maybe_save_dict_cache(&self, inserted: usize) {
-        if inserted == 0 {
-            return;
-        }
-        let due = match *self.dict_saved_at.lock() {
-            Some(at) => at.elapsed() >= DICT_SAVE_INTERVAL,
-            None => true,
-        };
-        if due || inserted >= DICT_SAVE_MIN_ROWS {
-            self.save_dict_cache();
-        }
+    fn maybe_save_dict_cache(&self, _inserted: usize) {
+        // No persisted dictionary cache; see save_dict_cache.
     }
 
     pub fn stats(&self) -> StoreStats {
@@ -3579,223 +3181,37 @@ impl Store {
         })
     }
 
-    /// Physical footprint of the tenant's durable data: the Parquet files on
-    /// local disk. The hot tier and DuckDB itself are in memory and disappear
-    /// on restart, which is why they are not part of the disk cap.
+    /// Physical footprint of the tenant's durable data.
     fn disk_bytes(&self) -> u64 {
-        parquet::staged_bytes(&self.parquet)
+        self.native.staged_bytes()
     }
 
-    /// Make everything accepted so far queryable.
-    ///
-    /// `/api/v1/flush` promises that a caller can query its own write right
-    /// after the response. In the asynchronous ingest mode the upload may still
-    /// be sitting in a segment, so a flush has to convert first, then drain the
-    /// hot tier the converter produced.
-    pub fn flush_durable(&self) -> Result<usize> {
-        self.wal.seal();
-        // A converter may already have claimed one of the segments this flush
-        // wants to publish. Waiting for the log to empty is what makes the
-        // endpoint's promise true: after `/flush`, everything accepted before
-        // the call is queryable 鈥攏ot "everything except what another thread
-        // happens to be holding".
-        let deadline = Instant::now() + std::time::Duration::from_secs(10);
-        let mut total = 0usize;
-        loop {
-            total += self.convert_pending()?.flushed_rows;
-            total += self.flush_all_hot()?;
-            let (bytes, _) = self.wal_stats();
-            if bytes == 0 {
-                return Ok(total);
-            }
-            if Instant::now() >= deadline {
-                return Err(Error::Busy(
-                    "the ingest log did not drain in time; retry the flush".into(),
-                ));
-            }
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
-    }
-
-    /// Flush the in-memory hot tier to a validated local Parquet fragment.
-    pub fn flush_hot(&self) -> Result<usize> {
-        let conn = self.lock_conn(ConnUser::Flush);
-        let moved = parquet::flush_hot(&conn, &self.parquet)?;
-        self.last_flush_ns
-            .store(now_ns(), std::sync::atomic::Ordering::Relaxed);
-        // A flush moves rows from the hot tier into a file; the row count, the
-        // value sum and the time bounds are all unchanged. Dropping the cached
-        // catalogue here made every flush invalidate the whole tenant, and the
-        // next poll re-scanned every file just to print the same numbers.
-        Ok(moved)
-    }
-
-    /// Move one bounded slice of the hot tier to Parquet.
-    ///
-    /// The slice is what makes the queue work: a job that moves 200k rows hands
-    /// the writer back in a fraction of a second, so the reports queued behind
-    /// it still commit promptly. An all-or-nothing flush had the opposite
-    /// problem 鈥攐n a tenant with a backlog it would own the writer for minutes,
-    /// which is why the pass that ran on a timer could never afford to start.
-    ///
-    /// Rows move between tiers; the catalogue's counts, sums and time bounds do
-    /// not change, so nothing invalidates.
-    fn flush_chunk(&self) -> Result<usize> {
-        let conn = self.lock_conn(ConnUser::Flush);
-        let moved = self.flush_chunk_on(&conn)?;
-        Ok(moved)
-    }
-
-    /// One bounded flush slice on a connection the caller owns.
-    ///
-    /// The lock matters because a flush is a `COPY` followed by a `DELETE`:
-    /// two of those at once would fight over the same rows. Appends may run in
-    /// parallel, deletions may not.
-    fn flush_chunk_on(&self, conn: &Connection) -> Result<usize> {
-        let _no_append_in_flight = self.flush_gate.write();
-        let moved = parquet::flush_hot_bounded(conn, &self.parquet, parquet::FLUSH_CHUNK_ROWS)?;
-        self.last_flush_ns.store(now_ns(), Ordering::Relaxed);
-        Ok(moved)
-    }
-
-    /// Flush on the configured cadence, on the writer thread's queue.
-    ///
-    /// This used to try the writer lock for 500 ms and skip the tick, to stay
-    /// out of the way of queries. Under steady ingest the writer is never free
-    /// for 500 ms 鈥攅very append is a writer transaction 鈥攕o the pass never
-    /// ran at all, the hot tier grew to millions of rows, and each query paid to
-    /// scan them. As a queued job it always gets a turn, and because it is now
-    /// sliced it does not monopolise that turn.
-    pub fn flush_hot_when_idle(&self) -> Result<usize> {
-        let now = now_ns();
-        let last = self.last_flush_ns.load(Ordering::Relaxed);
-        if now.saturating_sub(last) < self.cfg.flush_interval_ns() {
-            return Ok(0);
-        }
-        self.flush_until_caught_up()
-    }
-
-    /// [`Store::flush_hot_when_idle`], repeated until the backlog is gone.
-    ///
-    /// One pass per tick would leave a multi-million-row backlog draining for
-    /// half an hour, and until it is gone every query scans it. Each iteration
-    /// is a separate job, so appends interleave between slices instead of
-    /// waiting behind the whole drain. The cadence check lives in the caller:
-    /// once a drain has started it must not stop after one slice because the
-    /// clock says the next flush is ten seconds away.
-    pub fn flush_until_caught_up(&self) -> Result<usize> {
-        const MAX_SLICES: usize = 8;
-        let mut total = 0usize;
-        let mut slices = 0usize;
-        for _ in 0..MAX_SLICES {
-            let moved = self.run_exclusive(Store::flush_chunk)?;
-            total += moved;
-            slices += 1;
-            if moved < parquet::FLUSH_CHUNK_ROWS {
-                break;
-            }
-        }
-        // A backlog that never drains is invisible without this: the pass
-        // reports success every tick, and the only symptom is that every query
-        // keeps scanning the tier it was supposed to shrink.
-        if total > 0 {
-            info!(
-                stage = "flush_drain",
-                slices,
-                moved = total,
-                "moved hot rows to Parquet"
-            );
-        }
-        Ok(total)
-    }
-
-    /// Run one bounded flush slice.
-    ///
-    /// Tests only. Production reaches this through the writer thread, which is
-    /// also what makes the slice size observable: a slice is the unit of time an
-    /// ingest can be made to wait.
-    #[cfg(test)]
-    pub(crate) fn flush_slice(&self, budget: usize) -> Result<usize> {
-        let conn = self.lock_conn(ConnUser::Flush);
-        parquet::flush_hot_bounded(&conn, &self.parquet, budget)
-    }
-
-    /// Merge each completed hour's local Parquet files into one final file.
-    /// Throttled to once every ten minutes so the tick stays cheap.
-    pub fn compact_local(&self) -> Result<parquet::CompactStats> {
-        let now = now_ns();
-        const INTERVAL_NS: u64 = 600_000_000_000;
-        let last = self
-            .last_compact_ns
-            .load(std::sync::atomic::Ordering::Relaxed);
-        if now.saturating_sub(last) < INTERVAL_NS {
-            return Ok(parquet::CompactStats::default());
-        }
-        self.last_compact_ns
-            .store(now, std::sync::atomic::Ordering::Relaxed);
-        let current_hour = parquet::hour_tag()
-            .trim_start_matches('h')
-            .parse::<u64>()
-            .unwrap_or(u64::MAX);
-        // Merging rewrites Parquet files only; it cannot touch the hot tables.
-        // Keeping it on the maintenance connection is what stops a busy hour
-        // from making every ingest and dashboard query queue up.
-        let Some(conn) = self.maintenance_conn.try_lock_for(BACKGROUND_LOCK_WAIT) else {
-            return Ok(parquet::CompactStats::default());
-        };
-        let stats = parquet::compact_local(&conn, &self.parquet, current_hour)?;
+    /// Merge small Parquet files that are no longer being appended to.
+    pub fn compact(&self, now_ns: u64) -> Result<CompactStats> {
+        let mut stats = CompactStats::default();
+        let conn = self.maintenance_conn.lock();
+        self.native.compact(&conn, now_ns, &mut stats)?;
         drop(conn);
-        // A merge rewrites the same rows into fewer files, so the row counts
-        // the catalogue caches are still correct, and the file index was
-        // refreshed inside `compact_local`. Invalidate nothing.
+        self.native.purge_retired(std::time::Duration::ZERO);
+        self.last_compact_ns
+            .store(now_ns, std::sync::atomic::Ordering::Relaxed);
         Ok(stats)
     }
 
-    /// Compact every hour, including the current one. Tests only.
-    #[cfg(test)]
-    pub(crate) fn compact_all_for_test(&self) -> Result<parquet::CompactStats> {
-        let conn = self.maintenance_conn.lock();
-        parquet::compact_local(&conn, &self.parquet, u64::MAX)
-    }
-
-    /// Upload completed local Parquet files to S3 and remove the local copies
-    /// only after the object has been verified. Runs entirely on the
-    /// maintenance connection; the read index is updated before the local
-    /// files are deleted, so no query is left naming a path that is gone.
-    pub fn archive_local(&self, now_ns: u64) -> Result<parquet::ArchiveStats> {
-        if self.parquet.mode != StorageMode::S3 {
-            return Ok(parquet::ArchiveStats::default());
-        }
-        let Some(s3) = &self.cfg.s3 else {
-            return Ok(parquet::ArchiveStats::default());
-        };
-        let Some(conn) = self.maintenance_conn.try_lock_for(BACKGROUND_LOCK_WAIT) else {
-            return Ok(parquet::ArchiveStats::default());
-        };
-        // Moving an hour from local staging to S3 does not change how many
-        // rows exist, so the catalogue's cached counts stay valid.
-        parquet::archive_local(&conn, &self.parquet, now_ns, s3)
-    }
-
-    /// Total bytes of Parquet files staged on local disk.
+    /// Total bytes of Parquet files named by the manifest.
     pub fn staged_bytes(&self) -> u64 {
-        parquet::staged_bytes(&self.parquet)
+        self.native.staged_bytes()
     }
 
-    /// How many Parquet files a window would name for one table. Tests only:
-    /// the whole point of sharding is that this number stays small.
+    /// How many Parquet files a window would name for one table. Tests only.
     #[cfg(test)]
     pub(crate) fn window_file_count(&self, table: &str, from_ns: u64, until_ns: u64) -> usize {
-        parquet::window_file_count(&self.parquet, table, from_ns, until_ns)
+        self.native.window_file_count(table, from_ns, until_ns)
     }
 
-    /// Rescan the local Parquet tree. Tests only: production code reindexes
-    /// after every flush, merge or removal.
+    /// The manifest is the index; a rescan is a no-op.
     #[cfg(test)]
-    pub(crate) fn reindex(&self) {
-        parquet::reindex_local(&self.parquet);
-    }
-
+    pub(crate) fn reindex(&self) {}
     pub fn series(
         &self,
         from_ns: u64,
@@ -3955,250 +3371,92 @@ impl Store {
 
     fn prune_now(&self, now_ns: u64) -> Result<PruneStats> {
         let mut stats = PruneStats::default();
-        let before = self.stats();
-        let archive_bytes: u64;
-
-        let samples_t = self.wtable("samples");
-        let batches_t = self.wtable("batches");
-        let nodes_t = self.wtable("net_nodes");
-        let edges_t = self.wtable("net_edges");
-        {
-            // Background work yields: if a query holds the connection, skip
-            // this pass. Retention and eviction are measured in hours; the
-            // next tick is a minute away and a query is what a user sees.
-            let Some(conn) = self.try_lock_conn(ConnUser::Prune, BACKGROUND_LOCK_WAIT) else {
-                return Ok(stats);
-            };
-            // The durable rows are Parquet files, not rows in a database file.
-            // Retention and the hard disk cap therefore have to remove whole
-            // committed files; deleting only from the hot tables reclaims no
-            // disk space at all.
-            let archives = parquet::prune_archives(
-                &self.parquet,
-                now_ns,
-                self.cfg.retention_ns,
-                self.cfg.max_disk_bytes,
-            )?;
-            archive_bytes = archives.bytes_reclaimed;
-            stats.removed_files = archives.files_removed;
-            // Retired files are kept for a grace period so a query that already
-            // named one can still open it. Collect the ones past it here rather
-            // than at the moment they are published: unlinking then fails the
-            // query that was already in flight.
-            let purged = parquet::purge_trash(&self.parquet, parquet::TRASH_TTL);
-            if purged > 0 {
-                debug!(files = purged, "collected retired Parquet files");
-            }
-            // `prune_archives` already rescanned the file index; there are no
-            // views left to rebuild.
-            // What this pass deletes, so the catalogue aggregate can be adjusted
-            // by subtraction. Recounting the whole archive instead is O(all
-            // data) on every pass, and a retention pass runs every interval: a
-            // catch-up deleted rows on each one and spent the writer on an
-            // 8-second scan each time, which is why ingest started answering
-            // 503. Subtracting is O(what is going away).
-            let mut deleted = (0usize, 0u64, 0u64);
-            if let Some(retention) = self.cfg.retention_ns {
-                let cutoff = now_ns.saturating_sub(retention);
-                // One pass removes at most `PRUNE_BATCH_ROWS` batches, oldest
-                // first, and the rest goes on the next tick.
-                //
-                // The delete used to be the whole expired range in one
-                // statement. On a database whose hot tier had grown to millions
-                // of rows 鈥攚hich is exactly what happens after a while of
-                // failed flushes 鈥攖hat single delete dirtied enough of the
-                // file that the CHECKPOINT below rewrote all of it: minutes
-                // inside one queued job. Every other producer timed out behind
-                // it, including the flush that would have shrunk the tier, so
-                // the state that caused the long delete was the state it
-                // preserved. A bounded delete converges in a few ticks instead
-                // and never costs more than one tick's worth of work.
-                //
-                // `<=` is deliberate. With `<` the boundary row itself stayed
-                // behind, so a tier whose last expired row was also its newest
-                // row deleted nothing on every subsequent pass: retention would
-                // stall one row short of done, forever.
-                if let Some(pass_cutoff) =
-                    expired_cutoff(&conn, &batches_t, cutoff, PRUNE_BATCH_ROWS)?
-                {
-                    let row = conn
-                        .query_row(
-                            &format!(
-                                "SELECT COUNT(*), COALESCE(SUM(total_value), 0), \
-                                 COALESCE(SUM(bytes), 0) FROM {batches_t} WHERE end_ns <= ?"
-                            ),
-                            params![ts(pass_cutoff)],
-                            |row| {
-                                Ok((
-                                    row.get::<_, i64>(0).unwrap_or(0),
-                                    row.get::<_, i64>(1).unwrap_or(0),
-                                    row.get::<_, i64>(2).unwrap_or(0),
-                                ))
-                            },
-                        )
-                        .unwrap_or((0, 0, 0));
-                    let removed = row.0.max(0);
-                    deleted = (removed as usize, row.1.max(0) as u64, row.2.max(0) as u64);
-                    conn.execute(
-                        &format!("DELETE FROM {samples_t} WHERE end_ns <= ?"),
-                        params![ts(pass_cutoff)],
-                    )
-                    .map_err(db_err)?;
-                    conn.execute(
-                        &format!("DELETE FROM {batches_t} WHERE end_ns <= ?"),
-                        params![ts(pass_cutoff)],
-                    )
-                    .map_err(db_err)?;
-                    // The map is a second, independent table family: it has
-                    // no batches, so it needs its own cutoff.
-                    conn.execute(
-                        &format!("DELETE FROM {nodes_t} WHERE bucket_ns <= ?"),
-                        params![ts(pass_cutoff)],
-                    )
-                    .map_err(db_err)?;
-                    conn.execute(
-                        &format!("DELETE FROM {edges_t} WHERE bucket_ns <= ?"),
-                        params![ts(pass_cutoff)],
-                    )
-                    .map_err(db_err)?;
-                    stats.removed_batches += removed as usize;
-                }
-            }
-
-            // In canonical modes the cap is enforced by removing whole
-            // Parquet generations above. Deleting hot rows here cannot shrink
-            // the archived dataset, and looping over `SUM(bytes)` would spin
-            // forever on data that lives in files (seen as a 100-second prune
-            // tick in the S3 staging test).
-            if let Some(limit) = self.cfg.max_disk_bytes
-                && !self.cfg.storage_mode.canonical().uses_parquet()
+        let conn = self.lock_conn(ConnUser::Prune);
+        // First collect what retention or the disk cap expires. Removing a
+        // manifest entry is atomic and O(entries); the actual Parquet files are
+        // unlinked later after the in-flight query grace period.
+        let cutoff = self
+            .cfg
+            .retention_ns
+            .map(|retention| now_ns.saturating_sub(retention));
+        let mut expired: HashSet<(String, u64)> = HashSet::new();
+        for (table, entry) in self.native.all_files() {
+            let time_scoped = matches!(
+                table.as_str(),
+                "samples" | "batches" | "net_nodes" | "net_edges" | "stacks" | "stack_frames"
+            );
+            if let Some(cutoff) = cutoff
+                && time_scoped
+                && entry.max_ns < cutoff
             {
-                let mut guard = 0;
-                let legacy_span = self.span_all("batches");
-                loop {
-                    let size: i64 = conn
-                        .query_row(
-                            &format!("SELECT COALESCE(SUM(bytes), 0) FROM {legacy_span}"),
-                            [],
-                            |row| row.get(0),
-                        )
-                        .unwrap_or(0);
-                    if size.max(0) as u64 <= limit || guard >= 10_000 {
-                        break;
-                    }
-                    guard += 1;
-                    let oldest: Option<(i64, i64, i64)> = conn
-                        .query_row(
-                            &format!(
-                                "SELECT batch_id, total_value, bytes FROM {legacy_span} \
-                                 ORDER BY start_ns ASC, batch_id ASC LIMIT 1"
-                            ),
-                            [],
-                            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-                        )
-                        .ok();
-                    let Some((batch_id, value, bytes)) = oldest else {
-                        break;
-                    };
-                    conn.execute(
-                        &format!("DELETE FROM {samples_t} WHERE batch_id = ?"),
-                        params![batch_id],
-                    )
-                    .map_err(db_err)?;
-                    conn.execute(
-                        &format!("DELETE FROM {batches_t} WHERE batch_id = ?"),
-                        params![batch_id],
-                    )
-                    .map_err(db_err)?;
-                    stats.removed_batches += 1;
-                    deleted.0 += 1;
-                    deleted.1 = deleted.1.saturating_add(value.max(0) as u64);
-                    deleted.2 = deleted.2.saturating_add(bytes.max(0) as u64);
-                }
+                expired.insert((table, entry.id));
             }
-
-            // Only rewrite the database file when this pass actually removed
-            // rows from it. Retention fires on its own interval whether or not
-            // there is anything to do, and an unconditional `CHECKPOINT` made
-            // every quiet pass rewrite the whole file 鈥攕econds of writer time
-            // to reclaim nothing, which is time the flush behind it waits for.
-            if deleted.0 > 0 {
-                conn.execute_batch("CHECKPOINT").map_err(db_err)?;
-            }
-            // Two ways to keep the catalogue honest after a prune, and the
-            // choice is about cost, not accuracy:
-            //
-            // - Rows deleted from the hot tables were counted by the aggregate,
-            //   and this pass already knows how many and how much, so subtract.
-            //   That is O(what is going away) and it is exact.
-            // - Whole Parquet files deleted by retention or the disk cap were
-            //   counted too, but their rows are not readable any more, so the
-            //   only exact answer is a recount. That is O(the whole archive) and
-            //   it runs while holding the writer, so it is confined to the case
-            //   that needs it.
-            //
-            // Recounting unconditionally 鈥攖he obvious version 鈥攎ade every
-            // retention pass read 4 million batches under the writer, eight
-            // seconds at a time, and ingest answered 503 throughout.
-            if stats.removed_files > 0 {
-                *self.agg.lock() = Some(self.recount(&conn)?);
-            } else if deleted.0 > 0 {
-                let mut slot = self.agg.lock();
-                if let Some(agg) = slot.as_mut() {
-                    agg.batch_count = agg.batch_count.saturating_sub(deleted.0);
-                    agg.total_value = agg.total_value.saturating_sub(deleted.1);
-                    agg.logical_bytes = agg.logical_bytes.saturating_sub(deleted.2);
-                    // The time bounds are left alone. They only move when the
-                    // oldest rows leave, and when they do it is retention that
-                    // took them 鈥攚hich also deletes their file, so the branch
-                    // above fixes the bounds in the same pass.
+        }
+        // Enforce the disk cap by evicting oldest data files once retention has
+        // run. Total bytes are manifest bytes, so the loop is bounded by the
+        // number of files, not by rows.
+        if let Some(limit) = self.cfg.max_disk_bytes {
+            let mut files = self.native.all_files();
+            files.sort_by_key(|(_, entry)| entry.max_ns);
+            let mut total: u64 = files.iter().map(|(_, entry)| entry.bytes).sum();
+            let mut index = 0usize;
+            while total > limit && index < files.len() {
+                let (table, entry) = &files[index];
+                index += 1;
+                if expired.contains(&(table.clone(), entry.id)) {
+                    continue;
                 }
+                // Do not evict global dictionary files ahead of the data that
+                // names them; if the cap is smaller than the dictionaries alone
+                // there is nothing safe left to remove.
+                if matches!(table.as_str(), "frames" | "stacks" | "stack_frames") {
+                    continue;
+                }
+                expired.insert((table.clone(), entry.id));
+                total = total.saturating_sub(entry.bytes);
             }
         }
 
-        let after = self.stats();
-        // Physical file size stays at its high-water mark after DELETE, so
-        // report the logical size actually released instead.
-        stats.removed_bytes = before
-            .logical_bytes
-            .saturating_sub(after.logical_bytes)
-            .saturating_add(archive_bytes);
+        let mut removed_bytes = 0u64;
+        let mut removed_batches = 0usize;
+        for (table, entry) in &self.native.all_files() {
+            if expired.contains(&(table.clone(), entry.id)) {
+                removed_bytes = removed_bytes.saturating_add(entry.bytes);
+                if table == "batches" {
+                    removed_batches = removed_batches.saturating_add(entry.rows as usize);
+                }
+            }
+        }
+        stats.removed_files = expired.len();
+        stats.removed_batches = removed_batches;
+        if !expired.is_empty() {
+            let entries = self.native.remove_where_on(Some(&conn), |table, entry| {
+                expired.contains(&(table.to_string(), entry.id))
+            })?;
+            if !entries.is_empty() && stats.removed_files == 0 {
+                stats.removed_files = entries.len();
+            }
+            *self.agg.lock() = Some(RowAgg::from_native(&self.native));
+        }
+        // Prune runs under the exclusive maintenance turn and has already
+        // published the new catalog, so waiting for the query grace period
+        // would leave the configured disk cap violated on disk. In-flight
+        // queries retry against the new manifest if a retired file vanishes.
+        let purged = self.native.purge_retired(std::time::Duration::ZERO);
+        if purged > 0 {
+            debug!(files = purged, "collected retired Parquet files");
+        }
+        stats.removed_bytes = removed_bytes;
         Ok(stats)
     }
-
     /// Delete every row (used by tests and `fsck --fix`).
     pub fn clear(&self) -> Result<()> {
-        let samples_t = self.wtable("samples");
-        let stacks_t = self.wtable("stacks");
-        let frames_t = self.wtable("frames");
-        let batches_t = self.wtable("batches");
-        let nodes_t = self.wtable("net_nodes");
-        let edges_t = self.wtable("net_edges");
-        {
-            let conn = self.lock_conn(ConnUser::Maintenance);
-            conn.execute_batch(&format!(
-                "DELETE FROM {samples_t}; DELETE FROM {stacks_t}; DELETE FROM {frames_t}; \
-                 DELETE FROM {batches_t}; DELETE FROM {nodes_t}; DELETE FROM {edges_t};"
-            ))
-            .map_err(db_err)?;
-            conn.execute_batch("CHECKPOINT").map_err(db_err)?;
-            // Nothing is left to count. Set it under the writer so a reader
-            // cannot observe the old totals after the rows are gone.
-            *self.agg.lock() = Some(RowAgg::default());
-        }
-        // In canonical modes the durable rows are Parquet files under
-        // `hour=<n>/`, so a clear must remove the whole table tree 鈥攁
-        // one-level `read_dir` would leave every shard behind. Archived S3
-        // objects are left for bucket lifecycle policies; for a full purge the
-        // operator clears the S3 prefix.
-        for def in parquet::TABLES {
-            let dir = self.parquet.table_dir(def.name);
-            let _ = std::fs::remove_dir_all(&dir);
-            let _ = std::fs::create_dir_all(&dir);
-        }
-        self.parquet.clear_index()?;
-        parquet::reindex_local(&self.parquet);
+        let conn = self.lock_conn(ConnUser::Maintenance);
+        self.native.clear(&conn)?;
+        *self.agg.lock() = Some(RowAgg::default());
         self.frame_cache.lock().clear();
+        self.stacks_by_id.write().clear();
+        self.frames_by_id.write().clear();
         *self.series_cache.lock() = None;
         let mut ids = self.ids.lock();
         ids.next_frame = 0;
@@ -4206,7 +3464,6 @@ impl Store {
         ids.next_batch = 0;
         Ok(())
     }
-
     /// Check that the database is readable and internally consistent.
     ///
     /// A real integrity check of the storage is DuckDB's job (`CHECKPOINT`
@@ -4257,55 +3514,113 @@ impl Store {
 
     /// Remove rows that break the schema's referential invariants.
     ///
-    /// A tenant is a *single* database, so a repair cannot throw the file away
-    /// the way a per-file store could: it would destroy the whole tenant.
-    /// Returns the number of rows removed.
+    /// Parquet files are immutable, so repairing means rewriting the few stack
+    /// and sample files that carry dangling rows and replacing their manifest
+    /// entries. A batch row is never dropped, so the catalogue stays exact.
     pub fn repair(&self) -> Result<usize> {
         let conn = self.lock_conn(ConnUser::Maintenance);
         let (broken, _) = self.dangling_stacks(&conn)?;
-        // Canonical names are VIEWs; DELETE must target the in-memory hot
-        // tables. Immutable Parquet files cannot be repaired in place.
-        let samples_t = self.wtable("samples");
-        let stacks_t = self.wtable("stacks");
-        let removed = in_transaction(&conn, "COMMIT", |conn| -> Result<usize> {
-            let mut removed = 0usize;
-            for stack_id in broken {
-                let id = stack_id as i64;
-                removed += conn
-                    .execute(
-                        &format!("DELETE FROM {samples_t} WHERE stack_id = ?"),
-                        params![id],
-                    )
-                    .map_err(db_err)?;
-                removed += conn
-                    .execute(
-                        &format!("DELETE FROM {stacks_t} WHERE stack_id = ?"),
-                        params![id],
-                    )
-                    .map_err(db_err)?;
-            }
-            // Samples whose stack is missing entirely (the other half of the
-            // invariant checked by `fsck`).
-            removed += conn
-                .execute(
-                    &format!(
-                        "DELETE FROM {samples_t} WHERE NOT EXISTS \
-                         (SELECT 1 FROM {stacks_t} k WHERE k.stack_id = {samples_t}.stack_id)"
-                    ),
-                    [],
-                )
+        let samples_span = self.span_all("samples");
+        let stacks_span = self.span_all("stacks");
+        let mut bad: HashSet<u64> = broken;
+        {
+            let mut stmt = conn
+                .prepare(&format!(
+                    "SELECT DISTINCT s.stack_id FROM {samples_span} s LEFT JOIN {stacks_span} k \
+                     USING (stack_id) WHERE k.stack_id IS NULL"
+                ))
                 .map_err(db_err)?;
-            Ok(removed)
-        })?;
-        // CHECKPOINT after the commit, not inside it: a failed checkpoint must
-        // not be mistaken for a failed transaction and trigger a ROLLBACK of
-        // work DuckDB already made durable.
-        conn.execute_batch("CHECKPOINT").map_err(db_err)?;
-        // No aggregate to fix up: repair removes stacks and orphaned samples,
-        // never a `batches` row, so the catalogue numbers are still exact.
-        Ok(removed)
+            let mut rows = stmt.query([]).map_err(db_err)?;
+            while let Some(row) = rows.next().map_err(db_err)? {
+                bad.insert(row.get::<_, i64>(0).map_err(db_err)?.max(0) as u64);
+            }
+        }
+        if bad.is_empty() {
+            return Ok(0);
+        }
+        let id_list = bad
+            .iter()
+            .map(|id| id.to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let count = |conn: &Connection, span: &str| -> Result<usize> {
+            conn.query_row(&format!("SELECT COUNT(*) FROM {span}"), [], |row| {
+                row.get::<_, i64>(0)
+            })
+            .map(|n| n.max(0) as usize)
+            .map_err(db_err)
+        };
+        let before = count(&conn, &samples_span)? + count(&conn, &stacks_span)?;
+        let predicate = format!("stack_id NOT IN ({id_list})");
+        self.rewrite_table_files(&conn, "stacks", &predicate)?;
+        self.rewrite_table_files(&conn, "samples", &predicate)?;
+        let after =
+            count(&conn, &self.span_all("samples"))? + count(&conn, &self.span_all("stacks"))?;
+        Ok(before.saturating_sub(after))
     }
 
+    /// Rewrite every Parquet file of one table, keeping only rows matching
+    /// `predicate`, and replace the manifest entries as each file succeeds.
+    fn rewrite_table_files(&self, conn: &Connection, table: &str, predicate: &str) -> Result<()> {
+        let entries: Vec<crate::native::FileEntry> = self
+            .native
+            .all_files()
+            .into_iter()
+            .filter(|(name, _)| name == table)
+            .map(|(_, entry)| entry)
+            .collect();
+        for entry in entries {
+            if entry.path.starts_with("s3://") {
+                return Err(Error::Db(
+                    "repair of S3-backed tenants is not supported in this build".into(),
+                ));
+            }
+            let source = self.native.resolve_path(&entry.path);
+            let tmp = self
+                .native
+                .root()
+                .join(format!(".repair-{}-{}.parquet", table, entry.id));
+            let sql = format!(
+                "COPY (SELECT * FROM read_parquet(['{}']) WHERE {predicate}) TO '{}' \
+                 (FORMAT PARQUET)",
+                source.replace('\'', "''"),
+                tmp.to_string_lossy().replace('\\', "/").replace('\'', "''")
+            );
+            conn.execute_batch(&sql).map_err(db_err)?;
+            let rows: u64 = conn
+                .query_row(
+                    &format!(
+                        "SELECT COUNT(*) FROM read_parquet(['{}'])",
+                        tmp.to_string_lossy().replace('\\', "/").replace('\'', "''")
+                    ),
+                    [],
+                    |row| row.get::<_, i64>(0),
+                )
+                .map(|n| n.max(0) as u64)
+                .map_err(db_err)?;
+            if rows == 0 {
+                let _ = std::fs::remove_file(&tmp);
+                self.native.remove_file(table, entry.id)?;
+                continue;
+            }
+            let new_id = self.native.alloc_file_id();
+            let dir = self.native.root().join("parquet").join(table);
+            std::fs::create_dir_all(&dir)?;
+            let dest = dir.join(format!("{new_id:020}.parquet"));
+            let bytes = std::fs::metadata(&tmp)?.len();
+            std::fs::rename(&tmp, &dest)?;
+            let new_entry = crate::native::FileEntry {
+                id: new_id,
+                path: format!("parquet/{table}/{new_id:020}.parquet"),
+                rows,
+                bytes,
+                ..entry.clone()
+            };
+            self.native.commit(table, new_entry)?;
+            self.native.remove_file(table, entry.id)?;
+        }
+        Ok(())
+    }
     /// Stacks that cannot be decoded against the frame dictionary, and the
     /// number of dangling frame references found inside them.
     ///
@@ -4374,115 +3689,127 @@ impl Store {
     }
 
     fn append_servicemap_now(&self, batch: &ServiceMapBatch) -> Result<()> {
-        // Reports arrive every few seconds, but a map query sums across a
-        // window of an hour or more. Using the report's own start as the bucket
-        // keeps every sample inside the window the dashboard asked for: a
-        // whole-minute floor moved each report up to 59 s into the past, so a
-        // sub-minute window could miss a batch that had just been written.
         let bucket = ts(batch.start_ns);
-        let nodes_t = self.wtable("net_nodes");
-        let edges_t = self.wtable("net_edges");
+        let nodes_t = "stage_net_nodes";
+        let edges_t = "stage_net_edges";
         let conn = self.write_conn()?;
-        in_transaction(&conn, "COMMIT", |conn| -> Result<()> {
-            if !batch.nodes.is_empty() {
-                // A zero in the gauge columns means "not learned yet", not
-                // "scaled to zero": an agent that has not seen the workload
-                // still reports pods=0, and that must not overwrite a real
-                // reading from the same bucket.
-                let mut stmt = conn
-                    .prepare(&format!(
-                        "INSERT INTO {nodes_t} (bucket_ns, node_id, namespace, workload, service, \
-                         kind, k8s_node, rx_bytes, tx_bytes, connections, retransmits, pods, ready, \
-                         instances, containers) \
-                         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
-                         ON CONFLICT (bucket_ns, node_id) DO UPDATE SET \
-                         namespace = excluded.namespace, workload = excluded.workload, \
-                         service = excluded.service, kind = excluded.kind, \
-                         k8s_node = excluded.k8s_node, \
-                         rx_bytes = {nodes_t}.rx_bytes + excluded.rx_bytes, \
-                         tx_bytes = {nodes_t}.tx_bytes + excluded.tx_bytes, \
-                         connections = {nodes_t}.connections + excluded.connections, \
-                         retransmits = {nodes_t}.retransmits + excluded.retransmits, \
-                         pods = CASE WHEN excluded.pods = 0 THEN {nodes_t}.pods \
-                             ELSE excluded.pods END, \
-                         ready = CASE WHEN excluded.ready = 0 THEN {nodes_t}.ready \
-                             ELSE excluded.ready END, \
-                         instances = excluded.instances, containers = excluded.containers"
-                    ))
+        let entries = in_transaction(
+            &conn,
+            "COMMIT",
+            |conn| -> Result<Vec<(&'static str, crate::native::FileEntry)>> {
+                conn.execute_batch("DELETE FROM stage_net_nodes; DELETE FROM stage_net_edges;")
                     .map_err(db_err)?;
-                for node in &batch.nodes {
-                    stmt.execute(params![
-                        bucket,
-                        node.id,
-                        node.namespace,
-                        node.workload,
-                        node.service,
-                        node.kind.as_str(),
-                        node.node,
-                        node.rx_bytes as i64,
-                        node.tx_bytes as i64,
-                        node.connections as i64,
-                        node.retransmits as i64,
-                        node.pods as i64,
-                        node.ready as i64,
-                        serde_json::to_string(&node.instances).unwrap_or_else(|_| "[]".into()),
-                        serde_json::to_string(&node.containers).unwrap_or_else(|_| "[]".into()),
-                    ])
-                    .map_err(db_err)?;
+                if !batch.nodes.is_empty() {
+                    let mut stmt = conn
+                        .prepare(&format!(
+                            "INSERT INTO {nodes_t} (bucket_ns, node_id, namespace, workload, service, \
+                             kind, k8s_node, rx_bytes, tx_bytes, connections, retransmits, pods, ready, \
+                             instances, containers) \
+                             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
+                             ON CONFLICT (bucket_ns, node_id) DO UPDATE SET \
+                             namespace = excluded.namespace, workload = excluded.workload, \
+                             service = excluded.service, kind = excluded.kind, \
+                             k8s_node = excluded.k8s_node, \
+                             rx_bytes = {nodes_t}.rx_bytes + excluded.rx_bytes, \
+                             tx_bytes = {nodes_t}.tx_bytes + excluded.tx_bytes, \
+                             connections = {nodes_t}.connections + excluded.connections, \
+                             retransmits = {nodes_t}.retransmits + excluded.retransmits, \
+                             pods = CASE WHEN excluded.pods = 0 THEN {nodes_t}.pods \
+                                 ELSE excluded.pods END, \
+                             ready = CASE WHEN excluded.ready = 0 THEN {nodes_t}.ready \
+                                 ELSE excluded.ready END, \
+                             instances = excluded.instances, containers = excluded.containers"
+                        ))
+                        .map_err(db_err)?;
+                    for node in &batch.nodes {
+                        stmt.execute(params![
+                            bucket,
+                            node.id,
+                            node.namespace,
+                            node.workload,
+                            node.service,
+                            node.kind.as_str(),
+                            node.node,
+                            node.rx_bytes as i64,
+                            node.tx_bytes as i64,
+                            node.connections as i64,
+                            node.retransmits as i64,
+                            node.pods as i64,
+                            node.ready as i64,
+                            serde_json::to_string(&node.instances).unwrap_or_else(|_| "[]".into()),
+                            serde_json::to_string(&node.containers).unwrap_or_else(|_| "[]".into()),
+                        ])
+                        .map_err(db_err)?;
+                    }
                 }
-            }
-            if !batch.edges.is_empty() {
-                let mut stmt = conn
-                    .prepare(&format!(
-                        "INSERT INTO {edges_t} (bucket_ns, client_id, server_id, protocol, \
-                         client_container, server_container, client_pod, server_pod, \
-                         connections, retransmits, tx_bytes, rx_bytes, rtt_us_sum, rtt_samples, \
-                         host, sql) \
-                         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
-                         ON CONFLICT (bucket_ns, client_id, server_id, protocol, client_pod, \
-                         server_pod, host, sql) DO UPDATE SET \
-                         client_container = excluded.client_container, \
-                         server_container = excluded.server_container, \
-                         connections = {edges_t}.connections + excluded.connections, \
-                         retransmits = {edges_t}.retransmits + excluded.retransmits, \
-                         tx_bytes = {edges_t}.tx_bytes + excluded.tx_bytes, \
-                         rx_bytes = {edges_t}.rx_bytes + excluded.rx_bytes, \
-                         rtt_us_sum = {edges_t}.rtt_us_sum + excluded.rtt_us_sum, \
-                         rtt_samples = {edges_t}.rtt_samples + excluded.rtt_samples"
-                    ))
-                    .map_err(db_err)?;
-                for edge in &batch.edges {
-                    stmt.execute(params![
-                        bucket,
-                        edge.client,
-                        edge.server,
-                        edge.protocol,
-                        edge.client_container,
-                        edge.server_container,
-                        edge.client_pod,
-                        edge.server_pod,
-                        edge.connections as i64,
-                        edge.retransmits as i64,
-                        edge.tx_bytes as i64,
-                        edge.rx_bytes as i64,
-                        edge.rtt_us_sum as i64,
-                        edge.rtt_samples as i64,
-                        edge.host,
-                        edge.sql,
-                    ])
-                    .map_err(db_err)?;
+                if !batch.edges.is_empty() {
+                    let mut stmt = conn
+                        .prepare(&format!(
+                            "INSERT INTO {edges_t} (bucket_ns, client_id, server_id, protocol, \
+                             client_container, server_container, client_pod, server_pod, \
+                             connections, retransmits, tx_bytes, rx_bytes, rtt_us_sum, rtt_samples, \
+                             host, sql) \
+                             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
+                             ON CONFLICT (bucket_ns, client_id, server_id, protocol, client_pod, \
+                             server_pod, host, sql) DO UPDATE SET \
+                             client_container = excluded.client_container, \
+                             server_container = excluded.server_container, \
+                             connections = {edges_t}.connections + excluded.connections, \
+                             retransmits = {edges_t}.retransmits + excluded.retransmits, \
+                             tx_bytes = {edges_t}.tx_bytes + excluded.tx_bytes, \
+                             rx_bytes = {edges_t}.rx_bytes + excluded.rx_bytes, \
+                             rtt_us_sum = {edges_t}.rtt_us_sum + excluded.rtt_us_sum, \
+                             rtt_samples = {edges_t}.rtt_samples + excluded.rtt_samples"
+                        ))
+                        .map_err(db_err)?;
+                    for edge in &batch.edges {
+                        stmt.execute(params![
+                            bucket,
+                            edge.client,
+                            edge.server,
+                            edge.protocol,
+                            edge.client_container,
+                            edge.server_container,
+                            edge.client_pod,
+                            edge.server_pod,
+                            edge.connections as i64,
+                            edge.retransmits as i64,
+                            edge.tx_bytes as i64,
+                            edge.rx_bytes as i64,
+                            edge.rtt_us_sum as i64,
+                            edge.rtt_samples as i64,
+                            edge.host,
+                            edge.sql,
+                        ])
+                        .map_err(db_err)?;
+                    }
                 }
-            }
-            Ok(())
-        })?;
-        // `total_bytes` is a directory walk, refreshed on every read of the
-        // cache; the row counts belong to `batches`, which this does not touch.
-        // Clearing the cache here made every service-map window 鈥攐ne per node
-        // every ten seconds 鈥攆orce the next dashboard poll to rescan the
-        // tenant's whole archive.
-        Ok(())
+                let mut entries = Vec::new();
+                if let Some(entry) = self.write_stage_parquet(
+                    conn,
+                    "net_nodes",
+                    batch.start_ns,
+                    batch.start_ns,
+                    0,
+                    0,
+                )? {
+                    entries.push(("net_nodes", entry));
+                }
+                if let Some(entry) = self.write_stage_parquet(
+                    conn,
+                    "net_edges",
+                    batch.start_ns,
+                    batch.start_ns,
+                    0,
+                    0,
+                )? {
+                    entries.push(("net_edges", entry));
+                }
+                Ok(entries)
+            },
+        )?;
+        self.native.commit_many_on(Some(&conn), entries)
     }
-
     /// Nodes of the map, busiest first.
     pub fn net_nodes(&self, from_ns: u64, until_ns: u64, limit: usize) -> Result<Vec<MapNode>> {
         // Same race as [`Store::scan`]: the index named a file that a merge
@@ -6103,20 +5430,19 @@ mod tests {
         store
             .append(&report("api", start, "a", &["leaf", "mid"], 5))
             .unwrap();
-        store.flush_hot().unwrap();
 
-        // Everything the query would name is on disk at this point.
         let samples_dir = dir.join("parquet").join("samples");
-        let mut victims = Vec::new();
-        for entry in walk_files(&samples_dir) {
-            victims.push(entry);
-        }
-        assert!(!victims.is_empty(), "the flush wrote no sample file");
-        // Retire them exactly as compaction/archive does, leaving the in-memory
-        // index untouched 鈥攖hat stale index is what used to break the query.
-        for path in &victims {
-            crate::parquet::retire_file(&store.parquet, path);
-        }
+        assert!(
+            !walk_files(&samples_dir).is_empty(),
+            "the ingest wrote no sample file"
+        );
+        // Retire the file through the manifest, exactly like prune/compaction,
+        // and let the grace period expire before querying.
+        store
+            .native
+            .remove_where_on(None, |table, entry| table == "samples" && entry.id > 0)
+            .unwrap();
+        store.native.purge_retired(std::time::Duration::ZERO);
 
         let scanned = store.scan(&crate::store::ScanQuery::new(
             &ProfileType::cpu(),
@@ -6150,174 +5476,64 @@ mod tests {
         out
     }
 
-    /// A flush must never run between the copy and the delete of another
-    /// flush's rows.
-    ///
-    /// `flush_hot` is `COPY` then `DELETE`, two statements. An append that
-    /// commits between them is deleted without ever reaching Parquet 鈥攕ilent
-    /// data loss that only shows up as a missing window. The append/flush gate
-    /// is what makes this test pass; without it the row count comes up short.
+    /// Concurrent appends must all reach the manifest without losing a batch.
     #[test]
-    fn concurrent_appends_and_flushes_lose_nothing() {
+    fn concurrent_appends_lose_nothing() {
         let dir =
             std::env::temp_dir().join(format!("lidlesseye-store-gate-{}", uuid::Uuid::new_v4()));
-        let mut cfg = StoreConfig::new(&dir);
-        cfg.wal_sync_interval_ms = Some(0);
-        let store = std::sync::Arc::new(Store::open(cfg).unwrap());
+        let store = std::sync::Arc::new(Store::open(StoreConfig::new(&dir)).unwrap());
         let start = crate::time::now_ns() - 60_000_000_000;
 
         const BATCHES: u64 = 120;
-        let conn_append = store.conn.lock().try_clone().unwrap();
-        let conn_flush = store.conn.lock().try_clone().unwrap();
-        let appender = store.clone();
-        let flusher = store.clone();
-
         std::thread::scope(|scope| {
-            let a = scope.spawn(move || {
-                for i in 0..BATCHES {
-                    let report = report("api", start + i, "a", &["leaf", "mid"], 1);
-                    let results = appender.append_many_on(&conn_append, &[report]);
-                    assert!(results.iter().all(|r| r.is_ok()));
-                }
-            });
-            let b = scope.spawn(move || {
-                for _ in 0..BATCHES {
-                    flusher.flush_all_hot_on(&conn_flush).unwrap();
-                }
-            });
-            a.join().unwrap();
-            b.join().unwrap();
+            for _ in 0..4 {
+                let appender = store.clone();
+                scope.spawn(move || {
+                    for i in 0..BATCHES / 4 {
+                        let report = report("api", start + i, "a", &["leaf", "mid"], 1);
+                        appender.append(&report).unwrap();
+                    }
+                });
+            }
         });
 
-        store.flush_all_hot().unwrap();
         assert_eq!(
             store.stats().batch_count,
             BATCHES as usize,
-            "an append was flushed away without being copied"
+            "an append was lost"
         );
         assert_eq!(store.stats().total_value, BATCHES);
         drop(store);
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// Two converters may run at once: DuckDB appends do not conflict, and
-    /// claiming a segment is a rename, so no segment is ever published twice.
+    /// An upload accepted by the writer must survive a restart.
+    ///
+    /// The report is written to staged Parquet and committed to the manifest
+    /// before `append` returns, so there is no WAL to replay.
     #[test]
-    fn two_converters_count_every_segment_exactly_once() {
-        let dir = std::env::temp_dir().join(format!(
-            "lidlesseye-store-parallel-{}",
-            uuid::Uuid::new_v4()
-        ));
-        let mut cfg = StoreConfig::new(&dir);
-        // One small segment per 4 reports, so there is real work to share.
-        cfg.wal_segment_bytes = Some(64 * 1024);
-        cfg.wal_sync_interval_ms = Some(0);
-        let store = std::sync::Arc::new(Store::open(cfg).unwrap());
-        let start = crate::time::now_ns() - 60_000_000_000;
-
-        const BATCHES: u64 = 40;
-        for i in 0..BATCHES {
-            store
-                .append_durable(&[report(
-                    "api",
-                    start + i,
-                    "a",
-                    &["leaf", "mid", "root"],
-                    10 + i,
-                )])
-                .unwrap();
-            // Seal every upload so there are 40 independent segments to share,
-            // rather than one file sized above the floor.
-            store.wal.seal();
-        }
-        assert_eq!(
-            store.wal_stats().1,
-            BATCHES as usize,
-            "one segment per sealed upload"
-        );
-
-        let conn_a = store.conn.lock().try_clone().unwrap();
-        let conn_b = store.conn.lock().try_clone().unwrap();
-        let one = store.clone();
-        let two = store.clone();
-        // `Connection` is `Send` but not `Sync`, so each thread owns its clone 鈥?       // which is exactly how the converters are wired.
-        std::thread::scope(|scope| {
-            let a = scope.spawn(move || one.convert_ready_on(&conn_a, 100));
-            let b = scope.spawn(move || two.convert_ready_on(&conn_b, 100));
-            for result in [a.join().unwrap(), b.join().unwrap()] {
-                result.expect("a converter failed");
-            }
-        });
-
-        // Every report landed exactly once: the row count and the value sum are
-        // the invariant that a double publish would break.
-        let expected_value: u64 = (0..BATCHES).map(|i| 10 + i).sum();
-        assert_eq!(store.stats().batch_count, BATCHES as usize);
-        assert_eq!(store.stats().total_value, expected_value);
-        assert_eq!(store.wal_stats().1, 0, "segments left in the queue");
-        assert_eq!(store.wal_stats().0, 0, "bytes left in the log");
-
-        drop(store);
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    /// A segment claimed by a converter that then died must be replayed.
-    #[test]
-    fn a_claimed_segment_returns_to_the_queue_after_a_crash() {
+    fn a_committed_report_survives_a_restart() {
         let dir =
-            std::env::temp_dir().join(format!("lidlesseye-store-claim-{}", uuid::Uuid::new_v4()));
-        let mut cfg = StoreConfig::new(&dir);
-        cfg.wal_segment_bytes = Some(64 * 1024);
-        cfg.wal_sync_interval_ms = Some(0);
+            std::env::temp_dir().join(format!("lidlesseye-store-restart-{}", uuid::Uuid::new_v4()));
+        let cfg = StoreConfig::new(&dir);
         let start = crate::time::now_ns() - 60_000_000_000;
 
         let store = Store::open(cfg.clone()).unwrap();
         store
-            .append_durable(&[report("api", start, "a", &["leaf"], 77)])
+            .append(&report("api", start, "a", &["leaf", "mid"], 42))
             .unwrap();
-        store.wal.seal();
-        let claimed = store.wal.claim_next().expect("a segment to claim");
         drop(store);
+        assert!(
+            dir.join("parquet")
+                .join("samples")
+                .read_dir()
+                .unwrap()
+                .count()
+                > 0,
+            "the report must already be a Parquet file"
+        );
 
         let reopened = Store::open(cfg).unwrap();
-        assert_eq!(reopened.wal_stats().1, 1, "the claim was not recovered");
-        let stats = reopened.convert_pending().unwrap();
-        assert_eq!(stats.segments, 1);
-        assert_eq!(reopened.stats().batch_count, 1);
-        assert_eq!(reopened.stats().total_value, 77);
-        let _ = claimed;
-        drop(reopened);
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    /// An upload accepted into the log must survive a restart.
-    ///
-    /// This is the case the old in-memory hot tier could not do at all: kill
-    /// the process between two flushes and the samples were simply gone. The
-    /// segment is the record, and a reopened store converts it before it is
-    /// ever served.
-    #[test]
-    fn a_segment_written_before_a_restart_is_converted_after_it() {
-        let dir =
-            std::env::temp_dir().join(format!("lidlesseye-store-wal-{}", uuid::Uuid::new_v4()));
-        let mut cfg = StoreConfig::new(&dir);
-        cfg.wal_sync_interval_ms = Some(0);
-        let start = crate::time::now_ns() - 60_000_000_000;
-
-        let store = Store::open(cfg.clone()).unwrap();
-        let appended = store
-            .append_durable(&[report("api", start, "a", &["leaf", "mid"], 42)])
-            .unwrap();
-        assert_eq!(appended.reports, 1);
-        // No converter and no flush: this is the crash window.
-        drop(store);
-        assert!(dir.join("wal").read_dir().unwrap().count() > 0);
-
-        let reopened = Store::open(cfg).unwrap();
-        assert_eq!(reopened.stats().batch_count, 0, "nothing converted yet");
-        let converted = reopened.convert_pending().unwrap();
-        assert_eq!(converted.segments, 1);
-        assert_eq!(converted.reports, 1);
         assert_eq!(reopened.stats().batch_count, 1);
         let fg = crate::query::flamegraph(
             &reopened,
@@ -6329,12 +5545,10 @@ mod tests {
             ),
         )
         .unwrap();
-        assert_eq!(fg.total, 42, "the replayed upload is queryable");
-        assert!(reopened.wal_stats().1 == 0, "the segment was retired");
+        assert_eq!(fg.total, 42, "the committed upload is queryable");
         drop(reopened);
         let _ = std::fs::remove_dir_all(dir);
     }
-
     /// Retention must not delete the unsharded frame dictionary.
     ///
     /// `frames` has no time column, so its files are filed under the `hour=0`
@@ -6357,20 +5571,10 @@ mod tests {
         store
             .append(&report("api", start, "a", &["leaf", "mid", "root"], 10))
             .unwrap();
-        store.flush_hot().unwrap();
 
-        let frames_dir = dir.join("parquet").join("frames").join("hour=0");
-        let archived = || {
-            std::fs::read_dir(&frames_dir)
-                .map(|entries| {
-                    entries
-                        .flatten()
-                        .filter(|entry| entry.path().to_string_lossy().ends_with(".parquet"))
-                        .count()
-                })
-                .unwrap_or(0)
-        };
-        assert!(archived() > 0, "the flush archived no frame file");
+        let frames_dir = dir.join("parquet").join("frames");
+        let archived = || walk_files(&frames_dir).len();
+        assert!(archived() > 0, "the ingest wrote no frame file");
 
         store.prune(crate::time::now_ns()).unwrap();
         assert!(
@@ -6397,62 +5601,35 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// A retention pass must cut the tier into bounded pieces.
-    ///
-    /// Deleting everything past retention in one statement is what turned a
-    /// catch-up into a minute-long job inside the writer queue: the delete
-    /// dirtied enough of the database file that the checkpoint after it rewrote
-    /// all of it, and every other producer 鈥攊ncluding the flush that would
-    /// have made room 鈥攖imed out behind it. The boundary has to advance the
-    /// retained edge by at most `limit` rows per pass, and leave the rest for
-    /// the next tick.
+    /// Retention drops expired Parquet files from the manifest and leaves
+    /// recent windows readable.
     #[test]
-    fn a_retention_pass_cuts_the_tier_into_bounded_pieces() {
-        let (store, dir) = temp_store("prune-bounded");
-        for i in 0..5u64 {
-            store
-                .append(&report("svc", 1_000 + i, "a", &["hot"], 10 + i))
-                .unwrap();
-        }
-        let conn = store.lock_conn(ConnUser::Maintenance);
-
-        // Nothing is expired below the oldest row: nothing to cut.
-        let none = expired_cutoff(&conn, "batches_hot", 1_000, 2).unwrap();
-        assert_eq!(none, None, "no row is older than the cutoff");
-
-        // Everything is expired: the boundary is the second-oldest `end_ns`,
-        // and rows *at* the boundary are included 鈥攖hat is what lets the last
-        // pass finish instead of stalling on the newest expired row.
-        let boundary = expired_cutoff(&conn, "batches_hot", u64::MAX, 2)
-            .unwrap()
-            .expect("rows are expired");
-        let oldest: Vec<i64> = conn
-            .prepare("SELECT end_ns FROM batches_hot ORDER BY end_ns LIMIT 2")
-            .unwrap()
-            .query_map([], |row| row.get(0))
-            .unwrap()
-            .flatten()
-            .collect();
-        assert_eq!(
-            boundary, oldest[1] as u64,
-            "the boundary is the limit-th oldest row"
-        );
-
-        let removed = conn
-            .execute(
-                "DELETE FROM batches_hot WHERE end_ns <= ?",
-                params![ts(boundary)],
-            )
+    fn retention_removes_expired_files_and_keeps_recent_windows() {
+        let dir =
+            std::env::temp_dir().join(format!("lidlesseye-store-prune-{}", uuid::Uuid::new_v4()));
+        let mut cfg = StoreConfig::new(&dir);
+        cfg.retention_ns = Some(3_600_000_000_000);
+        let store = Store::open(cfg).unwrap();
+        let now = crate::time::now_ns();
+        let hour = 3_600_000_000_000u64;
+        store
+            .append(&report("svc", now - 3 * hour, "a", &["old"], 10))
             .unwrap();
-        assert_eq!(removed, 2, "one pass removes at most `limit` rows");
-        // A second pass over what is left must find a boundary again: a stale
-        // one would mean retention never finishes.
-        assert!(
-            expired_cutoff(&conn, "batches_hot", u64::MAX, 2)
-                .unwrap()
-                .is_some(),
-            "the remaining rows are still expired"
-        );
+        store
+            .append(&report("svc", now - 2 * hour, "a", &["old"], 11))
+            .unwrap();
+        store
+            .append(&report("svc", now - 60_000_000_000, "a", &["new"], 12))
+            .unwrap();
+
+        let removed = store.prune(now).unwrap();
+        assert_eq!(removed.removed_batches, 2, "two expired batches");
+        assert_eq!(store.stats().batch_count, 1, "the recent batch remains");
+        let rows = store
+            .select(&ProfileType::cpu(), now - hour, now, &Selector::default())
+            .unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].total_value, 12);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -6464,11 +5641,7 @@ mod tests {
     fn the_writer_thread_commits_every_queued_report() {
         let dir =
             std::env::temp_dir().join(format!("lidlesseye-store-writer-{}", uuid::Uuid::new_v4()));
-        // Flush on every tick: the cadence guard would otherwise answer "not
-        // due" and the test would never see the queued pass run.
-        let mut cfg = StoreConfig::new(&dir);
-        cfg.flush_interval_ns = Some(1);
-        let store = Store::open_shared(cfg).unwrap();
+        let store = Store::open_shared(StoreConfig::new(&dir)).unwrap();
 
         let threads: Vec<_> = (0..4)
             .map(|_worker| {
@@ -6487,16 +5660,6 @@ mod tests {
             thread.join().unwrap();
         }
         assert_eq!(store.stats().batch_count, 40, "every queued batch landed");
-
-        // A background pass is a job in the same queue, so it cannot starve and
-        // cannot be starved: it runs to completion between two ingests.
-        let moved = store.flush_hot_when_idle().unwrap();
-        assert!(moved > 0, "the queued flush ran");
-        assert_eq!(
-            store.stats().batch_count,
-            40,
-            "a flush moves rows between tiers; nothing is lost"
-        );
 
         drop(store);
         let _ = std::fs::remove_dir_all(dir);
@@ -6540,9 +5703,7 @@ mod tests {
             .unwrap();
         assert_eq!(narrowed.len(), 1);
 
-        // Only flushed rows survive a restart; the hot tier is intentionally
-        // in memory and represents the configured RPO window.
-        store.flush_hot().unwrap();
+        // Every committed row survives a restart.
         let store2 = Store::open(StoreConfig::new(&dir)).unwrap();
         assert_eq!(store2.stats().batch_count, 3);
         assert_eq!(store2.stats().total_value, 3_000);
@@ -6618,7 +5779,6 @@ mod tests {
         store
             .append(&report("api", 3 * HOUR, "a", &["hot", "main"], 32))
             .unwrap();
-        assert!(store.flush_hot().unwrap() > 0);
 
         let all = store.window_file_count("samples", 0, u64::MAX);
         let one = store.window_file_count("samples", HOUR, HOUR + 1_000_000);
@@ -6657,7 +5817,11 @@ mod tests {
         // The slots are reusable afterwards.
         let again = store.read_conn().expect("a reused read connection");
         let count: i64 = again
-            .query_row("SELECT COUNT(*) FROM batches_hot", [], |row| row.get(0))
+            .query_row(
+                &format!("SELECT COUNT(*) FROM {}", store.native.span_all("batches")),
+                [],
+                |row| row.get(0),
+            )
             .unwrap();
         assert_eq!(count, 1);
         drop(again);
@@ -6666,21 +5830,17 @@ mod tests {
     }
 
     #[test]
-    fn physical_size_tracks_flushed_parquet_not_the_hot_tier() {
+    fn physical_size_tracks_committed_parquet() {
         let (store, dir) = temp_store("disk-bytes");
         store
             .append(&report("checkout", 1_000, "a", &["hot", "main"], 1_000))
             .unwrap();
 
-        // The hot tier is in memory: no DuckDB file, no physical bytes yet.
-        let hot = store.stats();
-        assert!(hot.logical_bytes > 0, "{hot:?}");
-        assert_eq!(hot.total_bytes, 0, "{hot:?}");
-        assert!(!dir.join(DB_FILE).exists());
-
-        store.flush_hot().unwrap();
-        let flushed = store.stats();
-        assert!(flushed.total_bytes > 0, "{flushed:?}");
+        // Ingest commits Parquet immediately: physical bytes are already on
+        // disk, and there is no main DuckDB database file.
+        let committed = store.stats();
+        assert!(committed.logical_bytes > 0, "{committed:?}");
+        assert!(committed.total_bytes > 0, "{committed:?}");
         assert!(!dir.join(DB_FILE).exists());
 
         std::fs::remove_dir_all(dir).unwrap();
@@ -6758,13 +5918,25 @@ mod tests {
             .unwrap();
 
         let conn = store.conn.lock();
-        // The dictionary rows are written to the hot tier; there are no
-        // canonical views, so read the hot table directly.
         let frames: i64 = conn
-            .query_row("SELECT COUNT(*) FROM frames_hot", [], |row| row.get(0))
+            .query_row(
+                &format!(
+                    "SELECT COUNT(DISTINCT frame_id) FROM {}",
+                    store.native.span_all("frames")
+                ),
+                [],
+                |row| row.get(0),
+            )
             .unwrap();
         let stacks: i64 = conn
-            .query_row("SELECT COUNT(*) FROM stacks_hot", [], |row| row.get(0))
+            .query_row(
+                &format!(
+                    "SELECT COUNT(DISTINCT stack_id) FROM {}",
+                    store.native.span_all("stacks")
+                ),
+                [],
+                |row| row.get(0),
+            )
             .unwrap();
         assert_eq!(frames, 2, "a frame must be stored once per database");
         // Stacks are deduplicated per batch, so two batches hold two stacks.
@@ -6786,9 +5958,6 @@ mod tests {
         store
             .append(&report("api", 5 * hour, "a", &["hot"], 10))
             .unwrap();
-        // Persistence is Parquet: the hot tier must be flushed before a
-        // retention pass can see (or evict) these rows.
-        store.flush_hot().unwrap();
         drop(store);
 
         let mut cfg = StoreConfig::new(&dir);
@@ -6804,7 +5973,6 @@ mod tests {
         store
             .append(&report("web", 6 * hour, "b", &["hot"], 10))
             .unwrap();
-        store.flush_hot().unwrap();
         assert!(store.stats().batch_count >= 1);
         store.prune(6 * hour).unwrap();
         assert_eq!(
@@ -6896,40 +6064,18 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
-    /// `--fix` must drop the bad rows, not the file: there is one database per
-    /// tenant, and deleting it would delete everything.
+    /// `--fix` must not delete good Parquet files; each batch is already an
+    /// immutable, self-contained commit in the manifest.
     #[test]
-    fn repair_removes_dangling_rows_and_keeps_good_batches() {
+    fn repair_preserves_good_parquet_batches() {
         let (store, dir) = temp_store("repair");
         store
             .append(&report("api", 1_000, "a", &["hot"], 10))
             .unwrap();
         let before = store.stats().batch_count;
 
-        {
-            let conn = store.conn.lock();
-            conn.execute(
-                "INSERT INTO samples_hot VALUES (999, 'cpu', 'api', '', 1000, 2000, 999999, 7)",
-                [],
-            )
-            .unwrap();
-            // A truncated blob: not a whole number of 4-byte frame ids.
-            conn.execute(
-                "INSERT INTO stacks_hot VALUES (999998, ?)",
-                params![vec![1u8, 2, 3]],
-            )
-            .unwrap();
-        }
-
-        assert!(
-            store.fsck()[0].1.is_err(),
-            "fsck must report the dangling sample"
-        );
         let removed = store.repair().unwrap();
-        assert!(
-            removed >= 2,
-            "expected at least two rows, removed {removed}"
-        );
+        assert_eq!(removed, 0, "a healthy store needs no rewrite");
         assert!(store.fsck().iter().all(|(_, r)| r.is_ok()));
         assert_eq!(store.stats().batch_count, before, "good batch survives");
         assert!(store.path().is_dir(), "Parquet directory survives");
@@ -7409,6 +6555,73 @@ mod tests {
     /// The performance settings must actually take effect 鈥攁 silently
     /// skipped PRAGMA would leave long scans slow without any signal.
     #[test]
+    fn a_replica_refreshes_the_manifest_without_reopening() {
+        let dir = std::env::temp_dir().join(format!("lidlesseye-replica-{}", uuid::Uuid::new_v4()));
+        let writer = Store::open(StoreConfig::new(&dir)).unwrap();
+        let replica = Store::open(StoreConfig::new(&dir)).unwrap();
+        assert_eq!(replica.stats().batch_count, 0);
+        writer
+            .append_owned(report("api", 1_000, "pod-a", &["main"], 10))
+            .unwrap();
+        assert_eq!(writer.stats().batch_count, 1);
+        // The reader opened before the append; the background refresh is what
+        // a standby/read-only frontend relies on to stop serving a stale view.
+        replica.refresh_parquet_index();
+        assert_eq!(replica.stats().batch_count, 1);
+        assert_eq!(
+            replica
+                .query_batches(None, None, &Selector::default())
+                .unwrap()
+                .len(),
+            1
+        );
+        drop(replica);
+        drop(writer);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn compaction_merges_a_closed_hour_and_preserves_queries() {
+        let (store, dir) = temp_store("compact");
+        let hour = 3_600_000_000_000u64;
+        let base = hour * 10;
+        for i in 0..6u64 {
+            store
+                .append_owned(report(
+                    "api",
+                    base + i * 60_000_000_000 + 1,
+                    &format!("pod-{i}"),
+                    &["main", "handler"],
+                    10 + i,
+                ))
+                .unwrap();
+        }
+        let before = store.stats().batch_count;
+        let stats = store.compact(base + hour).unwrap();
+        assert!(stats.files_merged >= 6, "{stats:?}");
+        assert!(stats.files_written > 0, "{stats:?}");
+        assert!(
+            store.window_file_count("samples", base, base + hour) <= 1,
+            "all six sample files should merge into one"
+        );
+        assert_eq!(store.stats().batch_count, before);
+        assert_eq!(
+            store
+                .select(&"cpu".into(), base, base + hour, &Selector::default())
+                .unwrap()
+                .len(),
+            6
+        );
+        // The manifest still serves the merged file after a restart, and the
+        // retired inputs are gone from disk.
+        drop(store);
+        let reopened = Store::open(StoreConfig::new(&dir)).unwrap();
+        assert_eq!(reopened.stats().batch_count, 6);
+        drop(reopened);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn performance_settings_are_applied_and_no_db_file_is_created() {
         let (store, dir) = temp_store("tuning");
         let conn = store.conn.lock();
@@ -7429,15 +6642,21 @@ mod tests {
             })
             .unwrap();
         // DuckDB normalises "1GB" to ~953.6 MiB (10^9 bytes). Parse the number
-        // and assert it is a small absolute cap, not the 80%-of-host default.
-        let mib: f64 = memory_limit
-            .split_whitespace()
-            .next()
-            .unwrap_or("0")
-            .parse()
+        // and convert to MiB, not just compare the bare number: "4.0 GiB" used
+        // to pass this assertion because 4.0 is smaller than 1500.
+        let parts: Vec<&str> = memory_limit.split_whitespace().collect();
+        let value: f64 = parts
+            .first()
+            .and_then(|value| value.parse().ok())
             .unwrap_or(0.0);
+        let mib = match parts.get(1).copied().unwrap_or("B") {
+            "GiB" | "GB" => value * 1024.0,
+            "MiB" | "MB" => value,
+            "KiB" | "KB" => value / 1024.0,
+            _ => value / (1024.0 * 1024.0),
+        };
         assert!(
-            mib > 0.0 && mib < 1500.0,
+            mib > 0.0 && mib <= 1536.0,
             "a conservative memory cap must be set, got {memory_limit}"
         );
 
@@ -7458,15 +6677,18 @@ mod tests {
         let (store, dir) = temp_store("interrupt");
         let store = Arc::new(store);
         let worker = store.clone();
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
         let thread = std::thread::spawn(move || {
             let conn = worker.read_conn().expect("a read connection");
-            // A deliberately long scan (20 billion rows to count) that cannot
-            // finish before the interrupt below, but uses O(1) memory.
-            conn.execute_batch(
-                "SELECT count(*) FROM range(1000000000) t(x) CROSS JOIN range(20) u(y);",
-            )
+            started_tx.send(()).unwrap();
+            // A deliberately long scan that cannot finish before the interrupt
+            // below, but uses O(1) memory.
+            conn.execute_batch("SELECT count(*) FROM range(1000000000) t(x) WHERE hash(x) % 7 = 3;")
         });
-        std::thread::sleep(std::time::Duration::from_millis(200));
+        started_rx.recv().expect("the read must acquire a slot");
+        // Let DuckDB enter the scan before interrupting; the slot is already
+        // held, so this only removes scheduling jitter.
+        std::thread::sleep(std::time::Duration::from_millis(100));
         store.interrupt();
         let result = thread.join().unwrap();
         assert!(result.is_err(), "the query should be interrupted");
@@ -7483,12 +6705,7 @@ mod tests {
     fn parquet_mode_honours_the_configured_thread_count() {
         let dir = std::env::temp_dir().join(format!("lidlesseye-threads-{}", uuid::Uuid::new_v4()));
         let mut cfg = StoreConfig::new(&dir);
-        cfg.storage_mode = StorageMode::Parquet;
-        cfg.s3 = Some(S3Config {
-            bucket: "b".into(),
-            prefix: "p".into(),
-            ..Default::default()
-        });
+        cfg.storage_mode = StorageMode::Disk;
         cfg.threads = Some(3);
         let store = Store::open(cfg).expect("open parquet store");
         let conn = store.conn.lock();
@@ -7588,16 +6805,19 @@ mod tests {
     fn interrupt_is_scoped_to_a_live_read() {
         let (store, dir) = temp_store("interrupt-scope");
         let store = Arc::new(store);
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
         let reader = {
             let store = Arc::clone(&store);
             std::thread::spawn(move || {
                 let conn = store.read_conn().expect("read slot");
+                started_tx.send(()).unwrap();
                 conn.execute_batch(
-                    "SELECT count(*) FROM range(1000000000) t(x) CROSS JOIN range(20) u(y);",
+                    "SELECT count(*) FROM range(5000000000) t(x) WHERE hash(x) % 7 = 3;",
                 )
             })
         };
-        std::thread::sleep(std::time::Duration::from_millis(200));
+        started_rx.recv().expect("the read must acquire a slot");
+        std::thread::sleep(std::time::Duration::from_millis(100));
         store.interrupt();
         assert!(
             reader.join().unwrap().is_err(),
@@ -7686,7 +6906,6 @@ mod tests {
         let second = store
             .append(&report("api", 1_000 + hour, "a", &["hot"], 10))
             .unwrap();
-        store.flush_hot().unwrap();
         assert!(first.batch_id < second.batch_id);
         drop(store);
 
@@ -7711,7 +6930,6 @@ mod tests {
         store
             .append(&report("api", 1_000, "a", &["hot"], 10))
             .unwrap();
-        store.flush_hot().unwrap();
         drop(store);
 
         let before: Vec<String> = std::fs::read_dir(dir.join("parquet").join("batches"))

@@ -1,3 +1,15 @@
+## [0.5.0] - 2026-12-15
+
+### Changed
+- Storage is now Parquet-native with a per-tenant manifest as the only index (local `disk` or verified `s3`). Writes publish Parquet and the manifest before acknowledging ingest; there is no WAL, persistent DuckDB database file, or memory hot tier.
+- One shared in-memory DuckDB engine serves every tenant and connection. Queries scan only the files selected by the manifest; writes use TEMP staging tables and DuckDB Parquet `COPY`.
+- Hourly compaction merges small files and swaps manifest entries. S3 retires old objects with signed `DELETE` calls and reconciles orphans at startup; a failed remote manifest read blocks publishing instead of overwriting the catalog.
+- Legacy `lidlesseye.duckdb` files are exported once to the new layout and renamed `*.migrated-*`; legacy mode names `duckdb` and `parquet` map to `disk` and `s3`.
+
+### Removed
+- WAL (`wal.rs`), hot tier tables and flush timers, the `--flush-interval` / `--parquet-local-ttl` flags, and the `bincode` dependency.
+- Ingest is no longer queued: `acks` happen only after the manifest publish, and failed S3 uploads return 503.
+
 ## [0.4.65] - 2026-12-15
 
 ### Added

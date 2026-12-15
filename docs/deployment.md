@@ -149,44 +149,35 @@ dashboard prompts for it (it is kept in `localStorage`).
 ### Storage sizing
 
 A CPU profile of a busy 32-core node at 99 Hz produces roughly
-`100–300 KiB` per flush after symbolization, i.e. a few hundred MiB per node per
-day. 10 nodes for 7 days fits comfortably in 20–50 GiB.
+`100-300 KiB` per report after symbolization, i.e. a few hundred MiB per node
+per day. 10 nodes for 7 days fits comfortably in 20-40 GiB.
 
-Neither canonical storage mode writes a persistent DuckDB file. DuckDB exists
-only inside the server process, as the query engine for the current hot tier;
-the durable dataset is Parquet files on the PVC (`disk`) or verified objects in
-S3 (`s3`). This removes the single-writer file lock that made many agents queue
-behind one tenant database.
+Neither canonical storage mode writes a persistent DuckDB file, WAL, or memory
+hot table. DuckDB exists only inside the server process as the query engine for
+Parquet files on the PVC (`disk`) or in S3 (`s3`). The durable dataset is the
+per-tenant manifest plus Parquet files.
 
-- Writes go into an in-memory hot table and are flushed to Parquet every
-  `--flush-interval` (default `10s`). A kill before a flush can lose at most
-  that window; the value is the deployment's RPO. `lidlesseye ingest --data-dir`
-  flushes before it exits, so a CLI import is durable when the command returns.
-  To shorten the window on a running server, call
-  `lidlesseye flush --server http://lidlesseye:4040 --tenant <id>` (or
-  `POST /api/v1/flush`); opening the data directory from another process would
-  only create a second, empty hot tier.
-- Flushes are partitioned by the **data's** hour, so backfills and delayed
-  reports are retained by their real timestamps. Completed hours are merged
-  into one deterministic final file; the read side ignores superseded fragments
-  even if a crash happened between publishing the final and deleting inputs.
-- `--retention 7d` deletes whole hours whose end is older than the cutoff.
-  `--max-disk 40GB` is a hard cap: oldest committed Parquet files are removed
-  first, which can discard data earlier than the retention window.
-- Compaction and S3 upload use a second in-memory DuckDB connection. A long
-  merge or upload no longer holds the connection that serves queries/ingest.
-- The PVC is still required in both modes: `disk` keeps its archive there and
-  `s3` keeps unconfirmed staging files. Never delete local staging that has not
-  been verified in the bucket.
+- Every ingest writes Parquet files and publishes the manifest before it
+  returns, so acknowledged data survives a pod kill. `lidlesseye ingest
+  --data-dir` has the same guarantee.
+- Files are partitioned by the **data's** timestamps; backfills and delayed
+  reports retain their real times. Retention removes files by `max_ns`.
+  `--max-disk 40GB` is a hard cap: oldest committed files are removed first,
+  which can discard data earlier than the retention window.
+- Hourly compaction merges small files and swaps manifest entries. S3 upload
+  and compaction use separate in-memory DuckDB connections, so a long merge or
+  upload does not hold the connection that serves queries/ingest.
+- The PVC is still required in both modes: `disk` keeps the archive there and
+  `s3` keeps the local manifest snapshot and spill files.
 - The chart keeps `replicaCount: 1` and `Recreate`: a single writer avoids two
-  servers racing on the same tenant's Parquet files during a rollout.
+  servers racing on the same tenant's manifest during a rollout.
 
 Upgrade from releases that used `lidlesseye.duckdb` is automatic: on first open
-the server exports every table into hour-partitioned Parquet files, verifies the
-row counts, and renames the old file to `lidlesseye.duckdb.migrated-…` instead of
-deleting it. Legacy mode values (`duckdb`, `parquet`) are accepted with a
-warning and mapped to `disk` / `s3` so old Helm values do not start an empty
-store. Keep the old PVC/backup until the first full retention cycle has passed.
+the server exports every table into Parquet files, verifies the row counts, and
+renames the old file to `lidlesseye.duckdb.migrated-*` instead of deleting it.
+Legacy mode values (`duckdb`, `parquet`) are accepted with a warning and mapped
+to `disk` / `s3` so old Helm values do not start an empty store. Keep the old
+PVC/backup until the first full retention cycle has passed.
 
 ### Canary and rollback
 
@@ -198,37 +189,36 @@ redeploying the old image.
 1. Snapshot the PVC (or take a DuckDB-consistent backup with the server
    stopped) and record `GET /api/v1/stats` for each tenant before the upgrade.
 2. Canary on a copied volume first. Start the new image with the chart's
-   `replicaCount: 1` / `Recreate` defaults, then watch the first-open logs:
-   `exporting legacy DuckDB`, `verified … rows`, `store ready`.
+   `replicaCount: 1` / `Recreate` defaults, then watch the first-open logs for
+   the legacy export and `store ready`.
 3. Confirm the totals and flamegraph for the same windows still match, and that
-   `tenants/default/lidlesseye.duckdb.migrated-…` plus
-   `tenants/default/parquet/<table>/h…-legacy.parquet` exist. A second restart
-   must not create another migrated file.
-4. Check `/api/v1/stats` → `locks` for a steady `holder=idle` and
-   `/metrics` for `lidlesseye_parquet_files_pruned_total`. Trigger an immediate
-   flush with `lidlesseye flush --server http://lidlesseye:4040` if the RPO must
-   be shortened before traffic is shifted.
+   the migrated marker file plus `tenants/default/manifest.json` and
+   `tenants/default/parquet/<table>/` exist. A second restart must not create
+   another migrated file.
+4. Check `/api/v1/stats` and `/metrics` for `lidlesseye_parquet_files_pruned_total`.
+   `POST /api/v1/flush` now runs a compaction pass; it is not needed for
+   durability because every acknowledged ingest is already committed.
 5. Roll back by stopping the new server, restoring the pre-upgrade snapshot and
    redeploying the old image. Do not point the old image at a migrated volume.
 
 ```bash
-# disk mode (default): local Parquet only
+# disk mode (default): local Parquet + manifest
 lidlesseye serve --storage-mode=disk \
-  --retention=7d --max-disk=50GB --flush-interval=10s
+  --retention=7d --max-disk=50GB
 ```
 
-### S3 archive mode
+### S3 mode
 
-For longer-lived datasets, use `s3`: local fragments are merged per hour,
-uploaded to S3, and only removed after the object has been read back. The
-object index is rebuilt from deterministic keys at startup; no JSON manifest
-or DuckDB database is persisted.
+For longer-lived datasets, use `s3`: each ingest writes Parquet locally,
+uploads the objects and verifies them, then publishes the remote manifest. A
+local manifest snapshot is kept for startup and reads; no DuckDB database is
+persisted.
 
 ```bash
 lidlesseye serve --storage-mode=s3 \
   --s3-bucket=profiles --s3-prefix=lidlesseye \
   --s3-endpoint=s3.example.com:9000 --s3-use-ssl=false \
-  --s3-url-style=path --parquet-local-ttl=1h
+  --s3-url-style=path
 # credentials: LIDLESSEYE_S3_ACCESS_KEY / LIDLESSEYE_S3_SECRET_KEY
 ```
 
@@ -246,29 +236,24 @@ Relevant values under `server.storage`:
 
 | Value | Default | Meaning |
 | --- | --- | --- |
-| `mode` | `disk` | `disk` (local Parquet) or `s3` (verified S3 archive) |
-| `flushInterval` | `10s` | hot-tier flush cadence / maximum RPO |
-| `localTTL` | `1h` | local fragment age before merge/upload |
+| `mode` | `disk` | `disk` (local Parquet) or `s3` (Parquet in S3) |
 | `s3.bucket` | `""` | bucket name (required in `s3` mode) |
 | `s3.prefix` | `lidlesseye` | key prefix; the tenant id is appended per tenant |
 | `s3.endpoint` | `""` | `host:port`; empty uses the AWS default endpoint |
 | `s3.region` / `s3.useSSL` / `s3.urlStyle` | `us-east-1` / `true` / `path` | httpfs connection settings |
 | `s3.existingSecret` | `""` | pre-created secret with `access-key` / `secret-key` |
 
-DuckDB's httpfs writes every S3 object with the multipart upload API; there is
-no single-PUT setting. An S3-compatible endpoint must implement
-`CreateMultipartUpload`, `UploadPart` and `CompleteMultipartUpload`, otherwise
-the archive probe fails with `501 Not Implemented` and archival stays paused
-while local staging grows. The server keeps the only local copy in that case,
-so no data is lost, but the staging area will eventually apply backpressure.
-Test doubles must provide those three operations; a PUT-only mock is not
-enough. `deploy/test/s3mock/s3mock.py` is a minimal implementation used by the
-local cluster fixtures.
+DuckDB's httpfs writes Parquet objects with the multipart upload API; the
+manifest is also written through httpfs and verified by reading it back. An
+S3-compatible endpoint must implement `CreateMultipartUpload`, `UploadPart`,
+`CompleteMultipartUpload`, `GetObject`, `ListObjectsV2`, and `DeleteObject`.
+The server retries signed S3 `DELETE` calls for retired objects and reconciles
+orphans at startup. If S3 is unavailable, ingest fails with 503 rather than
+acknowledging uncommitted data.
 
-Object lifecycle/retention for the bucket must be configured outside the chart.
-Budget for the storage class, requests and the longest unconfirmed staging
-backlog you can tolerate; the server applies backpressure instead of deleting
-the only copy when S3 is unavailable.
+Configure bucket lifecycle/retention outside the chart for spill and backup
+policy; the server itself only removes objects it has verified are superseded
+or unreferenced.
 
 ## 3. Kubernetes
 
@@ -300,9 +285,9 @@ released chart therefore installs the image built from that same version, not
 whatever tag the last person happened to set.
 
 ```bash
-docker pull docker.io/xsj321/lidlesseye:0.4.65
+docker pull docker.io/xsj321/lidlesseye:0.5.0
 # the same manifest, copied by digest rather than rebuilt:
-docker pull ghcr.io/xsj321/lidlesseye:0.4.65
+docker pull ghcr.io/xsj321/lidlesseye:0.5.0
 ```
 
 Both names come out of one build: the release workflow pushes the image to GHCR
@@ -312,15 +297,15 @@ maintainer, Docker Hub publishing needs `DOCKERHUB_USERNAME` and
 `DOCKERHUB_TOKEN` as repository secrets; without them the workflow warns and
 publishes to GHCR only.
 
-The tag the chart asks for is the version **without** the `v` (`0.4.65`, not
-`v0.4.65`), because that is what `appVersion` holds. Publishing is only half of a
+The tag the chart asks for is the version **without** the `v` (`0.5.0`, not
+`v0.5.0`), because that is what `appVersion` holds. Publishing is only half of a
 release: after a tag push, check that tag exists in both registries, since a
 missing one is an `ImagePullBackOff` on a fresh install rather than a warning
 anywhere:
 
 ```bash
-docker buildx imagetools inspect docker.io/xsj321/lidlesseye:0.4.65
-docker buildx imagetools inspect ghcr.io/xsj321/lidlesseye:0.4.65
+docker buildx imagetools inspect docker.io/xsj321/lidlesseye:0.5.0
+docker buildx imagetools inspect ghcr.io/xsj321/lidlesseye:0.5.0
 ```
 
 Point a cluster at the mirror, or at a private copy, with two values:
@@ -328,7 +313,7 @@ Point a cluster at the mirror, or at a private copy, with two values:
 ```bash
 helm install lidlesseye deploy/helm/lidlesseye \
   --set image.repository=ghcr.io/xsj321/lidlesseye \
-  --set image.tag=0.4.65
+  --set image.tag=0.5.0
 ```
 
 ### Local clusters (Docker Desktop, kind, minikube)
@@ -338,9 +323,9 @@ build a **distinct tag**. A cluster caches the image by tag at pod creation, and
 `imagePullPolicy: IfNotPresent` will happily keep running the previous build:
 
 ```bash
-docker build -f deploy/docker/Dockerfile -t docker.io/xsj321/lidlesseye:0.4.65-dev1 .
+docker build -f deploy/docker/Dockerfile -t docker.io/xsj321/lidlesseye:0.5.0-dev1 .
 helm install lidlesseye deploy/helm/lidlesseye -n lidlesseye --create-namespace \
-  --set image.tag=0.4.65-dev1 \
+  --set image.tag=0.5.0-dev1 \
   --set server.persistence.size=5Gi
 ```
 
@@ -358,7 +343,7 @@ pushing, because `docker push` exits 0 on some transport failures and a progress
 line is not a verdict:
 
 ```bash
-scripts/push-image.sh xsj321/lidlesseye:0.4.65 --save /tmp/lidlesseye.tar
+scripts/push-image.sh xsj321/lidlesseye:0.5.0 --save /tmp/lidlesseye.tar
 ```
 
 Then, on the node (or on a machine that can reach the nodes):
@@ -368,7 +353,7 @@ Then, on the node (or on a machine that can reach the nodes):
 ctr -n k8s.io images import /tmp/lidlesseye.tar
 
 # CRI-based node, no shell into containerd's namespace
-crictl pull docker.io/xsj321/lidlesseye:0.4.65   # only if a registry is reachable
+crictl pull docker.io/xsj321/lidlesseye:0.5.0   # only if a registry is reachable
 crictl images | grep lidlesseye
 
 # kind: the tar goes through the host daemon, kind copies it into every node
@@ -408,7 +393,7 @@ For a private registry, the chart already supports both halves:
 ```bash
 helm upgrade lidlesseye deploy/helm/lidlesseye -n lidlesseye --reuse-values \
   --set image.repository=harbor.example.com/observability/lidlesseye \
-  --set image.tag=0.4.65 \
+  --set image.tag=0.5.0 \
   --set-json 'imagePullSecrets=[{"name":"harbor-creds"}]'
 ```
 
