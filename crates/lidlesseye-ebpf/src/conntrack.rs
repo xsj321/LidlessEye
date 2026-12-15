@@ -124,6 +124,10 @@ pub struct Flow {
     /// Last SQL text seen from the client (MySQL COM_QUERY or PostgreSQL
     /// Query/Parse), empty when the flow carried no database protocol.
     pub sql: String,
+    /// Statements observed on this flow since the previous drain. The service
+    /// map turns each into a SQL insight observation before the counter window
+    /// is forgotten; `sql` remains the latest one for the edge tooltip.
+    pub sql_events: Vec<String>,
 }
 
 impl Flow {
@@ -302,6 +306,10 @@ struct Stamped {
 struct FlowStamp {
     detail: l7::Detail,
     window: u64,
+    /// Each statement observed for this flow since the last apply. Left here
+    /// when the counter map is momentarily empty, so a short query is not lost
+    /// just because its socket was not in the drained key set.
+    sql_events: Vec<String>,
 }
 
 impl L7Cache {
@@ -313,6 +321,10 @@ impl L7Cache {
             // guess would have missed.
             flow.protocols |= stamped.detail.protocol;
             copy_detail(flow, &stamped.detail);
+            // Move, not clone: each observation is counted once, by the first
+            // drain that sees its connection. If the key is missing from the
+            // counter map the events wait here for the next drain.
+            flow.sql_events.append(&mut stamped.sql_events);
             // Say "this answer is current": an entry that keeps being used must
             // not age out while its connection is alive.
             stamped.window = window;
@@ -479,13 +491,27 @@ impl L7Cache {
                 {
                     debug!(host, "HTTP host read from a send buffer");
                 }
-                self.by_flow.insert(
-                    key,
-                    FlowStamp {
-                        detail,
-                        window: self.window,
-                    },
-                );
+                match self.by_flow.entry(key) {
+                    std::collections::hash_map::Entry::Occupied(mut slot) => {
+                        let stamp = slot.get_mut();
+                        stamp.window = self.window;
+                        if let Some(sql) = &detail.sql {
+                            stamp.sql_events.push(sql.clone());
+                        }
+                        stamp.detail = detail;
+                    }
+                    std::collections::hash_map::Entry::Vacant(slot) => {
+                        let mut sql_events = Vec::new();
+                        if let Some(sql) = &detail.sql {
+                            sql_events.push(sql.clone());
+                        }
+                        slot.insert(FlowStamp {
+                            detail,
+                            window: self.window,
+                            sql_events,
+                        });
+                    }
+                }
             }
             None => {
                 // TLS detail is keyed by cgroup; it is one write, so there is
@@ -920,6 +946,7 @@ fn to_flow(key: &FlowKey, stats: &FlowStats) -> Option<Flow> {
         protocols: stats.protocols,
         host: String::new(),
         sql: String::new(),
+        sql_events: Vec::new(),
     })
 }
 
@@ -1130,6 +1157,7 @@ mod tests {
                     sql: None,
                 },
                 window: cache.window,
+                sql_events: Vec::new(),
             },
         );
 

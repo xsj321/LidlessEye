@@ -11,6 +11,7 @@ export type View =
   | "timeseries"
   | "labels"
   | "servicemap"
+  | "sql"
   | "memory"
   | "overview";
 
@@ -21,6 +22,7 @@ export const VIEWS: readonly View[] = [
   "timeseries",
   "labels",
   "servicemap",
+  "sql",
   "memory",
   "overview",
 ];
@@ -416,3 +418,60 @@ export type MemoryProcessPayload = {
   omitted: number;
   processes: MemoryProcessRow[];
 };
+
+/** GET /api/v1/sql — observed MySQL/PostgreSQL statement insights. */
+export interface SqlInsightsPayload {
+  from_ns: number;
+  until_ns: number;
+  step_ns: number;
+  summary: SqlSummary;
+  hot: SqlHot[];
+  recent: SqlRecent[];
+  buckets: SqlBucket[];
+}
+
+export interface SqlSummary {
+  statements: number;
+  calls: number;
+  calls_per_sec: number;
+  clients: number;
+  servers: number;
+}
+
+export interface SqlPoint {
+  at_ns: number;
+  calls: number;
+}
+
+export interface SqlHot {
+  fingerprint: string;
+  sql: string;
+  protocol: string;
+  calls: number;
+  share: number;
+  rate: number;
+  clients: number;
+  servers: number;
+  last_ns: number;
+  series: SqlPoint[];
+}
+
+export interface SqlRecent {
+  bucket_ns: number;
+  fingerprint: string;
+  sql: string;
+  protocol: string;
+  client: string;
+  server: string;
+  client_container: string;
+  server_container: string;
+  client_pod: string;
+  server_pod: string;
+  calls: number;
+}
+
+export interface SqlBucket {
+  at_ns: number;
+  calls: number;
+  statements: number;
+}

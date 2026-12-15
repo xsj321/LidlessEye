@@ -40,8 +40,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use lidlesseye_core::servicemap::{
-    EXTERNAL_ID, InstanceInfo, NodeKind, ServiceEdge, ServiceMapBatch, ServiceNode,
-    protocol_for_port, protocol_label,
+    EXTERNAL_ID, InstanceInfo, NodeKind, ServiceEdge, ServiceMapBatch, ServiceNode, SqlObservation,
+    protocol_for_port, protocol_label, sql_fingerprint,
 };
 use lidlesseye_ebpf::conntrack::{self, ConntrackConfig, ConntrackHandle, Flow, Role};
 use lidlesseye_ebpf::k8s::{PodIndex, PodMeta};
@@ -298,7 +298,11 @@ impl FlowMapper {
         let mut ambiguous = 0usize;
 
         for flow in flows {
-            if flow.opens == 0 && flow.tx_bytes == 0 && flow.rx_bytes == 0 && flow.retransmits == 0
+            if flow.opens == 0
+                && flow.tx_bytes == 0
+                && flow.rx_bytes == 0
+                && flow.retransmits == 0
+                && flow.sql_events.is_empty()
             {
                 continue;
             }
@@ -449,6 +453,28 @@ impl FlowMapper {
                 };
                 (local_container, peer_container)
             };
+            // SQL observations are captured from the client's send buffer, so
+            // the flow's endpoint attribution is already the client/server
+            // pair. One row per observed statement; the store groups by
+            // fingerprint and window, preserving the operator detail.
+            for sql in &flow.sql_events {
+                let fingerprint = sql_fingerprint(sql);
+                if sql.trim().is_empty() || fingerprint.is_empty() {
+                    continue;
+                }
+                batch.sql_events.push(SqlObservation {
+                    sql: sql.clone(),
+                    fingerprint,
+                    protocol: protocol.clone(),
+                    client: client.clone(),
+                    server: server.clone(),
+                    client_container: client_container.clone(),
+                    server_container: server_container.clone(),
+                    client_pod: client_pod.clone(),
+                    server_pod: server_pod.clone(),
+                    calls: 1,
+                });
+            }
             let this = nodes
                 .entry(local_node.id.clone())
                 .or_insert_with(|| local_node.clone());
@@ -1495,6 +1521,7 @@ mod tests {
             protocols: 0,
             host: String::new(),
             sql: String::new(),
+            sql_events: Vec::new(),
         }
     }
 

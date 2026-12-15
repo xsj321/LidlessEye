@@ -1,4 +1,4 @@
-﻿//! Physical Parquet layout shared by the native storage layer.
+//! Physical Parquet layout shared by the native storage layer.
 //!
 //! Writes go straight from the DuckDB staging tables into immutable Parquet
 //! files. This module only owns the table definitions, the file location
@@ -63,6 +63,14 @@ pub(crate) const TABLES: &[TableDef] = &[
     TableDef {
         name: "net_edges",
         ddl: "CREATE TABLE {t} (bucket_ns BIGINT NOT NULL, client_id VARCHAR NOT NULL, server_id VARCHAR NOT NULL, protocol VARCHAR NOT NULL, client_container VARCHAR DEFAULT '' NOT NULL, server_container VARCHAR DEFAULT '' NOT NULL, client_pod VARCHAR DEFAULT '' NOT NULL, server_pod VARCHAR DEFAULT '' NOT NULL, connections BIGINT NOT NULL, retransmits BIGINT NOT NULL, tx_bytes BIGINT NOT NULL, rx_bytes BIGINT NOT NULL, rtt_us_sum BIGINT NOT NULL, rtt_samples BIGINT NOT NULL, host VARCHAR DEFAULT '' NOT NULL, sql VARCHAR DEFAULT '' NOT NULL, PRIMARY KEY (bucket_ns, client_id, server_id, protocol, client_pod, server_pod, host, sql))",
+        hour_column: Some("bucket_ns"),
+    },
+    // One row per observed SQL digest in one agent window and one endpoint
+    // pair. `sql` is a representative statement for display; grouping uses
+    // `fingerprint`, with literals already normalised by the agent.
+    TableDef {
+        name: "sql_stats",
+        ddl: "CREATE TABLE {t} (bucket_ns BIGINT NOT NULL, fingerprint VARCHAR NOT NULL, sql VARCHAR DEFAULT '' NOT NULL, protocol VARCHAR NOT NULL, client_id VARCHAR NOT NULL, server_id VARCHAR NOT NULL, client_container VARCHAR DEFAULT '' NOT NULL, server_container VARCHAR DEFAULT '' NOT NULL, client_pod VARCHAR DEFAULT '' NOT NULL, server_pod VARCHAR DEFAULT '' NOT NULL, calls BIGINT NOT NULL, PRIMARY KEY (bucket_ns, fingerprint, protocol, client_id, server_id, client_container, server_container, client_pod, server_pod))",
         hour_column: Some("bucket_ns"),
     },
 ];

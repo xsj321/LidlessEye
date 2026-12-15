@@ -566,6 +566,22 @@ Kafka, ZooKeeper, FoundationDB, DNS, Cassandra and ClickHouse; checks that need
 to walk a variable-length header are deliberately shallow, because the port
 guess covers the rest and a wrong label is worse than a generic one.
 
+**SQL insights.** The same sampled statement text feeds a separate
+observability path: the agent keeps the observed MySQL/PostgreSQL statements
+(including the normalized digest and the client/server endpoint identity) as
+`sql_events` in the service-map batch. The server aggregates them into the
+`sql_stats` Parquet table, partitioned by the same `bucket_ns` as the edge
+counters, keyed by `(fingerprint, client, server, protocol)`. The dashboard's
+**SQL** tab reads `GET /api/v1/sql` and presents the RDS Performance
+Insights-style view: summary counts, dense activity buckets, hottest digests
+ranked by observed calls with share and per-digest series, and the latest
+statements. Calls are kernel observations, not database-side execution
+counters; the BPF sampler reads at most twelve writes per connection per window
+and only recognises MySQL `COM_QUERY`/`COM_STMT_PREPARE` and PostgreSQL
+`Query`/`Parse`. Traffic inside TLS is only visible when the optional TLS
+uprobe is enabled. `sql_stats` follows the tenant retention and disk-cap
+policy like the other time-scoped tables.
+
 **`lidlesseye_tcp_send`** counts bytes and samples the first writes into a perf
 ring buffer — at most twelve per connection per window on the client side,
 three on the server side, so a chatty socket cannot flood the ring. Bulk writes

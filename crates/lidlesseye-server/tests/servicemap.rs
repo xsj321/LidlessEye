@@ -279,3 +279,59 @@ async fn nodes_carry_the_cpu_of_the_profiles_behind_them() {
         "the workload label is the join key: {body}"
     );
 }
+
+#[tokio::test]
+async fn sql_insights_are_ingested_and_returned_by_window() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = router(dir.path()).await;
+    let now = lidlesseye_core::now_ns();
+    let start = now - 60_000_000_000;
+
+    let mut payload = batch(start, 1);
+    payload["sql_events"] = json!([{
+        "sql": "SELECT * FROM orders WHERE id = 1",
+        "fingerprint": "select * from orders where id = ?",
+        "protocol": "mysql",
+        "client": "shop/checkout",
+        "server": "shop/payments",
+        "client_container": "checkout",
+        "server_container": "payments",
+        "client_pod": "uid-1",
+        "server_pod": "uid-9",
+        "calls": 2
+    }]);
+    let (status, body) = call(
+        &app,
+        "POST",
+        "/api/v1/servicemap/ingest",
+        Some(json!({ "batches": [payload] })),
+        &[],
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["sql"], 1, "{body}");
+
+    let (status, body) = call(
+        &app,
+        "GET",
+        "/api/v1/sql?from=now-5m&buckets=10&limit=5",
+        None,
+        &[],
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["summary"]["statements"], 1, "{body}");
+    assert_eq!(body["summary"]["calls"], 2, "{body}");
+    assert_eq!(body["summary"]["clients"], 1, "{body}");
+    assert_eq!(body["summary"]["servers"], 1, "{body}");
+    assert_eq!(body["buckets"].as_array().unwrap().len(), 10, "{body}");
+    let hot = &body["hot"][0];
+    assert_eq!(hot["fingerprint"], "select * from orders where id = ?");
+    assert_eq!(hot["calls"], 2);
+    assert_eq!(hot["share"], 1.0);
+    assert_eq!(hot["series"].as_array().unwrap().len(), 1, "{body}");
+    let recent = &body["recent"][0];
+    assert_eq!(recent["client"], "shop/checkout");
+    assert_eq!(recent["server"], "shop/payments");
+    assert_eq!(recent["sql"], "SELECT * FROM orders WHERE id = 1");
+}

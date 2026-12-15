@@ -75,6 +75,8 @@ sudo ./target/release/lidlesseye serve --agent --data-dir ./data
 
 **分析** —— 支持搜索、缩放和面包屑的火焰图；Top-N 函数；时间序列；带结构化筛选行的标签浏览器；能把回退染红的对比视图。时间窗口的选法与 Grafana 一致：先选范围，再在其中框选关心的区间。
 
+**SQL 洞察** —— 左侧抽屉新增 **SQL** 选项卡，类似 RDS Performance Insights：把集群中观测到的 MySQL/PostgreSQL 流量按归一化语句指纹聚合，按观测调用次数排列热点 SQL，展示每个 SQL 的活动趋势、调用占比、客户端/服务端数量，以及实时经过集群的最近语句。页面自带 5 分钟到 24 小时窗口并每 3 秒轮询，数字是内核探针观测到的调用量，不是数据库侧执行计数器。
+
 **让 AI 查询** —— 可选的 stdio [MCP 服务端](docs/mcp.zh-CN.md) 暴露只读工具，可查询服务地图、火焰图摘要、Top 函数、时间序列和窗口对比。结果遵循 summary first，带明确单位、查询上下文和截断标记，模型可以解释数字来源，而不需要猜测。
 
 **运维** —— 通过 `X-Scope-OrgID` 做多租户隔离、按租户的 token 与保留策略、Prometheus 指标、`fsck` 校验命令、Docker 镜像、Helm chart，以及可嵌入的 Rust API。
@@ -114,7 +116,7 @@ sudo ./target/release/lidlesseye serve --agent --data-dir ./data
 
 ## 界面导览
 
-左侧抽屉可切换服务地图、总览、Flamegraph、对比、Top 函数、时间序列和标签。单击即可折叠成图标，选择会保存在当前浏览器中。顶部栏在版本号左侧提供租户选择器，并放置刷新按钮；服务地图会隐藏与性能查询相关的工具栏，相对时间范围在时间条右侧选择。地图上方的直方图统计请求数（新建连接），而非 CPU 采样。**Settings** 位于抽屉底部，可配置界面语言（English / 简体中文）、启动视图、默认时间范围、刷新间隔、地图边标签及其缩放阈值、火焰图帧数上限和直方图分辨率。
+左侧抽屉可切换服务地图、总览、SQL、Flamegraph、对比、Top 函数、时间序列和标签。单击即可折叠成图标，选择会保存在当前浏览器中。顶部栏在版本号左侧提供租户选择器，并放置刷新按钮；服务地图会隐藏与性能查询相关的工具栏，相对时间范围在时间条右侧选择。地图上方的直方图统计请求数（新建连接），而非 CPU 采样。**Settings** 位于抽屉底部，可配置界面语言（English / 简体中文）、启动视图、默认时间范围、刷新间隔、地图边标签及其缩放阈值、火焰图帧数上限和直方图分辨率。
 
 所有视图共享 URL 中的时间窗与筛选条件。复制地址栏即可完整分享你看到的画面。完整操作见[逐步使用指南](docs/USAGE.zh-CN.md)。
 
@@ -136,7 +138,7 @@ sudo ./target/release/lidlesseye serve --agent --data-dir ./data
 # 或者用发布镜像（由 deploy/docker/Dockerfile 构建，同一 digest 镜像到
 # ghcr.io/xsj321/lidlesseye）
 docker run --rm -p 4040:4040 -v lidlesseye-data:/var/lib/lidlesseye \
-  docker.io/xsj321/lidlesseye:0.5.4
+  docker.io/xsj321/lidlesseye:0.5.5
 ```
 
 ### 服务端 + agent
@@ -282,7 +284,7 @@ cargo fmt --all --check
 
 ## 参与贡献
 
-欢迎提 issue 和 pull request。[CONTRIBUTING.md](CONTRIBUTING.md) 说明了改动必须通过的检查与看板的设计规则；[SECURITY.md](SECURITY.md) 说明如何私下报告安全问题。发布由 tag 驱动 —— `git tag v0.5.4 && git push origin v0.5.4` —— `.github/workflows/release.yml` 会发布说明与 Helm chart。
+欢迎提 issue 和 pull request。[CONTRIBUTING.md](CONTRIBUTING.md) 说明了改动必须通过的检查与看板的设计规则；[SECURITY.md](SECURITY.md) 说明如何私下报告安全问题。发布由 tag 驱动 —— `git tag v0.5.5 && git push origin v0.5.5` —— `.github/workflows/release.yml` 会发布说明与 Helm chart。
 
 ## 许可证
 

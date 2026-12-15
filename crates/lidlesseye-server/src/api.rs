@@ -22,8 +22,8 @@ use lidlesseye_core::pprof::PprofOptions;
 use lidlesseye_core::servicemap::ServiceMapBatch;
 use lidlesseye_core::{
     AllocatorKind, DiffFlamegraph, DiffOptions, Flamegraph, MapHistogram, MapHistory, ProfileType,
-    QueryOptions, Selector, ServiceMap, Store, TenantId, TenantInfo, TimeSeries, TimeSeriesOptions,
-    TopResult, now_ns,
+    QueryOptions, Selector, ServiceMap, SqlInsights, Store, TenantId, TenantInfo, TimeSeries,
+    TimeSeriesOptions, TopResult, now_ns,
 };
 
 use crate::error::ApiError;
@@ -1049,10 +1049,11 @@ pub async fn servicemap_ingest(
     let store = state.writable_tenant_async(&caller.tenant).await?;
 
     let accepted = batches.len();
-    let (mut nodes, mut edges) = (0usize, 0usize);
+    let (mut nodes, mut edges, mut sql) = (0usize, 0usize, 0usize);
     for batch in &batches {
         nodes += batch.nodes.len();
         edges += batch.edges.len();
+        sql += batch.sql_events.len();
     }
     let result = tokio::task::spawn_blocking(move || -> lidlesseye_core::Result<()> {
         for batch in &batches {
@@ -1067,7 +1068,42 @@ pub async fn servicemap_ingest(
         "accepted": accepted,
         "nodes": nodes,
         "edges": edges,
+        "sql": sql,
     })))
+}
+
+/// `GET /api/v1/sql`
+///
+/// SQL insights for the selected window: the hottest digests, recent
+/// statements, and the per-bucket activity trend. `buckets` controls the trend
+/// resolution (default 60) and `limit` caps the hot list (default 12).
+pub async fn sql_insights(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    params: Params,
+) -> Result<Json<SqlInsights>, ApiError> {
+    let caller = state.authorize(&headers)?;
+    let now = now_ns();
+    let (from, until) = params.range(now)?;
+    let buckets = params.usize_param("buckets", 60).clamp(10, 240) as u64;
+    let step = (until - from)
+        .saturating_add(buckets - 1)
+        .checked_div(buckets)
+        .unwrap_or(1)
+        .max(1);
+    let limit = params.usize_param("limit", 12).clamp(1, 50);
+    let Some(store) = maybe_store(&state, &caller).await else {
+        return Ok(Json(SqlInsights::empty(from, until, step)));
+    };
+    let _slot = state.read_slot().await?;
+    let started = Instant::now();
+    let insights = state
+        .query_guard(store.clone())
+        .run(move || store.sql_insights(from, until, step, limit))
+        .await
+        .map_err(ApiError::from)?;
+    state.record_query(&caller.tenant, started);
+    Ok(Json(insights))
 }
 
 /// `GET /api/v1/servicemap`

@@ -56,6 +56,7 @@ use crate::selector::{MatchOp, Selector};
 use crate::servicemap::{
     InstanceInfo, MapEdge, MapHistoryPoint, MapNode, NodeKind, ServiceMapBatch, node_id,
 };
+use crate::sql::{SqlBucket, SqlHot, SqlInsights, SqlPoint, SqlRecent, SqlSummary};
 use crate::time::now_ns;
 
 /// Version of the table layout. Bumped when a change needs a migration.
@@ -3559,7 +3560,13 @@ impl Store {
         for (table, entry) in self.native.all_files() {
             let time_scoped = matches!(
                 table.as_str(),
-                "samples" | "batches" | "net_nodes" | "net_edges" | "stacks" | "stack_frames"
+                "samples"
+                    | "batches"
+                    | "net_nodes"
+                    | "net_edges"
+                    | "sql_stats"
+                    | "stacks"
+                    | "stack_frames"
             );
             if let Some(cutoff) = cutoff
                 && time_scoped
@@ -3848,7 +3855,7 @@ impl Store {
     /// Persist a service-map delta. Nodes and edges of one window go in one
     /// transaction: a half-written window would draw edges to nothing.
     pub fn append_servicemap(&self, batch: &ServiceMapBatch) -> Result<()> {
-        if batch.nodes.is_empty() && batch.edges.is_empty() {
+        if batch.is_empty() {
             return Ok(());
         }
         if self.writer.get().is_none() {
@@ -3868,13 +3875,17 @@ impl Store {
         let bucket = ts(batch.start_ns);
         let nodes_t = "stage_net_nodes";
         let edges_t = "stage_net_edges";
+        let sql_t = "stage_sql_stats";
         let conn = self.write_conn()?;
         let entries = in_transaction(
             &conn,
             "COMMIT",
             |conn| -> Result<Vec<(&'static str, crate::native::FileEntry)>> {
-                conn.execute_batch("DELETE FROM stage_net_nodes; DELETE FROM stage_net_edges;")
-                    .map_err(db_err)?;
+                conn.execute_batch(
+                    "DELETE FROM stage_net_nodes; DELETE FROM stage_net_edges; \
+                     DELETE FROM stage_sql_stats;",
+                )
+                .map_err(db_err)?;
                 if !batch.nodes.is_empty() {
                     let mut stmt = conn
                         .prepare(&format!(
@@ -3960,6 +3971,45 @@ impl Store {
                         .map_err(db_err)?;
                     }
                 }
+                if !batch.sql_events.is_empty() {
+                    let mut stmt = conn
+                        .prepare(&format!(
+                            "INSERT INTO {sql_t} (bucket_ns, fingerprint, sql, protocol, \
+                             client_id, server_id, client_container, server_container, \
+                             client_pod, server_pod, calls) \
+                             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
+                             ON CONFLICT (bucket_ns, fingerprint, protocol, client_id, server_id, \
+                             client_container, server_container, client_pod, server_pod) \
+                             DO UPDATE SET \
+                             sql = excluded.sql, \
+                             calls = {sql_t}.calls + excluded.calls"
+                        ))
+                        .map_err(db_err)?;
+                    for event in &batch.sql_events {
+                        let fingerprint = if event.fingerprint.trim().is_empty() {
+                            crate::servicemap::sql_fingerprint(&event.sql)
+                        } else {
+                            event.fingerprint.clone()
+                        };
+                        if fingerprint.is_empty() {
+                            continue;
+                        }
+                        stmt.execute(params![
+                            bucket,
+                            fingerprint,
+                            event.sql,
+                            event.protocol,
+                            event.client,
+                            event.server,
+                            event.client_container,
+                            event.server_container,
+                            event.client_pod,
+                            event.server_pod,
+                            event.calls.max(1) as i64,
+                        ])
+                        .map_err(db_err)?;
+                    }
+                }
                 let mut entries = Vec::new();
                 if let Some(entry) = self.write_stage_parquet(
                     conn,
@@ -3980,6 +4030,16 @@ impl Store {
                     0,
                 )? {
                     entries.push(("net_edges", entry));
+                }
+                if let Some(entry) = self.write_stage_parquet(
+                    conn,
+                    "sql_stats",
+                    batch.start_ns,
+                    batch.start_ns,
+                    0,
+                    0,
+                )? {
+                    entries.push(("sql_stats", entry));
                 }
                 Ok(entries)
             },
@@ -4243,6 +4303,234 @@ impl Store {
                     .unwrap_or_default(),
             });
         }
+        Ok(out)
+    }
+
+    /// SQL insights for a window: hottest digests, recent statements, and
+    /// per-bucket activity.
+    ///
+    /// Calls are *observed* statements sampled from MySQL/PostgreSQL client
+    /// payloads by the agent, not database-side execution counts. Literals are
+    /// normalised into `fingerprint`; `sql` keeps one representative statement
+    /// for the detail view. Ranges follow the same `[from, until)` rule as the
+    /// rest of the store.
+    pub fn sql_insights(
+        &self,
+        from_ns: u64,
+        until_ns: u64,
+        step_ns: u64,
+        limit: usize,
+    ) -> Result<SqlInsights> {
+        let from_ns = from_ns;
+        let until_ns = until_ns.max(from_ns.saturating_add(1));
+        let step_ns = step_ns.max(1);
+        let limit = limit.clamp(1, 50);
+        let duration_secs = (until_ns - from_ns) as f64 / 1e9;
+        let conn = self.read_conn()?;
+        let span = self.span("sql_stats", from_ns, until_ns);
+        let mut out = SqlInsights {
+            from_ns,
+            until_ns,
+            step_ns,
+            ..Default::default()
+        };
+
+        let (statements, calls, clients, servers): (i64, i64, i64, i64) = conn
+            .query_row(
+                &format!(
+                    "SELECT count(DISTINCT fingerprint), coalesce(sum(calls), 0), \
+                            count(DISTINCT client_id), count(DISTINCT server_id) \
+                     FROM {span} WHERE bucket_ns >= ? AND bucket_ns < ?"
+                ),
+                params![ts(from_ns), ts(until_ns)],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .map_err(db_err)?;
+        let total_calls = calls.max(0) as u64;
+        out.summary = SqlSummary {
+            statements: statements.max(0) as u64,
+            calls: total_calls,
+            calls_per_sec: if duration_secs > 0.0 {
+                total_calls as f64 / duration_secs
+            } else {
+                0.0
+            },
+            clients: clients.max(0) as u64,
+            servers: servers.max(0) as u64,
+        };
+
+        let mut hot = Vec::new();
+        {
+            let mut stmt = conn
+                .prepare_cached(&format!(
+                    "SELECT fingerprint, arg_max(sql, bucket_ns), arg_max(protocol, bucket_ns), \
+                            sum(calls), count(DISTINCT client_id), count(DISTINCT server_id), \
+                            max(bucket_ns) \
+                     FROM {span} WHERE bucket_ns >= ? AND bucket_ns < ? \
+                     GROUP BY fingerprint ORDER BY sum(calls) DESC, fingerprint LIMIT ?"
+                ))
+                .map_err(db_err)?;
+            let mut rows = stmt
+                .query(params![ts(from_ns), ts(until_ns), limit as i64])
+                .map_err(db_err)?;
+            while let Some(row) = rows.next().map_err(db_err)? {
+                let sql = row
+                    .get::<_, Option<String>>(1)
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default();
+                let protocol = row
+                    .get::<_, Option<String>>(2)
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default();
+                let calls = row.get::<_, i64>(3).unwrap_or(0).max(0) as u64;
+                hot.push(SqlHot {
+                    fingerprint: row.get(0).map_err(db_err)?,
+                    sql,
+                    protocol,
+                    calls,
+                    share: if total_calls > 0 {
+                        calls as f64 / total_calls as f64
+                    } else {
+                        0.0
+                    },
+                    rate: if duration_secs > 0.0 {
+                        calls as f64 / duration_secs
+                    } else {
+                        0.0
+                    },
+                    clients: row.get::<_, i64>(4).unwrap_or(0).max(0) as u64,
+                    servers: row.get::<_, i64>(5).unwrap_or(0).max(0) as u64,
+                    last_ns: row.get::<_, i64>(6).unwrap_or(0).max(0) as u64,
+                    series: Vec::new(),
+                });
+            }
+        }
+
+        if !hot.is_empty() {
+            let placeholders = vec!["?"; hot.len()].join(", ");
+            let by_fingerprint: HashMap<String, usize> = hot
+                .iter()
+                .enumerate()
+                .map(|(index, entry)| (entry.fingerprint.clone(), index))
+                .collect();
+            let mut stmt = conn
+                .prepare(&format!(
+                    "SELECT fingerprint, CAST((bucket_ns - ?) / ? AS BIGINT) AS slot, \
+                            sum(calls) \
+                     FROM {span} WHERE bucket_ns >= ? AND bucket_ns < ? \
+                       AND fingerprint IN ({placeholders}) \
+                     GROUP BY 1, 2 ORDER BY 1, 2"
+                ))
+                .map_err(db_err)?;
+            let mut query_params = vec![
+                duckdb::types::Value::BigInt(ts(from_ns) as i64),
+                duckdb::types::Value::BigInt(step_ns as i64),
+                duckdb::types::Value::BigInt(ts(from_ns) as i64),
+                duckdb::types::Value::BigInt(ts(until_ns) as i64),
+            ];
+            query_params.extend(
+                hot.iter()
+                    .map(|entry| duckdb::types::Value::Text(entry.fingerprint.clone())),
+            );
+            let mut rows = stmt
+                .query(duckdb::params_from_iter(query_params))
+                .map_err(db_err)?;
+            while let Some(row) = rows.next().map_err(db_err)? {
+                let Some(&index) = by_fingerprint.get(&row.get::<_, String>(0).map_err(db_err)?)
+                else {
+                    continue;
+                };
+                let slot = row.get::<_, i64>(1).unwrap_or(0).max(0) as u64;
+                let calls = row.get::<_, i64>(2).unwrap_or(0).max(0) as u64;
+                if calls > 0 {
+                    hot[index].series.push(SqlPoint {
+                        at_ns: from_ns.saturating_add(slot.saturating_mul(step_ns)),
+                        calls,
+                    });
+                }
+            }
+        }
+        out.hot = hot;
+
+        let bucket_count = ((until_ns - from_ns).saturating_add(step_ns - 1) / step_ns)
+            .clamp(1, 2000) as usize;
+        let mut buckets: Vec<SqlBucket> = (0..bucket_count)
+            .map(|index| SqlBucket {
+                at_ns: from_ns.saturating_add(index as u64 * step_ns),
+                ..Default::default()
+            })
+            .collect();
+        {
+            let mut stmt = conn
+                .prepare_cached(&format!(
+                    "SELECT CAST((bucket_ns - ?) / ? AS BIGINT) AS slot, sum(calls), \
+                            count(DISTINCT fingerprint) \
+                     FROM {span} WHERE bucket_ns >= ? AND bucket_ns < ? \
+                     GROUP BY slot ORDER BY slot"
+                ))
+                .map_err(db_err)?;
+            let mut rows = stmt
+                .query(params![
+                    ts(from_ns),
+                    step_ns as i64,
+                    ts(from_ns),
+                    ts(until_ns)
+                ])
+                .map_err(db_err)?;
+            while let Some(row) = rows.next().map_err(db_err)? {
+                let slot = row.get::<_, i64>(0).unwrap_or(-1);
+                if slot >= 0 && (slot as usize) < buckets.len() {
+                    buckets[slot as usize].calls =
+                        row.get::<_, i64>(1).unwrap_or(0).max(0) as u64;
+                    buckets[slot as usize].statements =
+                        row.get::<_, i64>(2).unwrap_or(0).max(0) as u64;
+                }
+            }
+        }
+        out.buckets = buckets;
+
+        let mut recent = Vec::new();
+        {
+            let recent_limit = (limit * 8).clamp(20, 200) as i64;
+            let mut stmt = conn
+                .prepare_cached(&format!(
+                    "SELECT bucket_ns, fingerprint, arg_max(sql, bucket_ns), protocol, \
+                            client_id, server_id, client_container, server_container, \
+                            client_pod, server_pod, sum(calls) \
+                     FROM {span} WHERE bucket_ns >= ? AND bucket_ns < ? \
+                     GROUP BY bucket_ns, fingerprint, protocol, client_id, server_id, \
+                              client_container, server_container, client_pod, server_pod \
+                     ORDER BY bucket_ns DESC, sum(calls) DESC LIMIT ?"
+                ))
+                .map_err(db_err)?;
+            let mut rows = stmt
+                .query(params![ts(from_ns), ts(until_ns), recent_limit])
+                .map_err(db_err)?;
+            while let Some(row) = rows.next().map_err(db_err)? {
+                let text = |index: usize| -> String {
+                    row.get::<_, Option<String>>(index)
+                        .ok()
+                        .flatten()
+                        .unwrap_or_default()
+                };
+                recent.push(SqlRecent {
+                    bucket_ns: row.get::<_, i64>(0).unwrap_or(0).max(0) as u64,
+                    fingerprint: text(1),
+                    sql: text(2),
+                    protocol: text(3),
+                    client: text(4),
+                    server: text(5),
+                    client_container: text(6),
+                    server_container: text(7),
+                    client_pod: text(8),
+                    server_pod: text(9),
+                    calls: row.get::<_, i64>(10).unwrap_or(0).max(0) as u64,
+                });
+            }
+        }
+        out.recent = recent;
         Ok(out)
     }
 
@@ -6399,6 +6687,86 @@ mod tests {
         assert_eq!(edges.len(), 1, "one edge, two windows");
         assert_eq!(edges[0].host, "checkout.example.com");
         assert_eq!(edges[0].sql, "select 1");
+
+        drop(store);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn sql_observations_aggregate_into_hot_digests_and_recent_rows() {
+        use crate::servicemap::{ServiceMapBatch, SqlObservation};
+
+        let (store, dir) = temp_store("sql-insights");
+        let start = 1_700_000_000_000_000_000u64;
+        let observation = |sql: &str, protocol: &str, server: &str| SqlObservation {
+            sql: sql.to_string(),
+            fingerprint: "select * from orders where id = ?".to_string(),
+            protocol: protocol.to_string(),
+            client: "shop/a".to_string(),
+            server: server.to_string(),
+            client_container: "app".to_string(),
+            server_container: "db".to_string(),
+            client_pod: "a-1".to_string(),
+            server_pod: "db-1".to_string(),
+            calls: 1,
+        };
+        store
+            .append_servicemap(&ServiceMapBatch {
+                start_ns: start,
+                end_ns: start + 10_000_000_000,
+                sql_events: vec![
+                    observation("SELECT * FROM orders WHERE id = 1", "mysql", "shop/db"),
+                    observation("SELECT * FROM orders WHERE id = 2", "mysql", "shop/db"),
+                ],
+                ..Default::default()
+            })
+            .unwrap();
+        store
+            .append_servicemap(&ServiceMapBatch {
+                start_ns: start + 10_000_000_000,
+                end_ns: start + 20_000_000_000,
+                sql_events: vec![SqlObservation {
+                    sql: "select 1".to_string(),
+                    fingerprint: "select ?".to_string(),
+                    protocol: "postgres".to_string(),
+                    client: "shop/a".to_string(),
+                    server: "shop/pg".to_string(),
+                    calls: 4,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            })
+            .unwrap();
+
+        let insight = store
+            .sql_insights(start, start + 30_000_000_000, 10_000_000_000, 10)
+            .unwrap();
+        assert_eq!(insight.summary.statements, 2);
+        assert_eq!(insight.summary.calls, 6);
+        assert_eq!(insight.summary.clients, 1);
+        assert_eq!(insight.summary.servers, 2);
+        assert_eq!(insight.hot.len(), 2);
+        let top = &insight.hot[0];
+        assert_eq!(top.fingerprint, "select ?");
+        assert_eq!(top.calls, 4);
+        assert!((top.share - 4.0 / 6.0).abs() < 1e-9);
+        assert_eq!(top.series.len(), 1);
+        assert_eq!(top.series[0].at_ns, start + 10_000_000_000);
+        let orders = insight
+            .hot
+            .iter()
+            .find(|entry| entry.fingerprint.starts_with("select * from orders"))
+            .unwrap();
+        assert_eq!(orders.calls, 2);
+        assert!(orders.sql.starts_with("SELECT * FROM orders WHERE id ="));
+        assert_eq!(orders.series[0].calls, 2);
+        assert_eq!(insight.recent.len(), 2);
+        assert_eq!(insight.recent[0].bucket_ns, start + 10_000_000_000);
+        assert_eq!(insight.recent[0].calls, 4);
+        assert_eq!(insight.buckets.len(), 3);
+        assert_eq!(insight.buckets[0].calls, 2);
+        assert_eq!(insight.buckets[1].calls, 4);
+        assert_eq!(insight.buckets[2].calls, 0);
 
         drop(store);
         std::fs::remove_dir_all(dir).unwrap();

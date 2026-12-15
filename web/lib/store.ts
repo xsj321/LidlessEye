@@ -899,9 +899,9 @@ export class DashboardStore {
     try {
       const view = this.state.view;
 
-      if (view === "memory") {
-        // The memory view owns its data fetching; the tick above is the signal
-        // that a global Refresh/R asked it to refetch. No profile query exists.
+      if (view === "memory" || view === "sql") {
+        // These views own their data fetching; the tick above is the signal
+        // that a global Refresh/R asked them to refetch. No profile query exists.
         return;
       }
 

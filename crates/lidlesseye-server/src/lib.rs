@@ -1174,6 +1174,7 @@ fn build_router(state: AppState) -> Router {
         .route("/api/v1/top", get(api::top))
         .route("/api/v1/timeseries", get(api::timeseries))
         .route("/api/v1/servicemap", get(api::servicemap))
+        .route("/api/v1/sql", get(api::sql_insights))
         .route("/api/v1/servicemap/history", get(api::servicemap_history))
         .route(
             "/api/v1/servicemap/histogram",

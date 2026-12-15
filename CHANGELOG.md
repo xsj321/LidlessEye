@@ -1,3 +1,13 @@
+## [0.5.5] - 2026-12-15
+
+### Added
+- A new **SQL** tab in the dashboard, modelled on AWS RDS Performance Insights: recent MySQL/PostgreSQL statements observed in the cluster, normalized fingerprint digests, hot SQL ranked by observed calls with share/rate/clients/servers, per-digest activity trends, and a recent-statements table. The view polls every 3 seconds with its own 5-minute to 24-hour window.
+- eBPF SQL observation events: the agent now ships `sql_events` with normalized fingerprints and endpoint identity in service-map batches; the server stores them in the `sql_stats` Parquet table and serves `GET /api/v1/sql`. SQL stats follow tenant retention and disk-cap pruning.
+- `POST /api/v1/servicemap/ingest` reports the number of SQL events accepted alongside nodes and edges.
+
+### Notes
+- SQL call counts are kernel probe observations, not database-side execution counters. Capture is sampled (at most twelve client writes per connection per window) and recognises MySQL `COM_QUERY`/`COM_STMT_PREPARE` and PostgreSQL `Query`/`Parse`; TLS traffic requires the optional TLS uprobe.
+
 ## [0.5.4] - 2026-12-15
 
 ### Fixed

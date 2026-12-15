@@ -1,0 +1,652 @@
+"use client";
+
+// SQL insights — a live view of the statements crossing the cluster.
+//
+// The rows are kernel observations from the agent, not database-side execution
+// counters: the page exists to answer "what is running now, what is hot, and
+// which endpoint is sending it" while it is happening. The view owns its own
+// window and polling controls so it never triggers the profile query the other
+// pages use.
+
+import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  Activity,
+  Database,
+  Loader2,
+  RefreshCw,
+} from "lucide-react";
+
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { Switch } from "@/components/ui/switch";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
+import { api } from "@/lib/api";
+import { formatClock, formatCount, formatPercent } from "@/lib/format";
+import { useT } from "@/lib/i18n";
+import type { SqlHot, SqlInsightsPayload, SqlRecent } from "@/lib/types";
+import { useDashboard } from "@/lib/use-dashboard";
+import { cn } from "@/lib/utils";
+
+import { TimeChart } from "./service-map/charts";
+
+const RANGES = [
+  { minutes: 5, label: "Last 5 minutes" },
+  { minutes: 15, label: "Last 15 minutes" },
+  { minutes: 60, label: "Last hour" },
+  { minutes: 360, label: "Last 6 hours" },
+  { minutes: 1440, label: "Last 24 hours" },
+] as const;
+
+const POLL_MS = 3_000;
+
+function formatRate(rate: number): string {
+  if (!Number.isFinite(rate)) return "–";
+  if (Math.abs(rate) >= 1000) return formatCount(rate);
+  if (Math.abs(rate) >= 10) return rate.toFixed(0);
+  if (Math.abs(rate) >= 1) return rate.toFixed(1);
+  return rate.toFixed(2);
+}
+
+function endpointDetail(pod: string, container: string): string {
+  return [pod, container].filter(Boolean).join(" · ");
+}
+
+function Metric({
+  label,
+  value,
+  hint,
+}: {
+  label: string;
+  value: string;
+  hint?: string;
+}) {
+  return (
+    <div className="min-w-0 rounded-md border bg-card/50 px-3 py-2">
+      <div className="truncate text-[10px] font-medium tracking-wide text-muted-foreground uppercase">
+        {label}
+      </div>
+      <div className="mt-0.5 font-mono text-lg font-semibold tabular-nums">{value}</div>
+      {hint ? (
+        <div className="truncate text-[10px] text-muted-foreground" title={hint}>
+          {hint}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function EndpointCell({
+  name,
+  pod,
+  container,
+}: {
+  name: string;
+  pod: string;
+  container: string;
+}) {
+  const detail = endpointDetail(pod, container);
+  return (
+    <TableCell className="max-w-[180px]">
+      <div className="truncate font-mono text-[11px]" title={name || undefined}>
+        {name || "—"}
+      </div>
+      {detail ? (
+        <div className="truncate text-[10px] text-muted-foreground" title={detail}>
+          {detail}
+        </div>
+      ) : null}
+    </TableCell>
+  );
+}
+
+function RecentTable({ rows }: { rows: SqlRecent[] }) {
+  const t = useT();
+  return (
+    <Table>
+      <TableHeader>
+        <TableRow>
+          <TableHead className="w-[92px] text-[11px]">{t("Time bucket")}</TableHead>
+          <TableHead className="text-[11px]">{t("SQL")}</TableHead>
+          <TableHead className="w-[78px] text-[11px]">{t("Protocol")}</TableHead>
+          <TableHead className="text-[11px]">{t("Client")}</TableHead>
+          <TableHead className="text-[11px]">{t("Server")}</TableHead>
+          <TableHead className="w-[72px] text-right text-[11px]">{t("Calls")}</TableHead>
+        </TableRow>
+      </TableHeader>
+      <TableBody>
+        {rows.map((row, index) => (
+          <TableRow
+            key={`${row.bucket_ns}-${row.fingerprint}-${row.client}-${row.server}-${index}`}
+            data-testid="sql-recent-row"
+            className="text-xs"
+          >
+            <TableCell className="font-mono text-[10px] text-muted-foreground">
+              {formatClock(row.bucket_ns)}
+            </TableCell>
+            <TableCell className="max-w-[520px]">
+              <div
+                className="truncate font-mono text-[11px]"
+                title={row.sql || undefined}
+              >
+                {row.sql || "—"}
+              </div>
+            </TableCell>
+            <TableCell>
+              <Badge variant="outline" className="font-mono text-[10px]">
+                {row.protocol || "sql"}
+              </Badge>
+            </TableCell>
+            <EndpointCell
+              name={row.client}
+              pod={row.client_pod}
+              container={row.client_container}
+            />
+            <EndpointCell
+              name={row.server}
+              pod={row.server_pod}
+              container={row.server_container}
+            />
+            <TableCell className="text-right font-mono tabular-nums">
+              {formatCount(row.calls)}
+            </TableCell>
+          </TableRow>
+        ))}
+      </TableBody>
+    </Table>
+  );
+}
+
+function HotDetail({ entry }: { entry: SqlHot }) {
+  const t = useT();
+  const points = useMemo(
+    () => entry.series.map((point) => [Number(point.at_ns) / 1e6, point.calls] as [number, number]),
+    [entry],
+  );
+
+  return (
+    <section
+      className="flex min-w-0 flex-col rounded-lg border bg-card/40 p-3"
+      data-testid="sql-detail"
+    >
+      <div className="mb-2 flex items-start justify-between gap-2">
+        <div className="min-w-0">
+          <h3 className="text-xs font-semibold">{t("SQL detail")}</h3>
+          <p className="mt-0.5 text-[10px] text-muted-foreground">
+            {t("Representative statement and bucket trend")}
+          </p>
+        </div>
+        <Badge variant="outline" className="font-mono text-[10px]">
+          {entry.protocol || "sql"}
+        </Badge>
+      </div>
+
+      <pre
+        className="max-h-44 overflow-auto rounded-md border bg-muted/40 p-2 font-mono text-[11px] leading-relaxed break-words whitespace-pre-wrap"
+        data-testid="sql-detail-text"
+      >
+        {entry.sql || "—"}
+      </pre>
+
+      <div className="mt-2 grid grid-cols-3 gap-2">
+        <Metric label={t("Calls")} value={formatCount(entry.calls)} />
+        <Metric label={t("Calls/s")} value={formatRate(entry.rate)} />
+        <Metric label={t("Share")} value={formatPercent(entry.share)} />
+        <Metric label={t("Clients")} value={formatCount(entry.clients)} />
+        <Metric label={t("Servers")} value={formatCount(entry.servers)} />
+        <Metric
+          label={t("Last seen")}
+          value={entry.last_ns ? formatClock(entry.last_ns) : "—"}
+        />
+      </div>
+
+      <div className="mt-3">
+        <TimeChart
+          series={[
+            {
+              name: t("Calls"),
+              color: "#5b9cf6",
+              area: true,
+              points,
+            },
+          ]}
+          format={formatCount}
+          height={150}
+          testId="sql-hot-timeseries"
+          description={t("Observed calls over the selected window")}
+        />
+      </div>
+    </section>
+  );
+}
+
+export function SqlView() {
+  const time = useDashboard();
+  const t = useT();
+
+  const [minutes, setMinutes] = useState<number>(15);
+  const [live, setLive] = useState(true);
+  const [data, setData] = useState<SqlInsightsPayload | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [refreshing, setRefreshing] = useState(true);
+  const [updatedAt, setUpdatedAt] = useState<number | null>(null);
+  const [nonce, setNonce] = useState(0);
+  const [picked, setPicked] = useState<string | null>(null);
+  const requestId = useRef(0);
+
+  useEffect(() => {
+    let stopped = false;
+    let active: AbortController | null = null;
+    let timer: number | undefined;
+
+    const load = async () => {
+      const id = ++requestId.current;
+      active?.abort();
+      const controller = new AbortController();
+      active = controller;
+      setRefreshing(true);
+      try {
+        const payload = await api.sql(
+          {
+            from: `now-${minutes}m`,
+            until: "now",
+            buckets: 60,
+            limit: 15,
+          },
+          controller.signal,
+        );
+        if (stopped || id !== requestId.current) return;
+        setData(payload);
+        setError(null);
+        setUpdatedAt(Date.now());
+      } catch (err) {
+        if (
+          stopped ||
+          id !== requestId.current ||
+          (err instanceof DOMException && err.name === "AbortError")
+        ) {
+          return;
+        }
+        setError(err instanceof Error ? err.message : String(err));
+      } finally {
+        if (!stopped && id === requestId.current) setRefreshing(false);
+      }
+    };
+
+    void load();
+    if (live) {
+      timer = window.setInterval(() => {
+        if (document.visibilityState === "visible") void load();
+      }, POLL_MS);
+    }
+
+    return () => {
+      stopped = true;
+      active?.abort();
+      if (timer !== undefined) window.clearInterval(timer);
+    };
+  }, [minutes, live, time.tenant, time.refreshTick, nonce]);
+
+  // Keep the detail panel useful while the top list changes: follow the same
+  // digest if it is still present, otherwise fall back to the hottest one.
+  useEffect(() => {
+    if (!data) return;
+    if (picked && data.hot.some((entry) => entry.fingerprint === picked)) return;
+    setPicked(data.hot[0]?.fingerprint ?? null);
+  }, [data, picked]);
+
+  const selected = useMemo(
+    () => data?.hot.find((entry) => entry.fingerprint === picked) ?? null,
+    [data, picked],
+  );
+
+  const activityPoints = useMemo(
+    () =>
+      (data?.buckets ?? []).map(
+        (bucket) => [Number(bucket.at_ns) / 1e6, bucket.calls] as [number, number],
+      ),
+    [data],
+  );
+
+  const summary = data?.summary;
+  const hasSql = (summary?.calls ?? 0) > 0;
+
+  return (
+    <div className="flex h-full min-h-0 flex-col gap-3" data-testid="sql-view">
+      <div className="flex flex-wrap items-end justify-between gap-2">
+        <div className="min-w-0">
+          <div className="flex items-center gap-2">
+            <Database className="size-4 text-muted-foreground" />
+            <h2 className="text-sm font-semibold">{t("SQL insights")}</h2>
+          </div>
+          <p className="mt-0.5 text-[11px] text-muted-foreground">
+            {t("Observed MySQL and PostgreSQL statements in the cluster.")}
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <Select value={String(minutes)} onValueChange={(value) => setMinutes(Number(value))}>
+            <SelectTrigger size="sm" className="h-8 w-[150px] text-xs" aria-label={t("Range")}>
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {RANGES.map((range) => (
+                <SelectItem key={range.minutes} value={String(range.minutes)}>
+                  {t(range.label)}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+
+          <label className="flex h-8 items-center gap-2 rounded-md border px-2.5 text-xs">
+            <span
+              className={cn(
+                "size-1.5 rounded-full",
+                live ? "bg-emerald-500" : "bg-muted-foreground/40",
+              )}
+            />
+            <span>{t("Live")}</span>
+            <Switch
+              checked={live}
+              onCheckedChange={setLive}
+              size="sm"
+              aria-label={t("Live refresh")}
+              data-testid="sql-live"
+            />
+          </label>
+
+          <Button
+            variant="outline"
+            size="sm"
+            className="h-8"
+            onClick={() => setNonce((value) => value + 1)}
+            data-testid="sql-refresh"
+          >
+            <RefreshCw className={cn("size-3", refreshing && "animate-spin")} />
+            {t("Refresh")}
+          </Button>
+        </div>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] text-muted-foreground">
+        <span>
+          {live
+            ? t("Live refresh every 3 seconds")
+            : t("Paused — press Refresh to query again")}
+        </span>
+        {updatedAt ? (
+          <span>
+            {t("Updated")} {formatClock(updatedAt * 1e6)}
+          </span>
+        ) : null}
+        {data ? (
+          <span className="font-mono">
+            {formatClock(data.from_ns)} → {formatClock(data.until_ns)}
+          </span>
+        ) : null}
+      </div>
+
+      {error ? (
+        <div
+          role="alert"
+          className="flex items-center justify-between gap-3 rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-xs text-destructive"
+          data-testid="sql-error"
+        >
+          <span className="min-w-0 break-words">{error}</span>
+          <Button
+            variant="outline"
+            size="xs"
+            onClick={() => setNonce((value) => value + 1)}
+          >
+            {t("Retry")}
+          </Button>
+        </div>
+      ) : null}
+
+      {!data && refreshing ? (
+        <div className="flex flex-1 items-center justify-center gap-2 text-xs text-muted-foreground">
+          <Loader2 className="size-4 animate-spin" />
+          {t("Loading SQL insights…")}
+        </div>
+      ) : null}
+
+      {data ? (
+        <>
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 xl:grid-cols-5">
+            <Metric
+              label={t("Observed calls")}
+              value={formatCount(summary?.calls ?? 0)}
+              hint={t("From kernel-observed statements")}
+            />
+            <Metric
+              label={t("Calls/s")}
+              value={formatRate(summary?.calls_per_sec ?? 0)}
+              hint={t("Observed calls per second")}
+            />
+            <Metric
+              label={t("SQL statements")}
+              value={formatCount(summary?.statements ?? 0)}
+              hint={t("Distinct statement digests")}
+            />
+            <Metric
+              label={t("Clients")}
+              value={formatCount(summary?.clients ?? 0)}
+              hint={t("Distinct clients issuing SQL")}
+            />
+            <Metric
+              label={t("Servers")}
+              value={formatCount(summary?.servers ?? 0)}
+              hint={t("Distinct servers receiving SQL")}
+            />
+          </div>
+
+          {!hasSql ? (
+            <div
+              className="flex min-h-[280px] flex-1 flex-col items-center justify-center gap-2 rounded-lg border border-dashed p-6 text-center"
+              data-testid="sql-empty"
+            >
+              <Activity className="size-5 text-muted-foreground" />
+              <div className="text-sm font-medium">{t("No SQL observed in this window.")}</div>
+              <p className="max-w-md text-xs leading-relaxed text-muted-foreground">
+                {t(
+                  "Make sure the agent is running on a node with MySQL or PostgreSQL traffic, then widen the window or wait for the next bucket.",
+                )}
+              </p>
+            </div>
+          ) : (
+            <>
+              <section className="rounded-lg border bg-card/40 p-3" data-testid="sql-activity">
+                <div className="mb-1 flex flex-wrap items-baseline justify-between gap-2">
+                  <div>
+                    <h3 className="text-xs font-semibold">{t("SQL activity")}</h3>
+                    <p className="mt-0.5 text-[10px] text-muted-foreground">
+                      {t("Observed calls per bucket across the window")}
+                    </p>
+                  </div>
+                  <Badge variant="outline" className="text-[10px]">
+                    {formatCount(summary?.calls ?? 0)} {t("calls")}
+                  </Badge>
+                </div>
+                <TimeChart
+                  series={[
+                    {
+                      name: t("Calls"),
+                      color: "#5b9cf6",
+                      area: true,
+                      points: activityPoints,
+                    },
+                  ]}
+                  format={formatCount}
+                  height={170}
+                  testId="sql-activity-chart"
+                  description={t("Observed calls over the selected window")}
+                />
+              </section>
+
+              <div className="grid min-h-0 gap-3 xl:grid-cols-[minmax(0,1.45fr)_minmax(340px,1fr)]">
+                <section
+                  className="min-w-0 rounded-lg border bg-card/40"
+                  data-testid="sql-hot"
+                >
+                  <div className="flex flex-wrap items-baseline justify-between gap-2 border-b px-3 py-2">
+                    <div>
+                      <h3 className="text-xs font-semibold">{t("Top SQL")}</h3>
+                      <p className="mt-0.5 text-[10px] text-muted-foreground">
+                        {t("Ranked by observed calls in the window")}
+                      </p>
+                    </div>
+                    <span className="text-[10px] text-muted-foreground">
+                      {formatCount(data.hot.length)} {t("digests")}
+                    </span>
+                  </div>
+                  <div className="overflow-x-auto">
+                    <Table className="min-w-[680px]">
+                      <TableHeader>
+                        <TableRow>
+                          <TableHead className="w-7 text-[11px]">#</TableHead>
+                          <TableHead className="text-[11px]">{t("SQL")}</TableHead>
+                          <TableHead className="w-[74px] text-[11px]">{t("Protocol")}</TableHead>
+                          <TableHead className="w-[68px] text-right text-[11px]">
+                            {t("Calls")}
+                          </TableHead>
+                          <TableHead className="w-[68px] text-right text-[11px]">
+                            {t("Calls/s")}
+                          </TableHead>
+                          <TableHead className="w-[112px] text-[11px]">{t("Share")}</TableHead>
+                          <TableHead className="w-[52px] text-right text-[11px]">
+                            {t("Clients")}
+                          </TableHead>
+                          <TableHead className="w-[52px] text-right text-[11px]">
+                            {t("Servers")}
+                          </TableHead>
+                          <TableHead className="w-[80px] text-[11px]">
+                            {t("Last seen")}
+                          </TableHead>
+                        </TableRow>
+                      </TableHeader>
+                      <TableBody>
+                        {data.hot.map((entry, index) => {
+                          const active = selected?.fingerprint === entry.fingerprint;
+                          return (
+                            <TableRow
+                              key={entry.fingerprint}
+                              data-testid="sql-hot-row"
+                              data-state={active ? "selected" : undefined}
+                              className="cursor-pointer text-xs"
+                              onClick={() => setPicked(entry.fingerprint)}
+                            >
+                              <TableCell className="font-mono text-[10px] text-muted-foreground">
+                                {index + 1}
+                              </TableCell>
+                              <TableCell className="max-w-[300px]">
+                                <button
+                                  type="button"
+                                  className="block w-full truncate text-left font-mono text-[11px] hover:underline"
+                                  title={entry.sql || undefined}
+                                  onClick={(event) => {
+                                    event.stopPropagation();
+                                    setPicked(entry.fingerprint);
+                                  }}
+                                >
+                                  {entry.sql || "—"}
+                                </button>
+                              </TableCell>
+                              <TableCell>
+                                <Badge variant="outline" className="font-mono text-[10px]">
+                                  {entry.protocol || "sql"}
+                                </Badge>
+                              </TableCell>
+                              <TableCell className="text-right font-mono tabular-nums">
+                                {formatCount(entry.calls)}
+                              </TableCell>
+                              <TableCell className="text-right font-mono tabular-nums text-muted-foreground">
+                                {formatRate(entry.rate)}
+                              </TableCell>
+                              <TableCell>
+                                <div className="flex items-center gap-1.5">
+                                  <span className="w-9 text-right font-mono text-[10px] tabular-nums">
+                                    {formatPercent(entry.share)}
+                                  </span>
+                                  <span className="h-1 w-12 overflow-hidden rounded-full bg-muted">
+                                    <span
+                                      className="block h-full rounded-full bg-primary"
+                                      style={{
+                                        width: `${Math.min(100, Math.max(0, entry.share * 100))}%`,
+                                      }}
+                                    />
+                                  </span>
+                                </div>
+                              </TableCell>
+                              <TableCell className="text-right font-mono tabular-nums">
+                                {formatCount(entry.clients)}
+                              </TableCell>
+                              <TableCell className="text-right font-mono tabular-nums">
+                                {formatCount(entry.servers)}
+                              </TableCell>
+                              <TableCell className="font-mono text-[10px] text-muted-foreground">
+                                {entry.last_ns ? formatClock(entry.last_ns) : "—"}
+                              </TableCell>
+                            </TableRow>
+                          );
+                        })}
+                      </TableBody>
+                    </Table>
+                  </div>
+                </section>
+
+                {selected ? (
+                  <HotDetail entry={selected} />
+                ) : (
+                  <section className="flex min-h-[220px] items-center justify-center rounded-lg border border-dashed p-4 text-center text-[11px] text-muted-foreground">
+                    {t("Select a SQL statement to inspect its activity.")}
+                  </section>
+                )}
+              </div>
+
+              <section
+                className="min-w-0 rounded-lg border bg-card/40"
+                data-testid="sql-recent"
+              >
+                <div className="flex flex-wrap items-baseline justify-between gap-2 border-b px-3 py-2">
+                  <div>
+                    <h3 className="text-xs font-semibold">{t("Recent statements")}</h3>
+                    <p className="mt-0.5 text-[10px] text-muted-foreground">
+                      {t("Latest observations as they cross the cluster")}
+                    </p>
+                  </div>
+                  <span className="text-[10px] text-muted-foreground">
+                    {formatCount(data.recent.length)} {t("rows")}
+                  </span>
+                </div>
+                {data.recent.length ? (
+                  <div className="overflow-x-auto">
+                    <div className="min-w-[760px]">
+                      <RecentTable rows={data.recent} />
+                    </div>
+                  </div>
+                ) : (
+                  <div className="px-3 py-6 text-center text-xs text-muted-foreground">
+                    {t("No recent statements in this window.")}
+                  </div>
+                )}
+              </section>
+            </>
+          )}
+        </>
+      ) : null}
+    </div>
+  );
+}

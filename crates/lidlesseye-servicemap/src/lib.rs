@@ -426,6 +426,124 @@ pub struct ServiceEdge {
     pub sql: String,
 }
 
+/// One observed SQL statement, grouped into the agent's collection window.
+///
+/// The kernel probe samples payloads, so this is an observation rather than a
+/// complete statement counter: `calls` is how many matching statements the
+/// agent saw in `ServiceMapBatch::start_ns..end_ns`. Keeping the endpoints on
+/// each observation lets the dashboard show which service issued the query and
+/// aggregate hot statements without consulting the connection map later.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SqlObservation {
+    /// Representative statement text (clipped by the parser, never raw bytes).
+    #[serde(default)]
+    pub sql: String,
+    /// Normalised statement used to group literals and whitespace variants.
+    #[serde(default)]
+    pub fingerprint: String,
+    /// Application protocol: `mysql` or `postgres`.
+    #[serde(default)]
+    pub protocol: String,
+    #[serde(default)]
+    pub client: String,
+    #[serde(default)]
+    pub server: String,
+    #[serde(default)]
+    pub client_container: String,
+    #[serde(default)]
+    pub server_container: String,
+    #[serde(default)]
+    pub client_pod: String,
+    #[serde(default)]
+    pub server_pod: String,
+    /// Number of observations represented by this row.
+    #[serde(default)]
+    pub calls: u64,
+}
+
+/// Collapse literals and whitespace so statements with different values group
+/// into one digest for hot-SQL ranking.
+///
+/// Single-quoted strings, `$n` placeholders and numeric literals become `?`.
+/// Identifiers and keywords are lowercased only for the digest; the display
+/// text is kept separately in [`SqlObservation::sql`].
+pub fn sql_fingerprint(sql: &str) -> String {
+    let chars: Vec<char> = sql.chars().collect();
+    let mut out = String::with_capacity(sql.len().min(512));
+    let mut index = 0usize;
+    let mut last_space = false;
+    while index < chars.len() {
+        let ch = chars[index];
+        if ch == '\'' {
+            index += 1;
+            while index < chars.len() {
+                match chars[index] {
+                    '\\' => index += 2,
+                    '\'' => {
+                        if chars.get(index + 1) == Some(&'\'') {
+                            index += 2;
+                        } else {
+                            index += 1;
+                            break;
+                        }
+                    }
+                    _ => index += 1,
+                }
+            }
+            if !out.ends_with('?') {
+                out.push('?');
+            }
+            last_space = false;
+            continue;
+        }
+        if ch == '$' && chars.get(index + 1).is_some_and(|c| c.is_ascii_digit()) {
+            index += 1;
+            while chars.get(index).is_some_and(|c| c.is_ascii_digit()) {
+                index += 1;
+            }
+            out.push('?');
+            last_space = false;
+            continue;
+        }
+        if ch.is_ascii_digit() {
+            let previous = index.checked_sub(1).map(|i| chars[i]);
+            let part_of_identifier = previous.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.');
+            if !part_of_identifier {
+                while index < chars.len()
+                    && (chars[index].is_ascii_digit() || chars[index] == '.')
+                {
+                    index += 1;
+                }
+                out.push('?');
+                last_space = false;
+                continue;
+            }
+        }
+        if ch.is_whitespace() {
+            if !out.is_empty() && !last_space {
+                out.push(' ');
+                last_space = true;
+            }
+            index += 1;
+            continue;
+        }
+        out.push(ch.to_ascii_lowercase());
+        last_space = false;
+        index += 1;
+    }
+    let mut digest = out.trim().trim_end_matches(';').trim().to_string();
+    // A digest only groups statements; bound it so one pathological statement
+    // cannot dominate the storage row.
+    if digest.len() > 512 {
+        let mut end = 512;
+        while end > 0 && !digest.is_char_boundary(end) {
+            end -= 1;
+        }
+        digest.truncate(end);
+    }
+    digest
+}
+
 /// One collection window, produced by an agent.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ServiceMapBatch {
@@ -438,11 +556,14 @@ pub struct ServiceMapBatch {
     pub nodes: Vec<ServiceNode>,
     #[serde(default)]
     pub edges: Vec<ServiceEdge>,
+    /// SQL statements observed in this window (MySQL/PostgreSQL payloads).
+    #[serde(default)]
+    pub sql_events: Vec<SqlObservation>,
 }
 
 impl ServiceMapBatch {
     pub fn is_empty(&self) -> bool {
-        self.edges.is_empty() && self.nodes.is_empty()
+        self.edges.is_empty() && self.nodes.is_empty() && self.sql_events.is_empty()
     }
 
     /// Merge another batch of the same window into this one.
@@ -543,6 +664,9 @@ impl ServiceMapBatch {
                 }
             }
         }
+        // Observations are deltas already; appending keeps the store free to
+        // aggregate them per bucket without losing operator or container detail.
+        self.sql_events.extend(other.sql_events);
     }
 }
 
@@ -1294,5 +1418,25 @@ mod tests {
             "http+mysql"
         );
         assert_eq!(super::protocol_label(0, "https"), "https");
+    }
+
+    #[test]
+    fn sql_fingerprints_hide_literals_and_whitespace() {
+        assert_eq!(
+            sql_fingerprint("SELECT  *\nFROM orders WHERE id = 42 AND name = 'O''Brien'"),
+            "select * from orders where id = ? and name = ?"
+        );
+        assert_eq!(
+            sql_fingerprint("insert into t (api_key, note) values ($1, 'a\\'b');"),
+            "insert into t (api_key, note) values (?, ?)"
+        );
+        assert_eq!(
+            sql_fingerprint("SELECT * FROM t WHERE key2 = 12.5"),
+            "select * from t where key2 = ?"
+        );
+        assert_ne!(
+            sql_fingerprint("select * from orders where id = 1"),
+            sql_fingerprint("select * from users where id = 1")
+        );
     }
 }

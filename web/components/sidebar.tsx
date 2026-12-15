@@ -15,6 +15,7 @@
 import { useEffect, useState } from "react";
 import {
   Activity,
+  Database,
   Flame,
   GitCompare,
   LayoutDashboard,
@@ -45,6 +46,7 @@ export interface NavItem {
 
 export const NAV: ReadonlyArray<NavItem> = [
   { value: "servicemap", label: "Service map", icon: Network },
+  { value: "sql", label: "SQL", icon: Database },
   { value: "overview", label: "Overview", icon: LayoutDashboard },
   { value: "flamegraph", label: "Flamegraph", icon: Flame },
   { value: "compare", label: "Compare", icon: GitCompare },

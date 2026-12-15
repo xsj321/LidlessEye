@@ -18,6 +18,7 @@ import type {
   ProfileTypesPayload,
   SeriesPayload,
   ServiceMapPayload,
+  SqlInsightsPayload,
   StatsPayload,
   TenantsPayload,
   TimeseriesPayload,
@@ -380,6 +381,11 @@ export const api = {
   // Whole-map request counts for the histogram brush above the map.
   serviceMapHistogram: (params: QueryParams, signal?: AbortSignal) =>
     request<MapHistogramPayload>("/api/v1/servicemap/histogram", params, { signal }),
+
+  // Observed SQL statements: hot digests, recent observations and activity
+  // buckets for the selected window.
+  sql: (params: QueryParams, signal?: AbortSignal) =>
+    request<SqlInsightsPayload>("/api/v1/sql", params, { signal }),
 
   // The numbers behind a native allocation figure: bytes, batches, sampling
   // interval, reader, and whether the workload is still switched on.

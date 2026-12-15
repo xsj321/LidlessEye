@@ -75,6 +75,8 @@ The dashboard opens on the **service map**. Click any node to inspect its SLO, r
 
 **Analyse** — flamegraphs with search, zoom and breadcrumbs; top-N functions; time series; a label explorer with structured filter rows; and a comparison view that colours a regression red. Windows are chosen the way a Grafana user expects: pick a range first, then bracket the part of it you care about.
 
+**SQL insights** — an **SQL** tab in the same drawer, modelled on RDS Performance Insights: observed MySQL/PostgreSQL traffic aggregated by normalized statement digest, ranked as hot SQL by observed calls, with per-digest activity over time, call share, client/server counts and the latest statements as they cross the cluster. The view polls every few seconds with its own 5 m – 24 h window, and shows observed calls (not database-side execution counters).
+
 **Ask an AI** — an optional stdio [MCP server](docs/mcp.md) exposes read-only tools for the service map, flamegraph summaries, top functions, time series and window diffs. Results are summary-first with explicit units, query context and truncation flags, so a model can explain a number instead of guessing where it came from.
 
 **Operate** — multi-tenancy via `X-Scope-OrgID`, per-tenant tokens and retention, Prometheus metrics, a `fsck` command, a Docker image, a Helm chart and an embeddable Rust API.
@@ -114,7 +116,7 @@ Reproduce it: generate the dataset with `node scripts/seed-ecommerce.mjs --profi
 
 ## Dashboard tour
 
-The left drawer switches between Service map, Overview, Flamegraph, Compare, Top functions, Time series and Labels. It collapses to icons with a single click; the choice is remembered in this browser. The header bar holds the tenant selector (left of the version) and Refresh; the profile toolbar is hidden on the service map, where the relative range is picked beside the histogram. The histogram above the map counts requests (new connections), not CPU samples. **Settings** sits at the bottom of the drawer and controls the interface language (English / 简体中文), start-up view, default range, refresh interval, map edge labels and their zoom threshold, flamegraph frame cap and histogram resolution.
+The left drawer switches between Service map, Overview, SQL, Flamegraph, Compare, Top functions, Time series and Labels. It collapses to icons with a single click; the choice is remembered in this browser. The header bar holds the tenant selector (left of the version) and Refresh; the profile toolbar is hidden on the service map, where the relative range is picked beside the histogram. The histogram above the map counts requests (new connections), not CPU samples. **Settings** sits at the bottom of the drawer and controls the interface language (English / 简体中文), start-up view, default range, refresh interval, map edge labels and their zoom threshold, flamegraph frame cap and histogram resolution.
 
 Every view reads the same window and filters from the URL. Copy the address bar to share exactly what you are seeing. See [the step-by-step guide](docs/USAGE.md) for the full walkthrough.
 
@@ -164,7 +166,7 @@ Prerequisites: Linux ≥ 5.5 with BTF (`/sys/kernel/btf/vmlinux`), `clang`, root
 # or the published image, which is built from deploy/docker/Dockerfile and
 # mirrored to ghcr.io/xsj321/lidlesseye under the same digest
 docker run --rm -p 4040:4040 -v lidlesseye-data:/var/lib/lidlesseye \
-  docker.io/xsj321/lidlesseye:0.5.4
+  docker.io/xsj321/lidlesseye:0.5.5
 ```
 
 ### Server and agents
@@ -319,7 +321,7 @@ The browser test seeds two tenants and fails on any console error, so a renderin
 Issues and pull requests are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) lists the
 gates a change has to pass and the design rules the dashboard is held to;
 [SECURITY.md](SECURITY.md) explains how to report a vulnerability privately.
-Releases are tag-driven — `git tag v0.5.4 && git push origin v0.5.4` — and the
+Releases are tag-driven — `git tag v0.5.5 && git push origin v0.5.5` — and the
 workflow in `.github/workflows/release.yml` publishes the notes and the chart.
 
 ## License

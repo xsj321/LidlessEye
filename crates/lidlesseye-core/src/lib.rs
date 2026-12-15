@@ -36,6 +36,7 @@ pub mod selector;
 /// Service map types and query composition, re-exported from the dedicated
 /// crate so existing `lidlesseye_core::servicemap::*` paths keep working.
 pub use lidlesseye_servicemap as servicemap;
+pub mod sql;
 pub mod store;
 pub mod tenant;
 pub mod time;
@@ -55,8 +56,10 @@ pub use query::{
 pub use selector::{MatchOp, Matcher, Selector, glob_match};
 pub use servicemap::{
     MapEdge, MapHistogram, MapHistory, MapHistoryPoint, MapNode, NodeKind, ServiceEdge, ServiceMap,
-    ServiceMapBatch, ServiceNode, servicemap, servicemap_histogram, servicemap_history,
+    ServiceMapBatch, ServiceNode, SqlObservation, servicemap, servicemap_histogram,
+    servicemap_history, sql_fingerprint,
 };
+pub use sql::{SqlBucket, SqlHot, SqlInsights, SqlPoint, SqlRecent, SqlSummary};
 pub use store::{
     BatchMeta, CompactStats, DB_FILE, MAX_SCAN_ROWS, NetMetric, PruneStats, S3Config,
     SCHEMA_VERSION, SampleRow, ScanQuery, ScanResult, SeriesInfo, StorageMode, Store, StoreConfig,

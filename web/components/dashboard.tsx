@@ -22,6 +22,7 @@ import { LabelsView } from "@/components/views/labels-view";
 import { MemoryView } from "@/components/views/memory-view";
 import { OverviewView } from "@/components/views/overview-view";
 import { ServiceMapView } from "@/components/views/service-map-view";
+import { SqlView } from "@/components/views/sql-view";
 import { TimeseriesView } from "@/components/views/timeseries-view";
 import { TopView } from "@/components/views/top-view";
 import { useT } from "@/lib/i18n";
@@ -49,6 +50,8 @@ function ViewSwitch({ view }: { view: View }) {
       return <MemoryView />;
     case "servicemap":
       return <ServiceMapView />;
+    case "sql":
+      return <SqlView />;
     case "overview":
       return <OverviewView />;
     default:
@@ -131,12 +134,14 @@ export function Dashboard() {
           </div>
         </header>
 
-        {/* The Memory page has its own toolbar, search and time controls, and
-            the service map draws its own legend. Rendering the global filter
-            strip there crowded out the table for no use. */}
-        {state.view !== "memory" ? <Toolbar /> : null}
-        {state.view !== "memory" && state.view !== "servicemap" ? <FilterBar /> : null}
-        {state.view !== "memory" ? <TimeBar /> : null}
+        {/* The Memory and SQL pages have their own toolbars and time controls,
+            and the service map draws its own legend. Rendering the global
+            filter strip there crowded out the content for no use. */}
+        {state.view !== "memory" && state.view !== "sql" ? <Toolbar /> : null}
+        {state.view !== "memory" && state.view !== "sql" && state.view !== "servicemap" ? (
+          <FilterBar />
+        ) : null}
+        {state.view !== "memory" && state.view !== "sql" ? <TimeBar /> : null}
         <Banner />
 
         <main

@@ -104,6 +104,74 @@ const SERVICE_MAP = {
   ],
 };
 
+const SQL_INSIGHTS = {
+  from_ns: 1_000_000_000_000,
+  until_ns: 1_000_900_000_000_000,
+  step_ns: 15_000_000_000,
+  summary: { statements: 2, calls: 120, calls_per_sec: 0.13, clients: 2, servers: 1 },
+  hot: [
+    {
+      fingerprint: "select * from orders where id = ?",
+      sql: "SELECT * FROM orders WHERE id = ?",
+      protocol: "mysql",
+      calls: 90,
+      share: 0.75,
+      rate: 0.1,
+      clients: 2,
+      servers: 1,
+      last_ns: 1_000_900_000_000_000,
+      series: [
+        { at_ns: 1_000_000_000_000, calls: 30 },
+        { at_ns: 1_000_300_000_000_000, calls: 60 },
+      ],
+    },
+    {
+      fingerprint: "update inventory set stock = ? where sku = ?",
+      sql: "UPDATE inventory SET stock = ? WHERE sku = ?",
+      protocol: "postgres",
+      calls: 30,
+      share: 0.25,
+      rate: 0.03,
+      clients: 1,
+      servers: 1,
+      last_ns: 1_000_800_000_000_000,
+      series: [{ at_ns: 1_000_000_000_000, calls: 30 }],
+    },
+  ],
+  recent: [
+    {
+      bucket_ns: 1_000_900_000_000_000,
+      fingerprint: "select * from orders where id = ?",
+      sql: "SELECT * FROM orders WHERE id = 7",
+      protocol: "mysql",
+      client: "shop/checkout",
+      server: "shop/payments",
+      client_container: "checkout",
+      server_container: "payments",
+      client_pod: "uid-1",
+      server_pod: "uid-9",
+      calls: 4,
+    },
+    {
+      bucket_ns: 1_000_860_000_000_000,
+      fingerprint: "update inventory set stock = ? where sku = ?",
+      sql: "UPDATE inventory SET stock = 3 WHERE sku = 'a1'",
+      protocol: "postgres",
+      client: "shop/checkout",
+      server: "shop/inventory",
+      client_container: "checkout",
+      server_container: "inventory",
+      client_pod: "uid-1",
+      server_pod: "uid-7",
+      calls: 1,
+    },
+  ],
+  buckets: [
+    { at_ns: 1_000_000_000_000, calls: 40, statements: 2 },
+    { at_ns: 1_000_300_000_000_000, calls: 80, statements: 2 },
+  ],
+};
+
 const COVERAGE = {
   tenant: "default",
   from_ns: 1_000_000_000_000,
@@ -145,7 +213,7 @@ const FLAMEGRAPH = {
   unit: "nanoseconds",
 };
 
-type Captured = { method: string; path: string; body: unknown };
+type Captured = { method: string; path: string; body: unknown; query: string };
 
 /**
  * Answer every dashboard API call from the fixtures above.
@@ -163,7 +231,7 @@ async function mockApi(page: Page, captured: Captured[] = []): Promise<Captured[
     const path = url.pathname.replace(/^\/api\/v1/, "");
     const method = request.method();
     const body = request.postData() ? JSON.parse(request.postData() as string) : null;
-    captured.push({ method, path, body });
+    captured.push({ method, path, body, query: url.search });
 
     const json = (payload: unknown) =>
       route.fulfill({
@@ -220,6 +288,8 @@ async function mockApi(page: Page, captured: Captured[] = []): Promise<Captured[
         return json({ workloads: [], directives: [] });
       case "/servicemap":
         return json(SERVICE_MAP);
+      case "/sql":
+        return json(SQL_INSIGHTS);
       case "/servicemap/history": {
         // One answer per node: the panel asks for the neighbours too, and a
         // daemonset-style workload must come back with every pod.
@@ -969,6 +1039,43 @@ test.describe("memory page", () => {
     await search.fill("");
     await expect(page.locator("tr", { hasText: "shop/a" })).toHaveCount(1);
     await expect(page.locator('[data-testid="memory-pager-prev"]')).toBeDisabled();
+  });
+});
+
+test.describe("sql page", () => {
+  test("shows the live SQL overview and switches the inspected statement", async ({ page }) => {
+    const captured = await mockApi(page);
+    await page.goto("/");
+    await page.locator('[data-view="sql"]').click();
+
+    await expect(page.locator('[data-testid="sql-view"]')).toBeVisible();
+    await expect(page.locator('[data-testid="toolbar"]')).toHaveCount(0);
+    await expect(page.locator('[data-testid="filter-bar"]')).toHaveCount(0);
+    await expect(page.locator('[data-testid="time-bar"]')).toHaveCount(0);
+
+    await expect(page.getByText("120", { exact: true })).toBeVisible();
+    await expect(page.locator('[data-testid="sql-activity-chart"]')).toBeVisible();
+    await expect(page.locator('[data-testid="sql-hot-row"]')).toHaveCount(2);
+    await expect(page.locator('[data-testid="sql-recent-row"]')).toHaveCount(2);
+    await expect(page.locator('[data-testid="sql-detail-text"]')).toContainText(
+      "SELECT * FROM orders WHERE id = ?",
+    );
+
+    const first = captured.find((call) => call.path === "/sql");
+    expect(first?.query).toContain("from=now-15m");
+    expect(first?.query).toContain("buckets=60");
+    expect(first?.query).toContain("limit=15");
+
+    await page.locator('[data-testid="sql-hot-row"]').nth(1).click();
+    await expect(page.locator('[data-testid="sql-detail-text"]')).toContainText(
+      "UPDATE inventory SET stock = ? WHERE sku = ?",
+    );
+
+    await page.getByRole("combobox", { name: "Range" }).click();
+    await page.getByRole("option", { name: "Last hour" }).click();
+    await expect
+      .poll(() => captured.some((call) => call.path === "/sql" && call.query.includes("from=now-60m")))
+      .toBe(true);
   });
 });
 

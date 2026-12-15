@@ -453,7 +453,7 @@ Reading this endpoint never creates a tenant; the first write does.
 
 ```json
 {
-  "version": "0.5.4",
+  "version": "0.5.5",
   "tenant": "acme",
   "uptime_seconds": 812,
   "store": { "batch_count": 480, "total_bytes": 8416712,
@@ -480,14 +480,66 @@ and update the manifest, so both counters track what is actually stored; the
 disk cap is enforced against `logical_bytes` and oldest files are evicted
 first.
 
+## `GET /api/v1/sql`
+
+Observed SQL insights for the caller tenant, modelled on RDS Performance
+Insights. The agent samples MySQL/PostgreSQL statements and ships digest-level
+counters; the server aggregates them by normalized fingerprint and bucket.
+Counts are **kernel observations**, not database-side execution counters.
+
+Query parameters: `from`/`until` (see [Time ranges](#time-ranges), default last
+hour), `buckets` (10–240, default 60), `limit` (1–50 hottest digests, default
+12).
+
+```json
+{
+  "from_ns": 1700000000000000000,
+  "until_ns": 1700003600000000000,
+  "step_ns": 60000000000,
+  "summary": { "statements": 4, "calls": 120, "calls_per_sec": 0.033,
+               "clients": 3, "servers": 2 },
+  "hot": [
+    {
+      "fingerprint": "select * from orders where id = ?",
+      "sql": "SELECT * FROM orders WHERE id = ?",
+      "protocol": "mysql",
+      "calls": 90, "share": 0.75, "rate": 0.025,
+      "clients": 2, "servers": 1,
+      "last_ns": 1700003590000000000,
+      "series": [{ "at_ns": 1700000000000000000, "calls": 30 }]
+    }
+  ],
+  "recent": [
+    {
+      "bucket_ns": 1700003590000000000,
+      "fingerprint": "select * from orders where id = ?",
+      "sql": "SELECT * FROM orders WHERE id = 7",
+      "protocol": "mysql",
+      "client": "shop/checkout", "server": "shop/payments",
+      "client_container": "checkout", "server_container": "payments",
+      "client_pod": "uid-1", "server_pod": "uid-9",
+      "calls": 4
+    }
+  ],
+  "buckets": [{ "at_ns": 1700000000000000000, "calls": 40, "statements": 2 }]
+}
+```
+
+`hot[].series` is sparse (non-zero buckets only); `buckets` is dense for chart
+rendering. The endpoint is tenant-scoped and respects the caller's read-only
+token. SQL capture is sampled by the eBPF probe (at most twelve client writes
+per connection per window; MySQL `COM_QUERY`/`COM_STMT_PREPARE`, PostgreSQL
+`Query`/`Parse`), so the numbers are useful for finding hot statements and
+traffic shape, not for exact billing or audit totals.
+
 ## Operations
 
 | Endpoint | Response |
 | --- | --- |
-| `GET /api/v1/health` | `{"status":"ok","version":"0.5.4","uptime_seconds":42}`, always 200 |
+| `GET /api/v1/health` | `{"status":"ok","version":"0.5.5","uptime_seconds":42}`, always 200 |
 | `GET /api/v1/ready` | `204` when the store holds no batches yet, `200` otherwise — both mean "ready to serve" |
 | `GET /api/v1/stats` | store counters (batches, physical/logical bytes, value, earliest/latest), series count, tenant count, and ingest/query counters — all for the caller's tenant |
-| `GET /api/v1/version` | `{"name":"lidlesseye","version":"0.5.4","multi_tenant":true,"tenant_header":"X-Scope-OrgID"}` |
+| `GET /api/v1/version` | `{"name":"lidlesseye","version":"0.5.5","multi_tenant":true,"tenant_header":"X-Scope-OrgID"}` |
 | `GET /metrics` | Prometheus text format |
 
 ### Metrics
