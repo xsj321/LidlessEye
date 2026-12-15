@@ -92,6 +92,18 @@ if [[ $build_ui -eq 1 || ! -f web/dist/index.html ]]; then
   make ui
 fi
 
+# `cargo publish` packages the crate from the checkout. The server crate's
+# build script mirrors `web/dist` into `ui/`, but in CI no Rust build has run
+# yet, so `ui/` is absent when `cargo publish` prepares the tarball. Packing a
+# crate without it would make verification fail (the build script creates `ui/`
+# inside the extracted package, which Cargo rejects as a modified source tree)
+# and would leave published installs without the dashboard. Materialise it
+# here, before the first crate is packaged.
+ui_dir="crates/lidlesseye-server/ui"
+rm -rf "$ui_dir"
+mkdir -p "$ui_dir"
+cp -R web/dist/. "$ui_dir/"
+
 # The BPF objects are checked in; do not make verification depend on clang, and
 # do not let it rewrite the sources of the packaged copy.
 export LIDLESSEYE_PREBUILT_BPF=1
