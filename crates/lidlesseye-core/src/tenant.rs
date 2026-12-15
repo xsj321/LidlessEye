@@ -261,6 +261,7 @@ impl TenantStore {
             // what lets one slow panel stop blocking the others.
             read_connections: self.base.read_connections,
             max_series: limits.max_series,
+            scan_chunk_rows: self.base.scan_chunk_rows,
         };
         // Another registry over the same directory may be opening this tenant
         // right now. DuckDB writes its file header during open, so the two

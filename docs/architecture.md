@@ -396,11 +396,15 @@ so nothing is duplicated on disk.
   an async handler does not just slow that request down — it removes one of the
   runtime's four worker threads, and four of them take the whole process with
   them, liveness probe included.
-- `--query-concurrency` (default 4) caps how many reads are in flight. The
+- `--query-concurrency` (default 6) caps how many reads are in flight. The
   extra requests wait as futures, which costs nothing, rather than as parked
   threads, which cost a stack each and queue on the same mutex anyway. A caller
   that waits longer than 15 s is told `503 server is busy` instead of being
   left to hit the 60 s request timeout.
+- Wide scans split the manifest into chunks of `--scan-chunk-rows` sample rows
+  (default 1,200,000). Larger chunks amortise statement setup and dictionary
+  scans; when a chunk is still too large, `--duckdb-memory-limit` makes DuckDB
+  spill to its temp directory instead of growing until the pod is OOM-killed.
 - Ingestion is `spawn_blocking` (file I/O and the transaction), queries are
   `spawn_blocking` too, so a slow flamegraph cannot stall the accept loop.
 - The collector runs on its own OS thread; it captures a `tokio::runtime::Handle`

@@ -69,14 +69,22 @@ struct ServeArgs {
     /// the OOM killer takes the whole server with it.
     #[arg(long)]
     duckdb_memory_limit: Option<String>,
-    /// How many store reads may run at once (default 4, `0` for no limit).
+    /// How many store reads may run at once (default 6, `0` for no limit).
     ///
     /// Reads run on blocking threads, so an uncapped number of them turns a
     /// burst of dashboard queries into a burst of threads that all queue on
-    /// one DuckDB connection. Keeping the queue in async land is what lets the
-    /// process keep answering `/api/v1/health` while a wide scan runs.
-    #[arg(long, env = "LIDLESSEYE_QUERY_CONCURRENCY", default_value = "4")]
+    /// one DuckDB connection. Six lets the dashboard's independent panels run
+    /// together while still keeping the queue in async land, where waiting is
+    /// nearly free and the runtime keeps answering `/api/v1/health`.
+    #[arg(long, env = "LIDLESSEYE_QUERY_CONCURRENCY", default_value = "6")]
     query_concurrency: usize,
+    /// Sample rows per DuckDB statement in a wide scan (default 1200000).
+    ///
+    /// Wider chunks mean fewer statement setups and dictionary scans. DuckDB's
+    /// memory limit spills the hash tables when a chunk is still too large;
+    /// `0` disables chunking entirely and relies on spill alone.
+    #[arg(long, env = "LIDLESSEYE_SCAN_CHUNK_ROWS", default_value = "1200000")]
+    scan_chunk_rows: u64,
     /// Physical storage backend: `disk` (local Parquet,
     /// default) or `s3` (same hot tier, verified S3 archive). Legacy values
     /// `duckdb` and `parquet` are mapped with a warning; migrate old data first.
@@ -417,6 +425,7 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
         .duckdb_threads(args.duckdb_threads)
         .duckdb_memory_limit(args.duckdb_memory_limit)
         .query_concurrency(Some(args.query_concurrency))
+        .scan_chunk_rows(args.scan_chunk_rows)
         .storage_mode(storage_mode);
     if let Some(s3) = s3 {
         builder = builder.s3(s3);

@@ -106,6 +106,7 @@ pub struct Builder {
     duckdb_threads: Option<usize>,
     duckdb_memory_limit: Option<String>,
     query_concurrency: Option<usize>,
+    scan_chunk_rows: Option<u64>,
     storage_mode: Option<lidlesseye_core::StorageMode>,
     s3: Option<lidlesseye_core::S3Config>,
     auth_token: Option<String>,
@@ -148,6 +149,7 @@ impl Default for Builder {
             duckdb_threads: None,
             duckdb_memory_limit: None,
             query_concurrency: None,
+            scan_chunk_rows: None,
             storage_mode: None,
             s3: None,
             auth_token: None,
@@ -221,9 +223,15 @@ impl Builder {
         self
     }
 
-    /// How many store reads may run at once (`None` leaves it uncapped).
+    /// How many store reads may run at once (`None` uses the server default).
     pub fn query_concurrency(mut self, limit: Option<usize>) -> Self {
         self.query_concurrency = limit;
+        self
+    }
+
+    /// Sample rows per DuckDB statement in a wide scan. `0` disables chunking.
+    pub fn scan_chunk_rows(mut self, rows: u64) -> Self {
+        self.scan_chunk_rows = Some(rows);
         self
     }
 
@@ -397,6 +405,7 @@ impl Builder {
             duckdb_threads: self.duckdb_threads,
             duckdb_memory_limit: self.duckdb_memory_limit.clone(),
             query_concurrency: self.query_concurrency,
+            scan_chunk_rows: self.scan_chunk_rows,
             storage_mode: self.storage_mode,
             s3: self.s3.clone(),
             auth_token: self.auth_token.clone(),

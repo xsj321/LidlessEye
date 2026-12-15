@@ -1,3 +1,9 @@
+## [0.5.7] - 2026-12-16
+
+### Changed
+- Wide scans now materialise up to 1,200,000 sample rows per DuckDB statement by default (previously 600,000), roughly halving statement setups and dictionary scans on long windows. The new `--scan-chunk-rows` / `LIDLESSEYE_SCAN_CHUNK_ROWS` setting tunes it; `0` disables chunking and relies on DuckDB spill.
+- Query concurrency defaults to 6 (previously 4) so the dashboard's independent panels are less likely to queue behind a slow scan. `--query-concurrency` still overrides it, and Helm exposes both knobs via `server.queryConcurrency` and `server.scanChunkRows`.
+
 ## [0.5.6] - 2026-12-15
 
 ### Added

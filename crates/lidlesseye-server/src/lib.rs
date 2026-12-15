@@ -684,6 +684,7 @@ impl LidlessEye {
             // Per-tenant series limits are enforced by the server before an
             // upload is passed to the store.
             max_series: None,
+            scan_chunk_rows: Some(cfg.scan_chunk_rows()),
         };
         let registry = TenantStore::open_with_limits(
             &cfg.data_dir,

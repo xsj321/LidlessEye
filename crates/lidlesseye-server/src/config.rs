@@ -68,8 +68,14 @@ pub struct ServerConfig {
     /// queue in async land, where waiting is nearly free and the runtime stays
     /// able to accept connections and answer `/api/v1/health` — the probe
     /// kubelet kills the process over when it cannot be served.
-    #[serde(default)]
+    #[serde(default = "default_query_concurrency")]
     pub query_concurrency: Option<usize>,
+    /// Sample rows materialised by one DuckDB statement inside a wide scan.
+    /// `None` (or absent in an older config file) uses 1,200,000; `0` disables
+    /// chunking. Raising this trades per-statement memory for fewer dictionary
+    /// scans; DuckDB spill remains the memory safety net.
+    #[serde(default = "default_scan_chunk_rows")]
+    pub scan_chunk_rows: Option<u64>,
     /// Physical storage backend: `disk` (local Parquet, the default) or `s3`
     /// (verified S3 archive). `None` means the canonical `disk` mode.
     #[serde(default)]
@@ -87,11 +93,16 @@ fn default_duckdb_threads() -> Option<usize> {
 }
 
 fn default_query_concurrency() -> Option<usize> {
-    // A DuckDB connection is single-writer and serialises its own readers, so
-    // more than a handful of concurrent reads buys nothing but queue depth.
-    // The dashboard asks for about six things at once; four lets the cheap
-    // ones through while the slow one runs.
-    Some(4)
+    // The dashboard asks for about six things at once (map, histogram, series,
+    // flamegraph, SQL, stats). Six read slots let those independent panels run
+    // together instead of waiting behind a single slow scan, while still
+    // bounding blocking threads and DuckDB concurrency. Operators on smaller
+    // pods can lower this with --query-concurrency.
+    Some(6)
+}
+
+fn default_scan_chunk_rows() -> Option<u64> {
+    Some(lidlesseye_core::store::DEFAULT_SCAN_CHUNK_ROWS)
 }
 
 impl Default for ServerConfig {
@@ -115,6 +126,7 @@ impl Default for ServerConfig {
             duckdb_threads: default_duckdb_threads(),
             duckdb_memory_limit: None,
             query_concurrency: default_query_concurrency(),
+            scan_chunk_rows: default_scan_chunk_rows(),
             storage_mode: None,
             s3: None,
         }
@@ -172,5 +184,11 @@ impl ServerConfig {
     /// means by disabling the cap.
     pub fn query_concurrency(&self) -> Option<usize> {
         self.query_concurrency.filter(|value| *value > 0)
+    }
+
+    /// Effective wide-scan chunk size; `0` disables chunking.
+    pub fn scan_chunk_rows(&self) -> u64 {
+        self.scan_chunk_rows
+            .unwrap_or(lidlesseye_core::store::DEFAULT_SCAN_CHUNK_ROWS)
     }
 }

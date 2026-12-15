@@ -49,12 +49,17 @@ server:
   maxDisk: 40GB
 
   # How many queries may read the store at once. Each read holds one DuckDB
-  # connection while it runs, so a larger number mostly deepens the queue while
-  # the scans wait their turn. Set it to roughly the number of dashboard panels
-  # plus one, not to the CPU count: the point of the cap is that waiting costs
-  # no thread, which is what keeps the liveness probe answerable during a wide
-  # scan. `0` removes the cap (not recommended).
-  queryConcurrency: 4
+  # connection while it runs. Six covers the dashboard's independent panels
+  # (map, histogram, series, flamegraph, SQL, stats) without queueing them
+  # behind one slow scan, while still bounding blocking threads so the liveness
+  # probe stays answerable during a wide scan. `0` removes the cap (not
+  # recommended).
+  queryConcurrency: 6
+
+  # Sample rows materialised by one DuckDB statement in a wide scan. Raising
+  # it amortises statement setup and dictionary scans; DuckDB spills when its
+  # memory limit is reached. `0` disables chunking and relies on spill alone.
+  scanChunkRows: 1200000
 
   # Physical storage backend. Neither mode writes a persistent DuckDB file:
   #   disk - local Parquet files + manifest (default).

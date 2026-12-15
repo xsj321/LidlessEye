@@ -72,11 +72,16 @@ pub const DB_FILE: &str = "lidlesseye.duckdb";
 /// month of data fails as a truncated answer instead of as an OOM kill.
 pub const MAX_SCAN_ROWS: usize = 2_000_000;
 
-/// Upper bound on sample rows materialised by one DuckDB statement inside a
-/// wide scan. The scan loop feeds the chunks in order, so a 24 h or 7 d
-/// window keeps each group-by and dictionary join inside the pod's DuckDB
+/// Default upper bound on sample rows materialised by one DuckDB statement
+/// inside a wide scan. The scan loop feeds the chunks in order, so a 24 h or
+/// 7 d window keeps each group-by and dictionary join inside the pod's DuckDB
 /// memory limit instead of building one hash table for the whole window.
-const SCAN_CHUNK_ROWS: u64 = 600_000;
+///
+/// DuckDB can spill to `temp_directory` when the configured limit is reached,
+/// so this can be raised to amortise statement setup and dictionary scans
+/// without turning a wide window into an OOM. `StoreConfig::scan_chunk_rows`
+/// overrides it; `0` disables chunking.
+pub const DEFAULT_SCAN_CHUNK_ROWS: u64 = 1_200_000;
 
 /// Ceiling on cached dictionary rows (`stack_id` -> frames, `frame_id` -> row).
 ///
@@ -302,6 +307,12 @@ pub struct StoreConfig {
     /// committed.
     #[serde(default)]
     pub max_series: Option<usize>,
+    /// Sample rows materialised by one DuckDB statement inside a wide scan.
+    /// `None` uses [`DEFAULT_SCAN_CHUNK_ROWS`]; `0` disables chunking and scans
+    /// the whole window in one statement (DuckDB spill is then the only guard
+    /// against an oversized hash table).
+    #[serde(default)]
+    pub scan_chunk_rows: Option<u64>,
 }
 
 impl StoreConfig {
@@ -316,18 +327,24 @@ impl StoreConfig {
             s3: None,
             read_connections: None,
             max_series: None,
+            scan_chunk_rows: None,
         }
     }
 
     /// Effective number of read connections.
     ///
-    /// Four by default: enough that a dashboard's independent panels (map,
-    /// histogram, series list, stats) no longer queue behind each other, and
-    /// small enough that the extra per-connection DuckDB state stays trivial.
-    /// A pod with many cores may raise it; there is no benefit above the
-    /// query-concurrency limit the server applies.
+    /// Six by default: enough for the independent dashboard panels (map,
+    /// histogram, series list, SQL, stats) to run together without queueing
+    /// behind one slow scan, while still bounding the blocking threads and
+    /// per-connection DuckDB state. A pod with many cores may raise it; there
+    /// is no benefit above the query-concurrency limit the server applies.
     pub fn read_connections(&self) -> usize {
-        self.read_connections.unwrap_or(4).clamp(1, 32)
+        self.read_connections.unwrap_or(6).clamp(1, 32)
+    }
+
+    /// Effective chunk size for wide scans. `0` means no chunking.
+    pub fn scan_chunk_rows(&self) -> u64 {
+        self.scan_chunk_rows.unwrap_or(DEFAULT_SCAN_CHUNK_ROWS)
     }
 
     /// Reject configurations that would start an empty store.
@@ -2592,9 +2609,12 @@ impl Store {
         let mut truncated = false;
         let mut label_cache: HashMap<String, BTreeMap<String, String>> = HashMap::new();
         let started = std::time::Instant::now();
-        let chunks =
-            self.native
-                .span_chunks("samples", query.from_ns, query.until_ns, SCAN_CHUNK_ROWS);
+        let chunks = self.native.span_chunks(
+            "samples",
+            query.from_ns,
+            query.until_ns,
+            self.cfg.scan_chunk_rows(),
+        );
         let chunk_count = chunks.len();
         for (span, chunk_from, chunk_until) in chunks {
             let types = query.profile_type.source_types();
@@ -5977,6 +5997,47 @@ mod tests {
         ids.sort_unstable();
         ids.dedup();
         assert_eq!(ids.len(), 50, "batch ids must be unique");
+
+        drop(store);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Lowering the chunk size must split a scan without changing its answer.
+    /// This is the knob operators raise to cut statement overhead or lower to
+    /// keep each DuckDB hash table smaller; both ends must return every row
+    /// exactly once.
+    #[test]
+    fn a_chunked_scan_matches_an_unchunked_scan() {
+        let dir =
+            std::env::temp_dir().join(format!("lidlesseye-store-chunks-{}", uuid::Uuid::new_v4()));
+        let mut cfg = StoreConfig::new(&dir);
+        cfg.scan_chunk_rows = Some(1);
+        let store = Store::open(cfg).unwrap();
+        let start = crate::time::now_ns() - 30_000_000_000;
+        for (i, value) in [5u64, 7, 9].into_iter().enumerate() {
+            let mid = format!("mid{i}");
+            store
+                .append(&report(
+                    "api",
+                    start + i as u64 * 1_000_000_000,
+                    if i % 2 == 0 { "a" } else { "b" },
+                    &["leaf", &mid],
+                    value,
+                ))
+                .unwrap();
+        }
+        let scanned = store
+            .scan(&ScanQuery::new(
+                &ProfileType::cpu(),
+                start,
+                start + 5_000_000_000,
+                &Selector::default(),
+            ))
+            .unwrap();
+        assert_eq!(scanned.rows.len(), 3);
+        let total: u64 = scanned.rows.iter().map(|row| row.value).sum();
+        assert_eq!(total, 21);
+        assert!(!scanned.truncated);
 
         drop(store);
         let _ = std::fs::remove_dir_all(dir);

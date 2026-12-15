@@ -468,8 +468,10 @@ tenant isolation, the diff endpoint, and that `/metrics` carries no tenant ids.
 | `--heap-objects` | off | also report `alloc_objects` and `inuse_objects`; doubles the series count per stack |
 | `--service-name` | process name | set it to aggregate a node under one service; the process name stays as a `process_name` label |
 | `--max-disk` | 50GB | soft cap on retained data; oldest batches are dropped first |
-| `--duckdb-threads` | all cores | threads DuckDB may use per query. All tenants share this process-wide setting |
-| `--query-concurrency` | 4 | how many queries may read the store at once. Each one holds its tenant's DuckDB connection while it runs, so this is a queue depth, not a CPU count. `0` removes the cap |
+| `--duckdb-threads` | 4 | threads the shared DuckDB engine may use. All tenants share this process-wide setting |
+| `--duckdb-memory-limit` | 1GB | memory limit for the shared DuckDB engine before it spills to the temp directory |
+| `--query-concurrency` | 6 | how many queries may read the store at once. Each one holds a read connection while it runs; six covers the dashboard's independent panels. `0` removes the cap |
+| `--scan-chunk-rows` | 1200000 | sample rows materialised by one DuckDB statement in a wide scan. Larger chunks mean fewer statement setups and dictionary scans; DuckDB spill covers an oversized hash table. `0` disables chunking |
 | `--read-only` | off | rejects ingest, useful for a query-only server with its own copy of the data directory |
 
 ## Monitoring

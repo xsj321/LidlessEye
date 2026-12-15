@@ -167,5 +167,8 @@ writes; RTO is `TTL + TICK` (about 10-13 s) for lease takeover.
   `retention`, not `maxDisk` alone.
 * One hour of a moderately busy cluster produced 128 files / 9 MB in testing;
   a production node is dominated by `samples`, not `frames`.
-* `queryConcurrency` (default 4) is the number of simultaneous readers. It caps
+* `queryConcurrency` (default 6) is the number of simultaneous readers. It caps
   queue depth, not CPU; a wide flamegraph is one reader regardless of CPU count.
+* `scanChunkRows` (default 1200000) is the sample-row budget for one DuckDB
+  statement in a wide scan. Raise it when scans span many chunks; DuckDB's spill
+  handles an oversized hash table. `0` disables chunking.
