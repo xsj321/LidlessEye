@@ -33,6 +33,16 @@ function shorten(label: string) {
   return label.length > 40 ? `${label.slice(0, 39)}…` : label;
 }
 
+/** Same frame and same numbers: after a refresh the index can repeat while the values change. */
+function sameHover(a: FlameHover | null, b: FlameHover | null): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  if (a.index !== b.index || a.title !== b.title || a.rows.length !== b.rows.length) return false;
+  return a.rows.every(
+    (row, index) => row.key === b.rows[index].key && row.value === b.rows[index].value,
+  );
+}
+
 /** Save a string as a file without a server round trip. */
 function download(name: string, text: string, type: string) {
   const url = URL.createObjectURL(new Blob([text], { type }));
@@ -241,10 +251,18 @@ export function GraphWorkspace({
   }, []);
 
   const copy = useCallback((name: string) => {
-    void navigator.clipboard?.writeText(name).then(() => {
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1400);
-    });
+    const clipboard = navigator.clipboard;
+    if (!clipboard?.writeText) return;
+    void clipboard
+      .writeText(name)
+      .then(() => {
+        setCopied(true);
+        window.setTimeout(() => setCopied(false), 1400);
+      })
+      .catch(() => {
+        // Clipboard permission denied or unavailable: keep the button honest.
+        setCopied(false);
+      });
   }, []);
 
   useEffect(() => {
@@ -261,8 +279,9 @@ export function GraphWorkspace({
       onCopyName: copy,
       onHover: (next, clientX, clientY) => {
         posRef.current = { x: clientX, y: clientY };
-        const changed = (next?.index ?? -1) !== (hoverRef.current?.index ?? -1);
-        if (changed) {
+        // Compare the content, not just the index: a refresh can keep the
+        // same frame index while its values change.
+        if (!sameHover(hoverRef.current, next)) {
           hoverRef.current = next;
           setHover(next);
         }

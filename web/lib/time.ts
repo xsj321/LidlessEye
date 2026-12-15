@@ -151,6 +151,14 @@ export function defaultBaseline(
     from = domain.from;
     until = Math.min(domain.from + span, win.from);
   }
+  // A partial window pinned to the start of the domain has no room before it;
+  // the old calculation produced a zero-width baseline `[from, from]`. Fall
+  // back to a real, non-empty slice inside the domain instead.
+  if (!(until > from)) {
+    const fallback = Math.max(1, Math.min(span, (domain.until - domain.from) / 2));
+    from = domain.from;
+    until = Math.min(domain.until, domain.from + fallback);
+  }
   return { from, until, split: null };
 }
 

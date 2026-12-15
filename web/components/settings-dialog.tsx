@@ -52,6 +52,7 @@ const VIEW_LABELS: Record<string, string> = {
   top: "Top functions",
   timeseries: "Time series",
   labels: "Labels",
+  memory: "Memory",
   overview: "Overview",
 };
 

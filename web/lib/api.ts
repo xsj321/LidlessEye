@@ -73,6 +73,31 @@ export function setTenant(tenant: string): void {
   }
 }
 
+/**
+ * Someone dropped a tenant header because the token is scoped to another
+ * tenant. The store has to learn about it: clearing localStorage alone left the
+ * header, the URL and the caches pointing at a tenant the server refuses.
+ */
+const tenantResetListeners = new Set<() => void>();
+
+export function subscribeTenantReset(listener: () => void): () => void {
+  tenantResetListeners.add(listener);
+  return () => {
+    tenantResetListeners.delete(listener);
+  };
+}
+
+function notifyTenantReset(): void {
+  setTenant("");
+  for (const listener of tenantResetListeners) {
+    try {
+      listener();
+    } catch {
+      /* one bad subscriber must not stop the retry */
+    }
+  }
+}
+
 export type QueryParams = Record<string, string | number | undefined | null>;
 
 /**
@@ -177,7 +202,7 @@ async function request<T>(
   if (response.status === 403 && tenant) {
     const refusal = await response.clone().text();
     if (refusal.includes("is scoped to tenant")) {
-      setTenant("");
+      notifyTenantReset();
       headers.delete("X-Tenant-Id");
       response = await send();
     }
@@ -270,15 +295,28 @@ async function streamFlamegraph(
   const tenant = getTenant();
   if (tenant) headers.set("X-Tenant-Id", tenant);
   headers.set("X-Client-Id", CLIENT_ID);
-  let response: Response;
-  try {
-    response = await fetch(`/api/v1/flamegraph/stream${buildQuery(params)}`, {
-      headers,
-      signal,
-    });
-  } catch (err) {
-    if (err instanceof Error && err.name === "AbortError") throw err;
-    throw new ApiError(`Network error: ${(err as Error).message}`, 0);
+  const send = async (): Promise<Response> => {
+    try {
+      return await fetch(`/api/v1/flamegraph/stream${buildQuery(params)}`, {
+        headers,
+        signal,
+      });
+    } catch (err) {
+      if (err instanceof Error && err.name === "AbortError") throw err;
+      throw new ApiError(`Network error: ${(err as Error).message}`, 0);
+    }
+  };
+  let response = await send();
+  // A tenant-scoped token rejects a stale X-Tenant-Id the same way the JSON
+  // request path does; without the retry, wide-range flamegraphs failed with
+  // 403 while the same window in a non-streamed view recovered.
+  if (response.status === 403 && tenant) {
+    const refusal = await response.clone().text();
+    if (refusal.includes("is scoped to tenant")) {
+      notifyTenantReset();
+      headers.delete("X-Tenant-Id");
+      response = await send();
+    }
   }
   if (!response.ok) {
     let message = `${response.status} ${response.statusText}`;
@@ -287,6 +325,9 @@ async function streamFlamegraph(
       if (body?.error) message = body.error;
     } catch {
       /* not JSON: keep the status line */
+    }
+    if (response.status === 401) {
+      message = "unauthorized — set an API token with `lidlesseye.token` in localStorage";
     }
     throw new ApiError(message, response.status);
   }

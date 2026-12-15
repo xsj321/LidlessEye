@@ -10,8 +10,8 @@
 // Every mutation goes through `commit()`, which shallow-copies the state (so
 // `useSyncExternalStore` sees a new reference), rewrites the hash and notifies.
 
-import { ApiError, api, getTenant, setTenant } from "./api";
-import { buildHash, parseHash } from "./hash";
+import { ApiError, api, getTenant, setTenant, subscribeTenantReset } from "./api";
+import { buildHash, isAppHash, parseHash } from "./hash";
 import type { HashPatch } from "./hash";
 import { composeSelector, parseSelector } from "./selector";
 import {
@@ -116,6 +116,8 @@ export interface DashboardState {
 
   ready: boolean;
   loading: boolean;
+  /** Bumped by every explicit reload so view-local data (memory) can refetch. */
+  refreshTick: number;
   banner: Banner | null;
   build: string;
 
@@ -176,6 +178,7 @@ function initialState(): DashboardState {
 
     ready: false,
     loading: false,
+    refreshTick: 0,
     banner: null,
     build: "",
 
@@ -212,8 +215,13 @@ export class DashboardStore {
   private histAbort: AbortController | null = null;
   private autoTimer: ReturnType<typeof setInterval> | null = null;
   private lastDomain: Window | null = null;
+  /** Invalidates late metadata responses from a previously selected tenant. */
+  private tenantEpoch = 0;
+  /** Guards label-value requests against each other and against a reload. */
+  private labelToken = 0;
   private readonly valueCache = new Map<string, Promise<FilterValues>>();
   private booted = false;
+  private unsubscribeTenantReset: (() => void) | null = null;
 
   // ---- subscription -----------------------------------------------------
 
@@ -286,6 +294,7 @@ export class DashboardStore {
   initialize() {
     if (this.booted) return;
     this.booted = true;
+    this.unsubscribeTenantReset = subscribeTenantReset(this.onTokenTenantReset);
 
     // `?tenant=acme` is the link form people paste around; the hash carries it
     // too, but the query string is what a bookmark or a chat message tends to
@@ -327,12 +336,17 @@ export class DashboardStore {
   destroy() {
     window.removeEventListener("hashchange", this.onHashChange);
     window.removeEventListener("keydown", this.onGlobalKeyDown);
+    this.unsubscribeTenantReset?.();
+    this.unsubscribeTenantReset = null;
     if (this.autoTimer) clearInterval(this.autoTimer);
     this.autoTimer = null;
     this.booted = false;
   }
 
   private onHashChange = () => {
+    // In-page anchors (`#main`) are not app state; reloading on them reset the
+    // window and fired a bogus query.
+    if (!isAppHash(window.location.hash)) return;
     const patch = parseHash(window.location.hash);
     this.applyPatch(patch);
     this.lastDomain = this.resolveDomain();
@@ -399,7 +413,6 @@ export class DashboardStore {
   // ---- view -------------------------------------------------------------
 
   setView(view: View) {
-    const wasCompare = this.state.view === "compare";
     this.state = {
       ...this.state,
       view,
@@ -417,7 +430,10 @@ export class DashboardStore {
       explorerValues: [],
     };
 
-    if (view === "compare" && !wasCompare) {
+    // Prepare both windows even when we were already on compare: a URL change
+    // (hash navigation) can move the domain while `view` stays "compare", and
+    // skipping preparation let the default baseline overlap the comparison.
+    if (view === "compare") {
       const patched = prepareCompare(this.timeState());
       if (patched) {
         this.state = { ...this.state, ...patched };
@@ -432,13 +448,42 @@ export class DashboardStore {
 
   setTenantId(tenant: string) {
     if (tenant === this.state.tenant) return;
+    this.adoptTenant(tenant);
+  }
+
+  /**
+   * A 403 showed the token belongs to another tenant. api.ts has already
+   * dropped the stored header; rebuild the store the same way a manual switch
+   * does so the URL, header, caches and in-flight answers agree.
+   */
+  private onTokenTenantReset = () => {
+    if (this.state.tenant === "") return;
+    this.adoptTenant("");
+  };
+
+  private adoptTenant(tenant: string) {
+    // A tenant switch is a new generation for every request. Abort what is in
+    // flight and invalidate late responses before any metadata is fetched:
+    // otherwise the previous tenant's slow query lands after the commit and
+    // writes its data over the new tenant's screen.
+    this.tenantEpoch++;
+    this.requestId++;
+    this.histToken++;
+    this.labelToken++;
+    this.abortPrevious("query");
+    this.abortPrevious("hist");
     setTenant(tenant);
     this.valueCache.clear();
     clearServiceMapCache();
     this.commit({
       tenant,
+      profileTypes: [],
+      labelNames: [],
+      explorerNames: [],
+      explorerValues: [],
       activeLabel: null,
       histData: null,
+      histEmpty: false,
       dataRange: null,
       flamegraph: null,
       top: null,
@@ -446,6 +491,7 @@ export class DashboardStore {
       serviceMap: null,
       overview: null,
       empty: null,
+      banner: null,
     });
     void this.loadStats();
     void this.loadProfileTypes().then(() => {
@@ -502,6 +548,10 @@ export class DashboardStore {
     if (this.autoTimer) clearInterval(this.autoTimer);
     this.autoTimer = null;
     if (!auto) return;
+    // Anchor the shift calculation at the moment auto-refresh starts. A stale
+    // lastDomain from an earlier session made the first tick jump the brush by
+    // the entire idle gap.
+    this.lastDomain = this.resolveDomain();
     this.autoTimer = setInterval(() => {
       // The flamegraph is a still picture: the reader pans and zooms it while
       // deciding where a hot frame comes from. Sliding the window under them
@@ -839,10 +889,21 @@ export class DashboardStore {
     // connection is freed and the server can interrupt its DuckDB scan.
     const signal = this.abortPrevious("query");
     const params = this.queryParams();
-    this.commit({ banner: null, loading: true, empty: null });
+    this.commit({
+      banner: null,
+      loading: true,
+      empty: null,
+      refreshTick: this.state.refreshTick + 1,
+    });
 
     try {
       const view = this.state.view;
+
+      if (view === "memory") {
+        // The memory view owns its data fetching; the tick above is the signal
+        // that a global Refresh/R asked it to refetch. No profile query exists.
+        return;
+      }
 
       if (view === "overview") {
         const [stats, types, series] = await Promise.all([
@@ -998,8 +1059,9 @@ export class DashboardStore {
   }
 
   private async loadLabels(id: number, params: Record<string, string>, signal?: AbortSignal) {
+    const token = ++this.labelToken;
     const names = await api.labelNames(params, signal);
-    if (id !== this.requestId) return;
+    if (id !== this.requestId || token !== this.labelToken) return;
     const list = names.label_names ?? [];
     const active =
       this.state.activeLabel && list.includes(this.state.activeLabel)
@@ -1008,7 +1070,7 @@ export class DashboardStore {
     this.commit({ explorerNames: list, activeLabel: active, explorerValues: [] });
     if (!active) return;
     const values = await api.labelValues(active, params, signal);
-    if (id !== this.requestId) return;
+    if (id !== this.requestId || token !== this.labelToken || this.state.activeLabel !== active) return;
     this.commit({ explorerValues: values.values ?? [] });
   }
 
@@ -1017,12 +1079,14 @@ export class DashboardStore {
     if (!name || name === this.state.activeLabel) return;
     this.commit({ activeLabel: name, explorerValues: [] });
     const id = this.requestId;
+    const token = ++this.labelToken;
     const params = this.queryParams();
     try {
       const values = await api.labelValues(name, params);
-      if (id !== this.requestId) return;
+      if (id !== this.requestId || token !== this.labelToken) return;
       this.commit({ explorerValues: values.values ?? [] });
     } catch (err) {
+      if (id !== this.requestId || token !== this.labelToken) return;
       this.handleError(err);
     }
   }
@@ -1088,8 +1152,10 @@ export class DashboardStore {
   }
 
   async loadStats() {
+    const epoch = this.tenantEpoch;
     try {
       const stats = await api.stats();
+      if (epoch !== this.tenantEpoch) return;
       const store = stats?.store ?? {};
       this.commit({
         dataRange:
@@ -1098,6 +1164,7 @@ export class DashboardStore {
             : null,
       });
     } catch {
+      if (epoch !== this.tenantEpoch) return;
       this.commit({ dataRange: null });
     }
   }
@@ -1134,21 +1201,26 @@ export class DashboardStore {
   }
 
   private async loadProfileTypes() {
+    const epoch = this.tenantEpoch;
     try {
       const win = this.resolveWindow();
       const result = await api.profileTypes({ from: iso(win.from), until: iso(win.until) });
+      if (epoch !== this.tenantEpoch) return;
       const types = (result.profile_types ?? []).map((row) => row.name);
       if (!types.includes("cpu")) types.unshift("cpu");
       const type = types.includes(this.state.type) ? this.state.type : (types[0] ?? "cpu");
       this.commit({ profileTypes: types, type });
     } catch (err) {
+      if (epoch !== this.tenantEpoch) return;
       this.handleError(err);
     }
   }
 
   private async loadLabelNames() {
+    const epoch = this.tenantEpoch;
     try {
       const result = await api.labelNames({ from: "now-7d", until: "now" });
+      if (epoch !== this.tenantEpoch) return;
       const names = (result.label_names ?? []).filter((name) => name !== "service_name");
       this.commit({ labelNames: names });
     } catch {

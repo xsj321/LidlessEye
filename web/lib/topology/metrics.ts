@@ -31,12 +31,22 @@ export function applyWireMetrics(
 
   // 1. Every wire node must already be known, with the same replicas and
   //    containers. A new pod or a scale-down is structural.
+  const currentNodeIds = new Set<string>();
   for (const wire of payload.nodes) {
     const canonicalId = index.nodes.get(wire.id);
     if (!canonicalId) return null;
     const existing = previous.nodes.get(canonicalId);
     if (!existing) return null;
     if (index.shape.get(canonicalId) !== wireShape(wire)) return null;
+    currentNodeIds.add(canonicalId);
+  }
+
+  // 1b. The reverse must hold too: a node that came from the wire node list
+  //     (a workload or external host with no edges, say) disappearing from the
+  //     payload is structural, not a metrics update. Pods and containers are
+  //     implied by the shape check above; unknowns by the edge check below.
+  for (const id of previous.nodes.keys()) {
+    if (index.shape.has(id) && !currentNodeIds.has(id)) return null;
   }
 
   // 2. Every wire row must map to an existing canonical edge, and the set of
@@ -82,6 +92,7 @@ export function applyWireMetrics(
 
   previous.version += 1;
   previous.window = { fromNs: payload.from_ns, untilNs: payload.until_ns };
+  previous.truncated = payload.truncated ?? false;
   return {
     topology: previous,
     update: {

@@ -45,12 +45,27 @@ function ValueCombobox({
   const [open, setOpen] = useState(false);
   const [options, setOptions] = useState<string[]>([]);
   const [note, setNote] = useState("");
+  const state = useDashboard();
+  // The value list is scoped by the other active filters, the tenant and the
+  // selected domain. Depending on `label` alone kept stale options after any
+  // of those changed (and after the user switched labels).
+  const scopeKey = [
+    state.tenant,
+    state.mode,
+    state.range,
+    state.domainFrom,
+    state.domainUntil,
+    state.refreshTick,
+    state.filters
+      .filter((filter) => filter.label !== label && !filter.raw)
+      .map((filter) => `${filter.label}${filter.op}${filter.value}`)
+      .join("\u0001"),
+  ].join("\u0002");
 
   useEffect(() => {
-    if (!label) {
-      setOptions([]);
-      return;
-    }
+    setOptions([]);
+    setNote("");
+    if (!label) return;
     let cancelled = false;
     void dashboardStore.filterValues(label).then((result) => {
       if (cancelled) return;
@@ -60,7 +75,7 @@ function ValueCombobox({
     return () => {
       cancelled = true;
     };
-  }, [label]);
+  }, [label, scopeKey]);
 
   return (
     <Popover open={open} onOpenChange={setOpen}>
@@ -117,7 +132,13 @@ function FilterRow({ filter, index }: { filter: LabelFilter; index: number }) {
     : labelNames;
 
   const update = (patch: Partial<LabelFilter>) => {
-    const next = filters.map((row, i) => (i === index ? { ...row, ...patch } : row));
+    const next = filters.map((row, i) => {
+      if (i !== index) return row;
+      // Changing the label makes the previous value meaningless; clear it
+      // rather than applying A's value to B.
+      const clearValue = patch.label !== undefined && patch.label !== row.label;
+      return { ...row, ...(clearValue ? { value: "" } : {}), ...patch };
+    });
     dashboardStore.setFilters(next);
   };
 

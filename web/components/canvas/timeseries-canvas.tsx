@@ -7,6 +7,16 @@ import type { SeriesHover, SeriesLegendEntry } from "@/lib/canvas/chart";
 import type { TimeseriesPayload } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
+/** Two hover payloads are the same only when what the tooltip shows matches. */
+function sameHover(a: SeriesHover | null, b: SeriesHover | null): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  if (a.clock !== b.clock || a.total !== b.total || a.rows.length !== b.rows.length) return false;
+  return a.rows.every(
+    (row, index) => row.label === b.rows[index].label && row.value === b.rows[index].value,
+  );
+}
+
 /**
  * React wrapper around the canvas stacked-bar chart.
  *
@@ -52,8 +62,9 @@ export function TimeseriesCanvas({
       onLegend: setLegend,
       onHover: (next, clientX, clientY) => {
         posRef.current = { x: clientX, y: clientY };
-        const changed = (next?.clock ?? "") !== (hoverRef.current?.clock ?? "");
-        if (changed) {
+        // Compare the content, not just the clock: after a refresh the same
+        // bucket can carry different numbers and the tooltip must follow them.
+        if (!sameHover(hoverRef.current, next)) {
           hoverRef.current = next;
           setHover(next);
         }

@@ -115,6 +115,13 @@ export function ServiceMapView() {
     () => (searchOpen && query ? new Set(matches.map((node) => node.id)) : undefined),
     [searchOpen, query, matches],
   );
+  const activeCursor = Math.min(cursor, Math.max(matches.length - 1, 0));
+
+  // Refresh can shrink the result list while the box is open. Clamp the
+  // keyboard cursor so Enter always activates a row that is visibly selected.
+  useEffect(() => {
+    setCursor((current) => Math.min(current, Math.max(matches.length - 1, 0)));
+  }, [matches.length]);
 
   const locate = useCallback((node: ServiceMapNode) => {
     setQuery(nodeLabel(node));
@@ -144,8 +151,18 @@ export function ServiceMapView() {
   // control belongs to that control.
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.altKey) return;
       const target = event.target as HTMLElement | null;
-      if (target?.matches?.("input, textarea, select, [contenteditable='true']")) return;
+      // A keystroke that starts in a control (or inside the open panel/dialog)
+      // belongs to that control. Stealing `/` from a focused button moved focus
+      // out of the panel and closed/confused the interaction.
+      if (
+        target?.closest?.(
+          "input, textarea, select, [contenteditable='true'], button, a, [role='button'], [role='dialog'], [role='tab'], [role='option']",
+        )
+      ) {
+        return;
+      }
       const wantsSearch =
         event.key === "/" || ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k");
       if (!wantsSearch) return;
@@ -194,7 +211,8 @@ export function ServiceMapView() {
   // the panel reports its height whenever it changes.
   const [panelHeight, setPanelHeight] = useState(0);
   // Which kind the legend is spotlighting: null means "show the whole graph".
-  const [kindFilter, setKindFilter] = useState<string | null>(null);  const onPanelLayout = useCallback((height: number, open: boolean) => {
+  const [kindFilter, setKindFilter] = useState<string | null>(null);
+  const onPanelLayout = useCallback((height: number, open: boolean) => {
     setPanelHeight((previous) => {
       const next = open ? height : 0;
       return previous === next ? previous : next;
@@ -362,13 +380,16 @@ export function ServiceMapView() {
                 event.preventDefault();
                 setCursor((current) => Math.max(current - 1, 0));
               } else if (event.key === "Enter") {
-                const hit = matches[cursor] ?? matches[0];
+                const hit = matches[activeCursor] ?? matches[0];
                 if (hit) {
                   event.preventDefault();
                   locate(hit);
                 }
               } else if (event.key === "Escape") {
                 event.preventDefault();
+                // NodePanel listens on window for Escape; without stopping
+                // propagation, clearing the search also closed the panel.
+                event.stopPropagation();
                 if (query) setQuery("");
                 else setSearchOpen(false);
                 searchInput.current?.blur();
@@ -407,11 +428,11 @@ export function ServiceMapView() {
                     key={node.id}
                     type="button"
                     role="option"
-                    aria-selected={index === cursor}
+                    aria-selected={index === activeCursor}
                     data-testid="map-search-hit"
                     className={cn(
                       "flex w-full items-baseline gap-2 px-2 py-1.5 text-left text-[11px]",
-                      index === cursor ? "bg-accent text-foreground" : "text-foreground/80",
+                      index === activeCursor ? "bg-accent text-foreground" : "text-foreground/80",
                     )}
                     onPointerEnter={() => setCursor(index)}
                     onClick={() => locate(node)}

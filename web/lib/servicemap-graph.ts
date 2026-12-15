@@ -592,6 +592,9 @@ export function edgePath(a: Box, b: Box, bow?: EdgeBow): EdgePath {
  */
 export function mergeParallelEdges(edges: ServiceMapEdge[]): ServiceMapEdge[] {
   const groups = new Map<string, ServiceMapEdge>();
+  // RTT is a mean over closed connections, so the merge needs the running
+  // weighted sum and sample count rather than the rounded mean.
+  const rtt = new Map<string, { sum: number; samples: number }>();
   for (const edge of edges) {
     // One stroke per container pair, not per workload pair: a pod with nine
     // containers has nine conversations and the map has to show which one is
@@ -599,18 +602,26 @@ export function mergeParallelEdges(edges: ServiceMapEdge[]): ServiceMapEdge[] {
     // anchored every edge to the card; the anchors now follow the container
     // rows, so keeping them is what makes the edges land where they belong.
     const key = `${edge.client}\u0000${edge.client_container}\u0000${edge.server}\u0000${edge.server_container}`;
+    const samples = edge.rtt_samples ?? 0;
+    const acc = rtt.get(key) ?? { sum: 0, samples: 0 };
+    // An edge with no closed connections has no meaningful RTT to contribute.
+    if (samples > 0) {
+      acc.sum += (edge.rtt_us ?? 0) * samples;
+      acc.samples += samples;
+    }
+    rtt.set(key, acc);
     const current = groups.get(key);
     if (!current) {
-      groups.set(key, { ...edge });
+      groups.set(key, {
+        ...edge,
+        rtt_us: acc.samples > 0 ? Math.round(acc.sum / acc.samples) : 0,
+        rtt_samples: acc.samples,
+      });
       continue;
     }
     const before = current.connections;
-    const w1 = before || 1;
-    const w2 = edge.connections || 1;
-    // Round-trip time is a mean, so merging means weighting by the
-    // connections that carried it — an idle sidecar hop must not drag down a
-    // busy app hop.
-    current.rtt_us = Math.round(((current.rtt_us ?? 0) * w1 + (edge.rtt_us ?? 0) * w2) / (w1 + w2));
+    current.rtt_us = acc.samples > 0 ? Math.round(acc.sum / acc.samples) : 0;
+    current.rtt_samples = acc.samples;
     current.connections = before + edge.connections;
     current.retransmits = (current.retransmits ?? 0) + (edge.retransmits ?? 0);
     current.tx_bytes = (current.tx_bytes ?? 0) + (edge.tx_bytes ?? 0);

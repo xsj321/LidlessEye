@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Search } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
@@ -16,6 +16,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { formatCount } from "@/lib/format";
+import { useT } from "@/lib/i18n";
 import { dashboardStore } from "@/lib/store";
 import { useDashboard } from "@/lib/use-dashboard";
 import { cn } from "@/lib/utils";
@@ -27,7 +28,15 @@ import { cn } from "@/lib/utils";
  */
 export function LabelsView() {
   const { explorerNames, activeLabel, explorerValues, loading } = useDashboard();
+  const t = useT();
   const [search, setSearch] = useState("");
+
+  // The search box filters the values of one label; carrying it over to the
+  // next label hides that label's values behind a query the operator typed for
+  // a different label.
+  useEffect(() => {
+    setSearch("");
+  }, [activeLabel]);
 
   const needle = search.trim().toLowerCase();
   const filtered = needle
@@ -46,8 +55,8 @@ export function LabelsView() {
           <Search className="pointer-events-none absolute top-1/2 left-2 size-3.5 -translate-y-1/2 text-muted-foreground" />
           <Input
             type="search"
-            placeholder="Filter values…"
-            aria-label="Filter label values"
+            placeholder={t("Filter values…")}
+            aria-label={t("Filter label values")}
             value={search}
             onChange={(event) => setSearch(event.target.value)}
             className="h-7 w-56 pl-7 text-xs"
@@ -55,11 +64,11 @@ export function LabelsView() {
         </div>
         <span className="text-[11px] text-muted-foreground" data-testid="label-count">
           {activeLabel
-            ? `${filtered.length} value${filtered.length === 1 ? "" : "s"} for ${activeLabel}`
+            ? `${filtered.length} ${t(filtered.length === 1 ? "value" : "values")} ${t("for")} ${activeLabel}`
             : ""}
         </span>
         <span className="flex-1" />
-        <span className="text-[11px] text-faint">Click a value to add it to the selector.</span>
+        <span className="text-[11px] text-faint">{t("Click a value to add it to the selector.")}</span>
       </div>
 
       <div className="grid min-h-0 gap-2 md:grid-cols-[220px_1fr]">
@@ -80,7 +89,7 @@ export function LabelsView() {
               </button>
             ))}
             {!explorerNames.length ? (
-              <p className="p-2 text-[11px] text-muted-foreground">No labels in this window.</p>
+              <p className="p-2 text-[11px] text-muted-foreground">{t("No labels in this window.")}</p>
             ) : null}
           </div>
         </ScrollArea>
@@ -89,9 +98,9 @@ export function LabelsView() {
           <Table className="label-table">
             <TableHeader>
               <TableRow>
-                <TableHead>Value</TableHead>
+                <TableHead>{t("Value")}</TableHead>
                 <TableHead className="w-[30%]" />
-                <TableHead className="text-right">Total</TableHead>
+                <TableHead className="text-right">{t("Total")}</TableHead>
                 <TableHead className="w-20" />
               </TableRow>
             </TableHeader>
@@ -126,7 +135,7 @@ export function LabelsView() {
                         dashboardStore.filterByLabel(activeLabel, row.value);
                       }}
                     >
-                      Filter
+                      {t("Filter")}
                     </Button>
                   </TableCell>
                 </TableRow>
@@ -134,7 +143,7 @@ export function LabelsView() {
               {!filtered.length ? (
                 <TableRow>
                   <TableCell colSpan={4} className="h-24 text-center text-xs text-muted-foreground">
-                    {activeLabel ? "No values." : "No labels in this window"}
+                    {activeLabel ? t("No values.") : t("No labels in this window")}
                   </TableCell>
                 </TableRow>
               ) : null}

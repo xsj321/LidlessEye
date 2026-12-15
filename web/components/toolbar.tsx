@@ -52,15 +52,52 @@ export function Toolbar() {
   const window = resolveWindow(state);
   const t = useT();
 
-  // The service map is a network view: profile type, grouping, auto-refresh and
-  // Apply all describe a *profile* query and would only mislead here. Its time
-  // range is selected in the time bar, right next to the histogram brush.
-  // Rendering an empty bordered strip would look like a broken control row, so
-  // the row is omitted altogether on that view.
-  if (view === "servicemap") return null;
+  // The service map is a network view: profile type, grouping and filters
+  // describe a *profile* query and would mislead here. Its time range lives in
+  // the time bar, next to the histogram brush, but auto-refresh is still a map
+  // concern (the map reloads on its own tick) and explicit Refresh must remain
+  // reachable. Keep a compact strip with those two controls instead of hiding
+  // the whole toolbar, which left the default view with no Auto refresh at all.
+  if (view === "servicemap") {
+    return (
+      <div className="border-b bg-card px-3 py-2" data-testid="toolbar">
+        <div className="flex items-center justify-end gap-3">
+          <Field label={t("Auto refresh")} className="gap-1.5">
+            <Switch
+              checked={auto}
+              onCheckedChange={(checked) => dashboardStore.setAuto(checked)}
+              aria-label={t("Auto refresh")}
+            />
+          </Field>
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                variant="outline"
+                size="icon-sm"
+                id="apply"
+                aria-label={t("Re-run the query (R)")}
+                onClick={() => void dashboardStore.reload({ force: true })}
+              >
+                <RefreshCw className="size-3.5" />
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent>
+              {t("Controls apply as you change them; this re-runs the query (R)")}
+            </TooltipContent>
+          </Tooltip>
+        </div>
+      </div>
+    );
+  }
 
   const typeOptions = profileTypes.length ? profileTypes : ["cpu"];
   const groupOptions = ["", "service_name", ...labelNames];
+  // A custom relative range (e.g. one shared in a URL) is not one of the
+  // presets; without a matching SelectItem Radix renders the control blank.
+  const rangeOptions: ReadonlyArray<readonly [string, string]> =
+    mode === "relative" && range && !RANGES.some(([value]) => value === range)
+      ? [...RANGES, [range, range] as const]
+      : RANGES;
 
   // Controls apply the moment they change, so there is no commit step and no
   // "Apply" button: it would only promise something the app never does. The
@@ -133,7 +170,7 @@ export function Toolbar() {
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
-            {RANGES.map(([value, label]) => (
+            {rangeOptions.map(([value, label]) => (
               <SelectItem key={value} value={value}>
                 {t(label)}
               </SelectItem>

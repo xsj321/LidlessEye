@@ -269,6 +269,13 @@ g[data-node]:hover .d3-card {
 .d3-previewing [data-edge] { display: none; }
 .d3-previewing .d3-meta { display: none; }
 
+/* Dragging must be a transform-only update. A hover border transition that
+   fires as cards slide under the pointer reads as flashing; freeze card
+   transitions for the duration of the pan. */
+[data-map-panning="on"] [data-map-card] {
+  transition: none !important;
+}
+
 /* Promote the SVG to its own composited layer while a wheel preview is running,
    so scaling is a GPU texture transform instead of an SVG re-raster. */
 .d3-previewing {

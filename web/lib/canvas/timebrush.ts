@@ -32,11 +32,34 @@ interface Span {
   until: number;
 }
 
-interface Histogram {
+export interface Histogram {
   from_ns: number;
   until_ns: number;
   step_ns: number;
   totals: number[];
+}
+
+/**
+ * The bucketed bar that contains `ns`, in the histogram's own time span.
+ *
+ * Buckets are rounded on the server, so the histogram span can be wider than
+ * the domain shown on screen. The index therefore has to come from the time
+ * under the cursor rather than from a fraction of the canvas width.
+ */
+export function bucketAtTime(
+  hist: Histogram,
+  ns: number,
+): { index: number; from: number; until: number } | null {
+  const bars = hist.totals.length;
+  if (!bars) return null;
+  const step = hist.step_ns > 0 ? hist.step_ns : (hist.until_ns - hist.from_ns) / bars;
+  if (!(step > 0)) return null;
+  const index = clamp(Math.floor((ns - hist.from_ns) / step), 0, bars - 1);
+  return {
+    index,
+    from: hist.from_ns + index * step,
+    until: hist.from_ns + (index + 1) * step,
+  };
 }
 
 /**
@@ -86,6 +109,12 @@ export class TimeBrush {
   /** Last bucket reported, so a pixel-wide move does not re-render React. */
   private lastHover: BrushHover | null = null;
   private resizeObserver: ResizeObserver | null;
+  private capturedPointerId: number | null = null;
+  private readonly onPointerDownBound: (event: PointerEvent) => void;
+  private readonly onPointerMoveBound: (event: PointerEvent) => void;
+  private readonly onPointerUpBound: (event: PointerEvent) => void;
+  private readonly onPointerCancelBound: () => void;
+  private readonly onPointerLeaveBound: () => void;
 
   constructor(canvas: HTMLCanvasElement, options: TimeBrushOptions = {}) {
     this.canvas = canvas;
@@ -103,16 +132,22 @@ export class TimeBrush {
     if (!ctx) throw new Error("2D canvas context unavailable");
     this.ctx = ctx;
 
-    canvas.addEventListener("pointerdown", (event) => this.onPointerDown(event));
-    canvas.addEventListener("pointermove", (event) => this.onPointerMove(event));
-    canvas.addEventListener("pointerup", (event) => this.onPointerUp(event));
-    canvas.addEventListener("pointerleave", () => {
+    this.onPointerDownBound = (event) => this.onPointerDown(event);
+    this.onPointerMoveBound = (event) => this.onPointerMove(event);
+    this.onPointerUpBound = (event) => this.onPointerUp(event);
+    this.onPointerCancelBound = () => this.onPointerCancel();
+    this.onPointerLeaveBound = () => {
       if (!this.drag) canvas.style.cursor = "";
       this.hoverPx = null;
       this.lastHover = null;
       this.draw();
       this.onHover(null);
-    });
+    };
+    canvas.addEventListener("pointerdown", this.onPointerDownBound);
+    canvas.addEventListener("pointermove", this.onPointerMoveBound);
+    canvas.addEventListener("pointerup", this.onPointerUpBound);
+    canvas.addEventListener("pointercancel", this.onPointerCancelBound);
+    canvas.addEventListener("pointerleave", this.onPointerLeaveBound);
 
     this.resizeObserver = new ResizeObserver(() => this.draw());
     this.resizeObserver.observe(this.host);
@@ -121,6 +156,30 @@ export class TimeBrush {
   destroy() {
     this.resizeObserver?.disconnect();
     this.resizeObserver = null;
+    this.canvas.removeEventListener("pointerdown", this.onPointerDownBound);
+    this.canvas.removeEventListener("pointermove", this.onPointerMoveBound);
+    this.canvas.removeEventListener("pointerup", this.onPointerUpBound);
+    this.canvas.removeEventListener("pointercancel", this.onPointerCancelBound);
+    this.canvas.removeEventListener("pointerleave", this.onPointerLeaveBound);
+    this.releasePointer();
+    this.drag = null;
+    this.hoverPx = null;
+    this.lastHover = null;
+    delete this.canvas.dataset.drag;
+    this.canvas.style.cursor = "";
+    this.onHover(null);
+  }
+
+  /** Release the pointer capture taken on down; harmless when none is held. */
+  private releasePointer() {
+    const id = this.capturedPointerId;
+    if (id === null) return;
+    this.capturedPointerId = null;
+    try {
+      this.canvas.releasePointerCapture(id);
+    } catch {
+      /* the pointer is already gone */
+    }
   }
 
   /** The range the bracket may slide in; also what the histogram spans. */
@@ -179,24 +238,24 @@ export class TimeBrush {
   }
 
   /**
-   * The bucket under `px`. Bars are laid out edge to edge over the histogram's
-   * own span, which may be wider than the domain (the server rounds buckets),
-   * so the index is derived from the bar count rather than from the domain.
+   * The bucket under `px`. The time under the cursor is derived from the
+   * domain (which is what the axis and the selection use), and the bucket is
+   * the one whose own span contains that time. Bars are painted at the same
+   * time coordinates, so the cursor, the bar and its label agree even when
+   * server-rounded histogram buckets extend beyond the domain.
    */
   private hoverAt(px: number): BrushHover | null {
     if (!this.domain) return null;
     const width = this.plotWidth();
     const ns = clamp(this.nsFor(clamp(px, 0, width)), this.domain.from, this.domain.until);
-    const bars = this.histogram?.totals.length ?? 0;
-    if (!bars) return { ns, bucketFrom: ns, bucketUntil: ns, count: null };
-    const index = clamp(Math.floor((px / width) * bars), 0, bars - 1);
-    const hist = this.histogram!;
-    const step = hist.step_ns || (hist.until_ns - hist.from_ns) / bars;
+    const hist = this.histogram;
+    const bucket = hist ? bucketAtTime(hist, ns) : null;
+    if (!hist || !bucket) return { ns, bucketFrom: ns, bucketUntil: ns, count: null };
     return {
       ns,
-      bucketFrom: hist.from_ns + index * step,
-      bucketUntil: hist.from_ns + (index + 1) * step,
-      count: hist.totals[index] ?? 0,
+      bucketFrom: bucket.from,
+      bucketUntil: bucket.until,
+      count: hist.totals[bucket.index] ?? 0,
     };
   }
 
@@ -227,7 +286,12 @@ export class TimeBrush {
     const rect = this.canvas.getBoundingClientRect();
     const px = event.clientX - rect.left;
     const { left, right } = this.edgePx();
-    this.canvas.setPointerCapture(event.pointerId);
+    this.capturedPointerId = event.pointerId;
+    try {
+      this.canvas.setPointerCapture(event.pointerId);
+    } catch {
+      /* pointer capture is best-effort */
+    }
     let mode: DragMode;
     if (Math.abs(px - left) <= HANDLE_PX) mode = "resizeL";
     else if (Math.abs(px - right) <= HANDLE_PX) mode = "resizeR";
@@ -311,6 +375,7 @@ export class TimeBrush {
   }
 
   private onPointerUp(event: PointerEvent) {
+    this.releasePointer();
     if (!this.drag) return;
     const drag = this.drag;
     this.drag = null;
@@ -329,6 +394,19 @@ export class TimeBrush {
     }
     this.draw();
     if (this.sel) this.onChange(Math.round(this.sel.from), Math.round(this.sel.until));
+  }
+
+  /** The browser took the pointer away (OS gesture, tab switch, ...). */
+  private onPointerCancel() {
+    this.releasePointer();
+    if (!this.drag) return;
+    const drag = this.drag;
+    this.drag = null;
+    this.sel = { ...drag.startSel };
+    delete this.canvas.dataset.drag;
+    this.canvas.style.cursor = "";
+    this.onPreview(null, null);
+    this.draw();
   }
 
   // ---- painting ---------------------------------------------------------
@@ -370,15 +448,24 @@ export class TimeBrush {
     }
     if (hist && max > 0) {
       const bars = hist.totals.length;
-      const barW = Math.max(1, width / bars - 0.5);
-      for (let i = 0; i < bars; i += 1) {
-        const value = hist.totals[i];
-        if (value <= 0) continue;
-        const x = (i / bars) * width;
-        const h = Math.max(1, (value / max) * barHeight);
-        const inWindow = this.sel && x + barW > left && x < right;
-        ctx.fillStyle = inWindow ? "rgba(242,166,90,0.75)" : "rgba(107,167,247,0.30)";
-        ctx.fillRect(x, barBottom - h, barW, h);
+      const step =
+        hist.step_ns > 0 ? hist.step_ns : (hist.until_ns - hist.from_ns) / bars;
+      const domainSpan = this.domain.until - this.domain.from;
+      if (step > 0 && domainSpan > 0) {
+        // Bars sit at their real bucket times on the domain axis, so a bucket
+        // that starts before the domain is clipped and one that ends after it
+        // runs off the edge instead of being stretched across the canvas.
+        const barW = Math.max(1, (step / domainSpan) * width - 0.5);
+        for (let i = 0; i < bars; i += 1) {
+          const value = hist.totals[i];
+          if (value <= 0) continue;
+          const x = this.xFor(hist.from_ns + i * step);
+          if (x > width || x + barW < 0) continue;
+          const h = Math.max(1, (value / max) * barHeight);
+          const inWindow = this.sel && x + barW > left && x < right;
+          ctx.fillStyle = inWindow ? "rgba(242,166,90,0.75)" : "rgba(107,167,247,0.30)";
+          ctx.fillRect(x, barBottom - h, barW, h);
+        }
       }
     } else {
       ctx.fillStyle = "#6b7585";

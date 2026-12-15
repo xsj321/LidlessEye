@@ -52,26 +52,28 @@ function sum(a: number | undefined, b: number | undefined): number | undefined {
 }
 
 export function nodeMetrics(node: ServiceMapNode): NodeMetrics {
+  // `?? undefined` keeps a reported zero distinct from an absent field: a
+  // workload with 0 pods or a service with 0 connections is a real reading.
   return {
-    connections: node.connections || undefined,
-    retransmits: node.retransmits || undefined,
-    rxBytes: node.rx_bytes || undefined,
-    txBytes: node.tx_bytes || undefined,
-    cpuNs: node.cpu_ns || undefined,
-    pods: node.pods || undefined,
-    ready: node.ready || undefined,
+    connections: node.connections ?? undefined,
+    retransmits: node.retransmits ?? undefined,
+    rxBytes: node.rx_bytes ?? undefined,
+    txBytes: node.tx_bytes ?? undefined,
+    cpuNs: node.cpu_ns ?? undefined,
+    pods: node.pods ?? undefined,
+    ready: node.ready ?? undefined,
   };
 }
 
 export function edgeMetrics(edge: ServiceMapEdge): EdgeMetrics {
   const samples = edge.rtt_samples ?? 0;
   return {
-    connections: edge.connections || undefined,
-    retransmits: edge.retransmits || undefined,
-    txBytes: edge.tx_bytes || undefined,
-    rxBytes: edge.rx_bytes || undefined,
+    connections: edge.connections ?? undefined,
+    retransmits: edge.retransmits ?? undefined,
+    txBytes: edge.tx_bytes ?? undefined,
+    rxBytes: edge.rx_bytes ?? undefined,
     rttUs: samples > 0 ? (edge.rtt_us ?? 0) : null,
-    rttSamples: samples || undefined,
+    rttSamples: edge.rtt_samples ?? undefined,
   };
 }
 
@@ -92,7 +94,9 @@ export function mergeEdgeMetrics(into: EdgeMetrics | undefined, add: EdgeMetrics
     txBytes: sum(a.txBytes, b.txBytes),
     rxBytes: sum(a.rxBytes, b.rxBytes),
     rttUs: weighted,
-    rttSamples: aSamples + bSamples || undefined,
+    // Keep a reported zero-samples count distinct from "not reported".
+    rttSamples:
+      a.rttSamples == null && b.rttSamples == null ? undefined : aSamples + bSamples,
   };
 }
 

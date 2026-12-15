@@ -1,3 +1,9 @@
+## [0.5.3] - 2026-12-15
+
+### Fixed
+- Frontend bug sweep: memory window/brush refresh, process error state, workload identity matching, chart data tables and tooltip escaping, label explorer races, and tenant rejection now resets the store instead of only localStorage.
+- Dragging the service map or upstream/downstream neighbourhood no longer flashes: the drawing keeps its DOM and layout while panning, auto-refresh inputs are frozen mid-drag, neighbour answers commit together, and card transitions/blur are disabled during the gesture.
+
 ## [0.5.2] - 2026-12-15
 
 ### Fixed

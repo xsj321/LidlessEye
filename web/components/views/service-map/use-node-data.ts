@@ -18,7 +18,8 @@ import { useCallback, useEffect, useState } from "react";
 
 import { api } from "@/lib/api";
 import { composeSelector } from "@/lib/selector";
-import { settingsStore } from "@/lib/settings";
+import { useSettings } from "@/lib/settings";
+import { useDashboard } from "@/lib/use-dashboard";
 import { profileFilters } from "@/lib/servicemap-graph";
 import { iso } from "@/lib/time";
 import type {
@@ -192,6 +193,13 @@ const FLAMEGRAPH_TTL_MS = 60_000;
 const flameCache = new Map<string, { at: number; payload: FlamegraphPayload | null }>();
 
 function cachePut<T>(cache: Map<string, T>, key: string, value: T) {
+  // Map iteration order doubles as LRU order: an updated entry moves to the
+  // back, and only a genuinely new entry can push the oldest one out.
+  if (cache.has(key)) {
+    cache.delete(key);
+    cache.set(key, value);
+    return;
+  }
   if (cache.size >= MAX_ENTRIES) {
     const oldest = cache.keys().next().value;
     if (oldest) cache.delete(oldest);
@@ -224,10 +232,13 @@ export function useNodeData(
   const [error, setError] = useState<string | null>(null);
 
   const selector = node ? selectorOf(node) : "";
-  // Timestamps in the request are ISO strings on the wire; the cache key has
-  // to be the resolved window, not the object identity.
+  const tenant = useDashboard().tenant;
+  const flamegraphMaxNodes = useSettings().flamegraphMaxNodes;
+  // Every dimension the requests or the cached payload depend on belongs in
+  // the key: two tenants can share a node id, and a different max_nodes limit
+  // produces a different flamegraph for the same service.
   const key = node
-    ? `${node.id}|${window.from}|${window.until}|${selector}`
+    ? `${tenant}|${flamegraphMaxNodes}|${node.id}|${window.from}|${window.until}|${selector}`
     : "";
 
   const setProfileType = useCallback((name: string) => {
@@ -239,6 +250,11 @@ export function useNodeData(
     setProfileTypeState(null);
     setProfileData(null);
     setError(null);
+    // An aborted request never reaches its `.finally`, so the new key has to
+    // clear the loaders itself. Otherwise switching nodes leaves the panel
+    // stuck on a spinner until the next successful fetch settles.
+    setBaseLoading(false);
+    setProfileLoading(false);
     setBaseSettled(false);
     setProfileSettled(false);
   }, [key]);
@@ -248,7 +264,9 @@ export function useNodeData(
     const cached = baseCache.get(key);
     if (cached) {
       setBase(cached);
+      setBaseLoading(false);
       setBaseSettled(true);
+      setError(null);
       setProfileTypeState((current) =>
         current && cached.units.some((unit) => unit.name === current)
           ? current
@@ -269,6 +287,7 @@ export function useNodeData(
     };
 
     setBaseLoading(true);
+    setBaseSettled(false);
     setError(null);
 
     const load = async (): Promise<BaseData> => {
@@ -328,7 +347,7 @@ export function useNodeData(
               signal,
             )
             .then((top) => {
-              if (!signal.aborted) prefetchedTops.set(profileKey, top);
+              if (!signal.aborted) cachePut(prefetchedTops, profileKey, top);
             })
             .catch(() => undefined);
         }
@@ -349,6 +368,7 @@ export function useNodeData(
   useEffect(() => {
     if (!node || !selector || !profileType) {
       setProfileData(null);
+      setProfileLoading(false);
       setProfileSettled(true);
       return;
     }
@@ -356,6 +376,7 @@ export function useNodeData(
     const cached = profileCache.get(profileKey);
     if (cached) {
       setProfileData(cached);
+      setProfileLoading(false);
       setProfileSettled(true);
       return;
     }
@@ -370,6 +391,7 @@ export function useNodeData(
       selector,
     };
     setProfileLoading(true);
+    setProfileSettled(false);
     setProfileData(null);
 
     const load = async (): Promise<ProfileData> => {
@@ -379,12 +401,16 @@ export function useNodeData(
           ? Promise.resolve(cachedFlame.payload)
           : api
               .flamegraph(
-                { ...params, max_nodes: settingsStore.getSnapshot().flamegraphMaxNodes },
+                { ...params, max_nodes: flamegraphMaxNodes },
                 signal,
               )
               .then((result) => {
                 const payload = result.total ? result : null;
-                flameCache.set(profileKey, { at: Date.now(), payload });
+                const now = Date.now();
+                for (const [cacheKey, entry] of flameCache) {
+                  if (now - entry.at >= FLAMEGRAPH_TTL_MS) flameCache.delete(cacheKey);
+                }
+                cachePut(flameCache, profileKey, { at: now, payload });
                 return payload;
               })
               .catch(() => null);

@@ -27,7 +27,43 @@ import type {
   ServiceMapNode,
 } from "@/lib/types";
 import { useDashboard } from "@/lib/use-dashboard";
+import { useT } from "@/lib/i18n";
 import { dashboardStore } from "@/lib/store";
+
+/** The coverage table has sixteen columns; detail and empty rows span all of them. */
+const COLUMN_COUNT = 16;
+
+const workloadBase = (name: string) => name.slice(name.lastIndexOf("/") + 1);
+
+/**
+ * Do two workload names refer to the same workload?
+ *
+ * Namespaced names only ever match exactly: `ns-a/api` and `ns-b/api` are
+ * different workloads with the same base name. A bare name (no namespace) may
+ * refer to a namespaced one, but only when exactly one namespaced name in the
+ * pool carries that base name — with two `api` workloads in different
+ * namespaces a bare `api` is ambiguous and must match neither.
+ */
+export function sameWorkload(
+  a: string,
+  b: string,
+  pool: readonly string[] = [a, b],
+): boolean {
+  if (a === b) return true;
+  const aNamespaced = a.includes("/");
+  const bNamespaced = b.includes("/");
+  if (aNamespaced === bNamespaced) return false;
+  const bare = aNamespaced ? b : a;
+  const full = aNamespaced ? a : b;
+  if (workloadBase(full) !== bare) return false;
+  const namespaced = new Set(pool.filter((name) => name.includes("/")));
+  namespaced.add(full);
+  let matches = 0;
+  for (const name of namespaced) {
+    if (workloadBase(name) === bare) matches += 1;
+  }
+  return matches === 1;
+}
 
 /**
  * What the native allocation numbers rest on.
@@ -45,10 +81,23 @@ export function MemoryView() {
   // "since the beginning" and the cumulative readers reported a lifetime total
   // under a one-hour label.
   const time = useDashboard();
+  const t = useT();
+  // Brush/zoom changes only fromNs/untilNs, so both belong in the window
+  // dependencies or the table would keep showing the previous slice.
   const window = useMemo(
     () => dashboardStore.resolveWindow(),
-    [time.range, time.mode, time.domainFrom, time.domainUntil],
+    [
+      time.range,
+      time.mode,
+      time.domainFrom,
+      time.domainUntil,
+      time.fromNs,
+      time.untilNs,
+    ],
   );
+  // Global reloads (Refresh/R) bump the store's refresh tick; the view has to
+  // follow it as well as its own toolbar refresh button.
+  const refreshTick = time.refreshTick;
   const [data, setData] = useState<MemoryCoveragePayload | null>(null);
   // Reader states come from the agent, not from the switchboard: a workload
   // can be switched on and still have no reader attached, and the page has to
@@ -81,11 +130,13 @@ export function MemoryView() {
       // switch uses (`namespace/workload`). Comparing only the full strings
       // leaves a working reader looking unknown, so the workload name is
       // compared as well.
-      const last = (name: string) => name.split("/").pop();
+      const capabilityWorkloads =
+        capabilities?.capabilities.map((entry) => entry.workload) ?? [];
+      const pool = [...capabilityWorkloads, workload];
       const row = capabilities?.capabilities.find(
         (entry) =>
           entry.reader === "go_heap" &&
-          (entry.workload === workload || last(entry.workload) === last(workload)),
+          sameWorkload(entry.workload, workload, pool),
       );
       if (!row?.state) return "unknown";
       // Pods first, then processes: a reader that reached two of three pods is
@@ -141,19 +192,27 @@ export function MemoryView() {
         if (!controller.signal.aborted) setLoading(false);
       });
     return () => controller.abort();
-  }, [from, until, nonce]);
+  }, [from, until, nonce, refreshTick]);
 
   const refresh = useCallback(() => setNonce((value) => value + 1), []);
-  const sameWorkload = (a: string, b: string) =>
-    a === b || a.split("/").pop() === b.split("/").pop();
-  const goHeapOn = (workload: string) =>
-    directives.some((name) => sameWorkload(name, workload));
+  const goHeapOn = (workload: string) => {
+    const pool = [...directives, workload];
+    return directives.some((name) => sameWorkload(name, workload, pool));
+  };
   // A switched-on workload that has not reported yet still deserves a row: the
   // switch is exactly what the user opened this page to find, and hiding it
   // until the first profile lands makes an unread heap look like an empty one.
   const rows = useMemo(() => {
     const base = data?.workloads ?? [];
-    const known = (name: string) => base.some((row) => sameWorkload(row.workload, name));
+    const allWorkloads = [
+      ...base.map((row) => row.workload),
+      ...directives,
+      ...mapNodes
+        .filter((node) => node.runtime === "go" && node.kind === "workload")
+        .map((node) => node.id),
+    ];
+    const known = (name: string) =>
+      base.some((row) => sameWorkload(row.workload, name, allWorkloads));
     const missing = directives
       .filter((name) => !known(name))
       .map<MemoryCoverageRow>((name) => ({
@@ -177,7 +236,8 @@ export function MemoryView() {
       .filter((node) => node.runtime === "go" && node.kind === "workload")
       .filter(
         (node) =>
-          !known(node.id) && !directives.some((name) => sameWorkload(name, node.id)),
+          !known(node.id) &&
+          !directives.some((name) => sameWorkload(name, node.id, allWorkloads)),
       )
       .map<MemoryCoverageRow>((node) => ({
         workload: node.id,
@@ -220,11 +280,12 @@ export function MemoryView() {
       setToggleError(null);
       // Flip locally first: the agent polls the same list, and waiting for the
       // round trip would make the switch feel broken for a second.
-      setDirectives((current) =>
-        enabled
-          ? [...current.filter((name) => !sameWorkload(name, row.workload)), row.workload]
-          : current.filter((name) => !sameWorkload(name, row.workload)),
-      );
+      setDirectives((current) => {
+        const pool = [...current, row.workload];
+        return enabled
+          ? [...current.filter((name) => !sameWorkload(name, row.workload, pool)), row.workload]
+          : current.filter((name) => !sameWorkload(name, row.workload, pool));
+      });
       try {
         const payload: DirectivesPayload = await api.setProfilingDirective(
           row.workload,
@@ -238,11 +299,12 @@ export function MemoryView() {
         );
         refresh();
       } catch (cause: unknown) {
-        setDirectives((current) =>
-          enabled
-            ? current.filter((name) => !sameWorkload(name, row.workload))
-            : [...current, row.workload],
-        );
+        setDirectives((current) => {
+          const pool = [...current, row.workload];
+          return enabled
+            ? current.filter((name) => !sameWorkload(name, row.workload, pool))
+            : [...current, row.workload];
+        });
         setToggleError(
           `${row.workload}: ${cause instanceof Error ? cause.message : String(cause)}`,
         );
@@ -257,18 +319,16 @@ export function MemoryView() {
     <div className="flex min-h-0 flex-col gap-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-col gap-0.5">
-          <h2 className="text-sm font-medium">Heap profiles</h2>
+          <h2 className="text-sm font-medium">{t("Heap profiles")}</h2>
           <p className="text-[11px] text-muted-foreground">
-            Bytes, batches and sampling interval for every workload a heap reader
-            reports on. Go heaps come from the runtime, userspace native allocations
-            from the allocator reader. Bytes are an estimate from the reader's
-            sampling interval, so compare workloads and stacks rather than treating
-            them as exact counters.
+            {t(
+              "Bytes, batches and sampling interval for every workload a heap reader reports on. Go heaps come from the runtime, userspace native allocations from the allocator reader. Bytes are an estimate from the reader's sampling interval, so compare workloads and stacks rather than treating them as exact counters.",
+            )}
           </p>
         </div>
         <Button variant="outline" size="sm" onClick={refresh} disabled={loading}>
           <RefreshCw className="size-3.5" />
-          {loading ? "Loading" : "Refresh"}
+          {loading ? t("Loading") : t("Refresh")}
         </Button>
       </div>
 
@@ -285,26 +345,29 @@ export function MemoryView() {
         page no longer advertises a layer that cannot fill.
       */}
       <p className="text-[11px] text-muted-foreground" data-testid="memory-summary">
-        {rows.length} workload{rows.length === 1 ? "" : "s"} ·{" "}
-        {capabilities?.capabilities.reduce((sum, entry) => sum + (entry.pods_reported ?? 0), 0) ?? 0} pods ·{" "}
-        {capabilities?.capabilities.reduce((sum, entry) => sum + (entry.attached ?? 0), 0) ?? 0} processes ·{" "}
-        {capabilities?.capabilities.filter((entry) => entry.state === "active").length ?? 0} readers active
+        {rows.length} {t(rows.length === 1 ? "workload" : "workloads")} ·{" "}
+        {capabilities?.capabilities.reduce((sum, entry) => sum + (entry.pods_reported ?? 0), 0) ?? 0}{" "}
+        {t("pods")} ·{" "}
+        {capabilities?.capabilities.reduce((sum, entry) => sum + (entry.attached ?? 0), 0) ?? 0}{" "}
+        {t("processes")} ·{" "}
+        {capabilities?.capabilities.filter((entry) => entry.state === "active").length ?? 0}{" "}
+        {t("readers active")}
         {/* The window the totals cover. Cumulative readers keep one running
             total per series, so a wider window genuinely reports more bytes;
             without this line an inflated row looks like a double count. */}
         {data?.from_ns && data?.until_ns
-          ? ` · window ${formatRelative(data.from_ns)} → ${formatRelative(data.until_ns)}`
+          ? ` · ${t("window")} ${formatRelative(data.from_ns)} → ${formatRelative(data.until_ns)}`
           : ""}
       </p>
 
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h3 className="text-xs font-medium text-muted-foreground">Profiles (L1)</h3>
+        <h3 className="text-xs font-medium text-muted-foreground">{t("Profiles (L1)")}</h3>
         <div className="flex items-center gap-2">
           <Input
             value={query}
             onChange={(event) => setQuery(event.target.value)}
-            placeholder="Filter workloads…"
-            aria-label="Filter workloads"
+            placeholder={t("Filter workloads…")}
+            aria-label={t("Filter workloads")}
             data-testid="memory-search"
             className="h-7 w-52 text-xs"
           />
@@ -322,42 +385,42 @@ export function MemoryView() {
             size="xs"
             onClick={() => setPage(Math.max(0, current - 1))}
             disabled={current === 0}
-            aria-label="Previous page"
+            aria-label={t("Previous page")}
             data-testid="memory-pager-prev"
           >
-            Prev
+            {t("Prev")}
           </Button>
           <Button
             variant="outline"
             size="xs"
             onClick={() => setPage(Math.min(pageCount - 1, current + 1))}
             disabled={current >= pageCount - 1}
-            aria-label="Next page"
+            aria-label={t("Next page")}
             data-testid="memory-pager-next"
           >
-            Next
+            {t("Next")}
           </Button>
         </div>
       </div>
       <Table>
         <TableHeader>
           <TableRow>
-            <TableHead>Workload</TableHead>
-            <TableHead>Language</TableHead>
-            <TableHead>Go heap</TableHead>
-            <TableHead className="text-right">Requested</TableHead>
-            <TableHead className="text-right">In use</TableHead>
-            <TableHead className="text-right">Batches</TableHead>
-            <TableHead>Sampling</TableHead>
-            <TableHead>Reader</TableHead>
-            <TableHead>Semantics</TableHead>
-            <TableHead>Capability</TableHead>
-            <TableHead>Coverage</TableHead>
+            <TableHead>{t("Workload")}</TableHead>
+            <TableHead>{t("Language")}</TableHead>
+            <TableHead>{t("Go heap")}</TableHead>
+            <TableHead className="text-right">{t("Requested")}</TableHead>
+            <TableHead className="text-right">{t("In use")}</TableHead>
+            <TableHead className="text-right">{t("Batches")}</TableHead>
+            <TableHead>{t("Sampling")}</TableHead>
+            <TableHead>{t("Reader")}</TableHead>
+            <TableHead>{t("Semantics")}</TableHead>
+            <TableHead>{t("Capability")}</TableHead>
+            <TableHead>{t("Coverage")}</TableHead>
             <TableHead className="text-right">RSS</TableHead>
             <TableHead className="text-right">PSS</TableHead>
-            <TableHead className="text-right">Pod cgroup</TableHead>
-            <TableHead>State</TableHead>
-            <TableHead className="text-right">Last sample</TableHead>
+            <TableHead className="text-right">{t("Pod cgroup")}</TableHead>
+            <TableHead>{t("State")}</TableHead>
+            <TableHead className="text-right">{t("Last sample")}</TableHead>
           </TableRow>
         </TableHeader>
         <TableBody>
@@ -383,19 +446,19 @@ export function MemoryView() {
                   className="inline-flex items-center gap-2"
                   title={
                     row.runtime === "jvm"
-                      ? "The JVM heap dump was removed; only Go heaps are read."
-                      : "Read this workload's Go heap from the runtime. Go workloads only."
+                      ? t("The JVM heap dump was removed; only Go heaps are read.")
+                      : t("Read this workload's Go heap from the runtime. Go workloads only.")
                   }
                 >
                   <Switch
                     checked={goHeapOn(row.workload)}
                     disabled={row.runtime === "jvm" || toggling === row.workload}
                     onCheckedChange={(checked) => toggleGoHeap(row, checked)}
-                    aria-label={`Go heap for ${row.workload}`}
+                    aria-label={`${t("Go heap")}: ${row.workload}`}
                     data-testid="memory-goheap-toggle"
                   />
                   {toggling === row.workload ? (
-                    <span className="text-[10px] text-muted-foreground">saving</span>
+                    <span className="text-[10px] text-muted-foreground">{t("saving")}</span>
                   ) : null}
                 </span>
               </TableCell>
@@ -407,25 +470,27 @@ export function MemoryView() {
               </TableCell>
               <TableCell className="text-right tabular-nums">{row.batches}</TableCell>
               <TableCell className="text-xs text-muted-foreground">
-                {row.sampling_label ?? "unknown"}
+                {row.sampling_label ?? t("unknown")}
               </TableCell>
               <TableCell className="text-xs text-muted-foreground">
-                {row.reader ?? "runtime"}
+                {row.reader ?? t("runtime")}
               </TableCell>
               <TableCell className="text-xs text-muted-foreground">
-                {row.reader === "bpftime-userspace" ? "delta (this window)" : "cumulative (since start)"}
+                {row.reader === "bpftime-userspace"
+                  ? t("delta (this window)")
+                  : t("cumulative (since start)")}
               </TableCell>
               <TableCell className="text-xs text-muted-foreground">
                 {capabilityFor(row.workload)}
               </TableCell>
               <TableCell className="text-xs text-muted-foreground">
                 {row.coverage
-                  ? `${row.coverage.attached}/${row.coverage.detected} processes${
+                  ? `${row.coverage.attached}/${row.coverage.detected} ${t("processes")}${
                       Object.entries(row.coverage.skipped ?? {})
                         .map(([reason, count]) => `, ${count} ${reason}`)
                         .join("") || ""
                     }`
-                  : "not reported"}
+                  : t("not reported")}
               </TableCell>
               <TableCell className="text-right tabular-nums">
                 {row.coverage?.process_rss_bytes
@@ -445,20 +510,23 @@ export function MemoryView() {
                     name, so a row can be full of samples and still be
                     "switched off": the two columns describe different things and
                     must not contradict each other. Samples in the window win. */}
-                {row.enabled || row.batches > 0 ? "reader on" : "reader off"}
+                {row.enabled || row.batches > 0 ? t("reader on") : t("reader off")}
               </TableCell>
-              <TableCell className="text-right text-xs text-muted-foreground">
-                {formatRelative(row.last_seen_ns)}
+              <TableCell
+                className="text-right text-xs text-muted-foreground"
+                title={row.last_seen_ns > 0 ? undefined : t("Not sampled yet")}
+              >
+                {row.last_seen_ns > 0 ? formatRelative(row.last_seen_ns) : "—"}
               </TableCell>
               </TableRow>
               {open === row.workload ? (
                 <TableRow data-testid="memory-detail">
-                  <TableCell colSpan={14} className="bg-muted/30">
+                  <TableCell colSpan={COLUMN_COUNT} className="bg-muted/30">
                     <h4 className="mb-1 text-[11px] font-medium text-muted-foreground">
-                      Process memory (L0)
+                      {t("Process memory (L0)")}
                     </h4>
                     {row.history?.length ? <MemoryTrend points={row.history} /> : null}
-                    <ProcessTable workload={row.workload} />
+                    <ProcessTable workload={row.workload} refreshTick={refreshTick} />
                   </TableCell>
                 </TableRow>
               ) : null}
@@ -466,10 +534,12 @@ export function MemoryView() {
           ))}
           {!visible.length && !loading ? (
             <TableRow>
-              <TableCell colSpan={14} className="text-xs text-muted-foreground">
+              <TableCell colSpan={COLUMN_COUNT} className="text-xs text-muted-foreground">
                 {query.trim()
-                  ? `No workload matches “${query.trim()}”.`
-                  : "No workload reports memory in this window. Switch the Go heap on for a Go workload with the switch above, or from the service map, and its heap will show up here."}
+                  ? `${t("No workload matches")} “${query.trim()}”.`
+                  : t(
+                      "No workload reports memory in this window. Switch the Go heap on for a Go workload with the switch above, or from the service map, and its heap will show up here.",
+                    )}
               </TableCell>
             </TableRow>
           ) : null}
@@ -478,10 +548,9 @@ export function MemoryView() {
 
       {data?.workloads.length ? (
         <p className="text-[11px] text-muted-foreground" data-testid="memory-coverage-note">
-          Coverage is reported by the reader inside the target pod: the dynamic
-          processes it found, how many it is attached to, and why it left the
-          rest alone. A workload that is switched on but attached to nothing
-          shows up here instead of hiding behind a plausible number.
+          {t(
+            "Coverage is reported by the reader inside the target pod: the dynamic processes it found, how many it is attached to, and why it left the rest alone. A workload that is switched on but attached to nothing shows up here instead of hiding behind a plausible number.",
+          )}
         </p>
       ) : null}
     </div>
@@ -496,11 +565,12 @@ export function MemoryView() {
  * happened.
  */
 function RuntimeBadge({ runtime }: { runtime: MemoryCoverageRow["runtime"] }) {
+  const t = useT();
   if (!runtime) {
     return <span className="text-xs text-muted-foreground">–</span>;
   }
   const Icon = runtime === "jvm" ? Coffee : runtime === "go" ? Boxes : Cpu;
-  const label = runtime === "jvm" ? "JVM" : runtime === "go" ? "Go" : "native";
+  const label = runtime === "jvm" ? "JVM" : runtime === "go" ? "Go" : t("native");
   return (
     <span className="inline-flex items-center gap-1 text-xs text-muted-foreground">
       <Icon aria-hidden className="size-3.5" />
@@ -517,17 +587,26 @@ function RuntimeBadge({ runtime }: { runtime: MemoryCoverageRow["runtime"] }) {
  * last point — a line that just doubled must not look flat.
  */
 function MemoryTrend({ points }: { points: MemoryPoint[] }) {
+  const t = useT();
   if (points.length < 2) {
-    return <p className="text-xs text-muted-foreground">Not enough samples yet.</p>;
+    return <p className="text-xs text-muted-foreground">{t("Not enough samples yet.")}</p>;
   }
   const peak = Math.max(
     ...points.map((point) => Math.max(point.rss_bytes, point.pss_bytes, point.cgroup_bytes)),
     1,
   );
+  // Position by wall-clock time, not by array index: samples arrive at an
+  // uneven cadence, and spacing them evenly misrepresents the trend.
+  const minAt = Math.min(...points.map((point) => point.at_ns));
+  const maxAt = Math.max(...points.map((point) => point.at_ns));
+  const span = maxAt - minAt;
   const line = (pick: (point: MemoryPoint) => number) =>
     points
       .map((point, index) => {
-        const x = (index / (points.length - 1)) * 100;
+        const x =
+          span > 0
+            ? ((point.at_ns - minAt) / span) * 100
+            : (index / (points.length - 1)) * 100;
         const y = 100 - (pick(point) / peak) * 100;
         return `${x.toFixed(2)},${y.toFixed(2)}`;
       })
@@ -541,8 +620,9 @@ function MemoryTrend({ points }: { points: MemoryPoint[] }) {
         <polyline points={line((point) => point.pss_bytes)} fill="none" stroke="currentColor" strokeOpacity="0.6" strokeDasharray="2 1" strokeWidth="0.8" />
       </svg>
       <p className="text-[11px] text-muted-foreground">
-        RSS {formatBytes(last.rss_bytes)} · PSS {formatBytes(last.pss_bytes)} · cgroup {formatBytes(last.cgroup_bytes)} ·{" "}
-        {points.length} points · peak {formatBytes(peak)} · solid RSS, dashed PSS, faint cgroup
+        RSS {formatBytes(last.rss_bytes)} · PSS {formatBytes(last.pss_bytes)} · cgroup{" "}
+        {formatBytes(last.cgroup_bytes)} · {points.length} {t("points")} · {t("peak")}{" "}
+        {formatBytes(peak)} · {t("solid RSS, dashed PSS, faint cgroup")}
       </p>
     </div>
   );
@@ -554,33 +634,57 @@ function MemoryTrend({ points }: { points: MemoryPoint[] }) {
  * The cgroup total says how much the pod uses; only `/proc` can say which
  * process is growing. Rows without PSS carry the reason instead of a zero.
  */
-function ProcessTable({ workload }: { workload: string }) {
+function ProcessTable({
+  workload,
+  refreshTick,
+}: {
+  workload: string;
+  refreshTick: number;
+}) {
+  const t = useT();
   const [rows, setRows] = useState<MemoryProcessRow[] | null>(null);
-  const [note, setNote] = useState<string | null>(null);
+  const [omitted, setOmitted] = useState(0);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     const controller = new AbortController();
+    // A new request starts from the loading state: leaving the old rows or a
+    // previous error on screen would make a retry look like it did nothing.
+    setRows(null);
+    setOmitted(0);
+    setError(null);
     api
       .memoryProcesses({ workload, limit: "10" }, controller.signal)
       .then((payload) => {
         if (controller.signal.aborted) return;
         setRows(payload.processes ?? []);
-        setNote(payload.omitted ? `${payload.omitted} smaller processes not listed` : null);
+        setError(null);
+        setOmitted(payload.omitted ?? 0);
       })
       .catch((cause: unknown) => {
         if (controller.signal.aborted) return;
-        setNote(cause instanceof Error ? cause.message : String(cause));
+        // The old code only set the note, which is rendered in the non-empty
+        // branch; the table stayed on "Loading processes…" forever.
+        setRows([]);
+        setError(cause instanceof Error ? cause.message : String(cause));
       });
     return () => controller.abort();
-  }, [workload]);
+  }, [workload, refreshTick]);
 
+  if (error) {
+    return (
+      <p className="mt-3 text-xs text-destructive" data-testid="memory-process-error">
+        {t("Could not load per-process memory")}: {error}
+      </p>
+    );
+  }
   if (rows === null) {
-    return <p className="mt-3 text-xs text-muted-foreground">Loading processes…</p>;
+    return <p className="mt-3 text-xs text-muted-foreground">{t("Loading processes…")}</p>;
   }
   if (!rows.length) {
     return (
       <p className="mt-3 text-xs text-muted-foreground">
-        This workload&apos;s pods have not reported per-process memory yet.
+        {t("This workload's pods have not reported per-process memory yet.")}
       </p>
     );
   }
@@ -590,11 +694,11 @@ function ProcessTable({ workload }: { workload: string }) {
         <TableHeader>
           <TableRow>
             <TableHead>PID</TableHead>
-            <TableHead>Process</TableHead>
+            <TableHead>{t("Process")}</TableHead>
             <TableHead className="text-right">RSS</TableHead>
             <TableHead className="text-right">PSS</TableHead>
-            <TableHead className="text-right">Private dirty</TableHead>
-            <TableHead className="text-right">Swap</TableHead>
+            <TableHead className="text-right">{t("Private dirty")}</TableHead>
+            <TableHead className="text-right">{t("Swap")}</TableHead>
           </TableRow>
         </TableHeader>
         <TableBody>
@@ -623,7 +727,11 @@ function ProcessTable({ workload }: { workload: string }) {
           ))}
         </TableBody>
       </Table>
-      {note ? <p className="text-xs text-muted-foreground">{note}</p> : null}
+      {omitted > 0 ? (
+        <p className="text-xs text-muted-foreground">
+          {omitted} {t("smaller processes not listed")}
+        </p>
+      ) : null}
     </div>
   );
 }

@@ -34,6 +34,8 @@
 // a line straight through the number.
 
 
+import { memo } from "react";
+
 import {
   EDGE_DASH,
   EDGE_STYLE,
@@ -273,7 +275,7 @@ function cubicBack(path: EdgePath, distance: number) {
   return at((low + high) / 2);
 }
 
-export function EdgeLayer({
+export const EdgeLayer = memo(function EdgeLayer({
   edges,
   boxes,
   windowSec,
@@ -559,4 +561,4 @@ export function EdgeLayer({
       ) : null}
     </svg>
   );
-}
+});

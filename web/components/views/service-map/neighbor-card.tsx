@@ -390,7 +390,11 @@ export const NeighborCard = memo(function NeighborCard({
                 // old border and spine managed.
                 className={cn(
                   "relative flex items-center gap-1.5 rounded-[7px]",
-                  "bg-white/[0.10] backdrop-blur-[3px]",
+                  // No backdrop-filter here. The whole neighbourhood is a
+                  // transformed layer during panning, and a blur inside it
+                  // forces Chromium to repaint the backdrop every frame, which
+                  // is what made the cards flash while being dragged.
+                  "bg-white/[0.10]",
                   // The lift is a cast shadow, not a lit edge: a hairline along
                   // the top of every row would be the same divider this change
                   // is removing, in disguise.

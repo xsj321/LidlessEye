@@ -482,6 +482,14 @@ export function NodePanel({
   const [neighbourDetail, setNeighbourDetail] = useState<
     Record<string, { instances: ServiceInstance[]; containers: string[] }>
   >({});
+  // The node id whose neighbourhood has finished its first read. On an
+  // auto-refresh the same node keeps its drawing while peers are re-read,
+  // instead of being unmounted for the progress bar and then rebuilt/fitted
+  // again — that remount was a visible flash in the middle of a drag.
+  const [drawnNeighbour, setDrawnNeighbour] = useState<string | null>(null);
+  // While a drag is in flight the neighbourhood freezes its inputs. A refresh
+  // that lands mid-gesture must not move cards or edges under the pointer.
+  const [neighbourInteracting, setNeighbourInteracting] = useState(false);
   // Peers the loop has finished with, empty answer included. Without this an
   // id whose history carries no pods stays "missing" forever: every settled
   // answer re-ran the effect, found it missing again and started another
@@ -504,7 +512,16 @@ export function NodePanel({
     settledRef.current = new Set();
     inflightRef.current = new Set();
     setNeighbourSettled(NO_SETTLED);
-  }, [current?.id, range.from, range.until]);
+    setDrawnNeighbour(null);
+  }, [current?.id]);
+
+  useEffect(() => {
+    // The window moved, not the node: the old drawing stays on screen while
+    // this round refreshes in the background.
+    settledRef.current = new Set();
+    inflightRef.current = new Set();
+    setNeighbourSettled(NO_SETTLED);
+  }, [range.from, range.until]);
 
   useEffect(() => {
     if (!current || !open) return;
@@ -521,6 +538,7 @@ export function NodePanel({
     // node queries.
     for (const id of missing) inflightRef.current.add(id);
     void (async () => {
+      const fresh = new Map<string, { instances: ServiceInstance[]; containers: string[] }>();
       let next = 0;
       const worker = async () => {
         for (;;) {
@@ -544,21 +562,25 @@ export function NodePanel({
           }
           inflightRef.current.delete(id);
           if (controller.signal.aborted) return;
-          if (settled) {
-            setNeighbourDetail((previous) => ({ ...previous, [id]: settled }));
-          }
-          settledRef.current.add(id);
-          setNeighbourSettled((previous) => {
-            if (previous.has(id)) return previous;
-            const nextSettled = new Set(previous);
-            nextSettled.add(id);
-            return nextSettled;
-          });
+          if (settled) fresh.set(id, settled);
         }
       };
       await Promise.all(
         Array.from({ length: Math.min(NEIGHBOUR_CONCURRENCY, missing.length) }, () => worker()),
       );
+      if (controller.signal.aborted) return;
+      // Commit the whole round at once. Publishing each peer separately made
+      // the card layout (and every edge endpoint) move once per answer.
+      if (fresh.size > 0) {
+        const additions = Object.fromEntries(fresh);
+        setNeighbourDetail((previous) => ({ ...previous, ...additions }));
+      }
+      for (const id of missing) settledRef.current.add(id);
+      setNeighbourSettled((previous) => {
+        const nextSettled = new Set(previous);
+        for (const id of missing) nextSettled.add(id);
+        return nextSettled;
+      });
     })();
     return () => {
       controller.abort();
@@ -600,6 +622,36 @@ export function NodePanel({
   const peerProgress = neighbourIds.length
     ? Math.round(((neighbourIds.length - pendingPeers) / neighbourIds.length) * 100)
     : 100;
+  // First open of a node waits for every peer (so cards do not resize one by
+  // one); later refreshes of that same node keep the drawing until the new
+  // round lands. A node change resets drawnNeighbour and waits again.
+  const showNeighbourhood =
+    peersSettled || (current !== null && drawnNeighbour === current.id);
+
+  useEffect(() => {
+    if (current && peersSettled && drawnNeighbour !== current.id) {
+      setDrawnNeighbour(current.id);
+    }
+  }, [current, peersSettled, drawnNeighbour]);
+
+  // Freeze the drawing's inputs for the duration of a pan. The object is only
+  // replaced when no drag is active; while it is active `latest` is ignored.
+  const neighbourhoodInputs = current
+    ? {
+        node: detailed ?? current,
+        nodes: nodesWithDetail,
+        edges,
+        windowSec,
+      }
+    : null;
+  const frozenNeighbourhood = useRef(neighbourhoodInputs);
+  if (!neighbourInteracting && neighbourhoodInputs) {
+    frozenNeighbourhood.current = neighbourhoodInputs;
+  }
+  const shownNeighbourhood =
+    neighbourInteracting && frozenNeighbourhood.current
+      ? frozenNeighbourhood.current
+      : neighbourhoodInputs;
 
   const panelNode = (
     <aside
@@ -793,13 +845,14 @@ export function NodePanel({
                   </Button>
                 </div>
                 <div className="min-h-0 flex-1 overflow-auto px-3 py-2">
-                  {peersSettled ? (
+                  {showNeighbourhood && shownNeighbourhood ? (
                     <Neighborhood
-                      node={detailed ?? current}
-                      nodes={nodesWithDetail}
-                      edges={edges}
-                      windowSec={windowSec}
+                      node={shownNeighbourhood.node}
+                      nodes={shownNeighbourhood.nodes}
+                      edges={shownNeighbourhood.edges}
+                      windowSec={shownNeighbourhood.windowSec}
                       onSelect={onSelect}
+                      onInteractionChange={setNeighbourInteracting}
                     />
                   ) : (
                     <NeighbourProgress

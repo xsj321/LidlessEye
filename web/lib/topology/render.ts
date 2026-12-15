@@ -55,7 +55,7 @@ function toEdge(edge: MainViewEdge): ServiceMapEdge {
     retransmits: edge.metrics?.retransmits ?? 0,
     tx_bytes: edge.metrics?.txBytes ?? 0,
     rx_bytes: edge.metrics?.rxBytes ?? 0,
-    rtt_us_sum: edge.metrics?.rttUs ?? 0,
+    rtt_us: edge.metrics?.rttUs ?? 0,
     rtt_samples: edge.metrics?.rttSamples ?? 0,
     host: "",
     sql: "",

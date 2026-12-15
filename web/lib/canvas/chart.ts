@@ -24,10 +24,26 @@ export const SERIES_PALETTE = [
 const PAD = { top: 14, right: 16, bottom: 26, left: 62 };
 
 export interface SeriesLegendEntry {
+  /** Stable identity of the series (service plus its labels). */
   name: string;
   label: string;
   color: string;
   hidden: boolean;
+}
+
+/**
+ * Identity of one series. The service name alone is not unique: one service
+ * can report several label sets (pod, node, ...), and collapsing them made the
+ * legend and the visibility toggle act on all of them at once.
+ */
+export function seriesKey(series: {
+  service_name: string;
+  labels?: Record<string, string>;
+}): string {
+  const labels = Object.entries(series.labels ?? {}).sort(([a], [b]) =>
+    a.localeCompare(b),
+  );
+  return `${series.service_name}\u0000${JSON.stringify(labels)}`;
 }
 
 export interface SeriesHover {
@@ -52,6 +68,8 @@ export class TimeSeriesChart {
   private data: TimeseriesPayload | null = null;
   private unit = "nanoseconds";
   private resizeObserver: ResizeObserver | null;
+  private readonly onMouseMove: (event: MouseEvent) => void;
+  private readonly onMouseLeave: () => void;
 
   constructor(canvas: HTMLCanvasElement, wrap: HTMLElement, callbacks: ChartCallbacks = {}) {
     this.canvas = canvas;
@@ -61,17 +79,19 @@ export class TimeSeriesChart {
     if (!ctx) throw new Error("2D canvas context unavailable");
     this.ctx = ctx;
 
-    canvas.addEventListener("mousemove", (event) => {
+    this.onMouseMove = (event: MouseEvent) => {
       const rect = canvas.getBoundingClientRect();
       this.hoverIndex = this.indexAt(event.clientX - rect.left, rect.width);
       this.draw();
       this.emitHover(event);
-    });
-    canvas.addEventListener("mouseleave", () => {
+    };
+    this.onMouseLeave = () => {
       this.hoverIndex = -1;
       this.callbacks.onHover?.(null, 0, 0);
       this.draw();
-    });
+    };
+    canvas.addEventListener("mousemove", this.onMouseMove);
+    canvas.addEventListener("mouseleave", this.onMouseLeave);
 
     this.resizeObserver = new ResizeObserver(() => this.draw());
     this.resizeObserver.observe(wrap);
@@ -80,6 +100,9 @@ export class TimeSeriesChart {
   destroy() {
     this.resizeObserver?.disconnect();
     this.resizeObserver = null;
+    this.canvas.removeEventListener("mousemove", this.onMouseMove);
+    this.canvas.removeEventListener("mouseleave", this.onMouseLeave);
+    this.hoverIndex = -1;
     this.callbacks.onHover?.(null, 0, 0);
   }
 
@@ -87,20 +110,25 @@ export class TimeSeriesChart {
     this.data = payload;
     this.unit = unit ?? "nanoseconds";
     this.hoverIndex = -1;
+    // The tooltip (or a hover readout above the chart) describes the previous
+    // payload; the bucket under the pointer may hold different numbers now.
+    this.callbacks.onHover?.(null, 0, 0);
     this.emitLegend();
     this.draw();
   }
 
-  /** Show/hide one series; the legend calls this. */
-  toggleSeries(name: string) {
-    if (this.hidden.has(name)) this.hidden.delete(name);
-    else this.hidden.add(name);
+  /** Show/hide one series; the legend calls this with the series key. */
+  toggleSeries(key: string) {
+    if (this.hidden.has(key)) this.hidden.delete(key);
+    else this.hidden.add(key);
+    this.hoverIndex = -1;
+    this.callbacks.onHover?.(null, 0, 0);
     this.emitLegend();
     this.draw();
   }
 
   private visible() {
-    return (this.data?.series ?? []).filter((s) => !this.hidden.has(s.service_name));
+    return (this.data?.series ?? []).filter((s) => !this.hidden.has(seriesKey(s)));
   }
 
   private seriesLabel(series: { service_name: string; labels?: Record<string, string> }) {
@@ -114,12 +142,15 @@ export class TimeSeriesChart {
   private emitLegend() {
     const rows = this.data?.series ?? [];
     this.callbacks.onLegend?.(
-      rows.map((series, i) => ({
-        name: series.service_name,
-        label: this.seriesLabel(series),
-        color: SERIES_PALETTE[i % SERIES_PALETTE.length],
-        hidden: this.hidden.has(series.service_name),
-      })),
+      rows.map((series, i) => {
+        const key = seriesKey(series);
+        return {
+          name: key,
+          label: this.seriesLabel(series),
+          color: SERIES_PALETTE[i % SERIES_PALETTE.length],
+          hidden: this.hidden.has(key),
+        };
+      }),
     );
   }
 
@@ -145,15 +176,16 @@ export class TimeSeriesChart {
       return;
     }
     const bucketNs = data.from_ns + this.hoverIndex * data.step_ns;
-    const rows = this.visible()
+    const positive = this.visible()
       .map((series) => ({
         label: this.seriesLabel(series),
         value: series.points[this.hoverIndex] ?? 0,
       }))
       .filter((row) => row.value > 0)
-      .sort((a, b) => b.value - a.value)
-      .slice(0, 8);
-    const total = rows.reduce((acc, row) => acc + row.value, 0);
+      .sort((a, b) => b.value - a.value);
+    // The total is the bucket's total, not the sum of the eight rows shown.
+    const total = positive.reduce((acc, row) => acc + row.value, 0);
+    const rows = positive.slice(0, 8);
     this.callbacks.onHover?.(
       {
         clock: formatClock(bucketNs),

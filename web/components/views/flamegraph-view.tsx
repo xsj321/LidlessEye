@@ -30,7 +30,7 @@ function CompareHeader() {
   const left = payload?.total_left ?? 0;
   const right = payload?.total_right ?? 0;
   // Profiles do not all count time: an allocation profile's totals are bytes.
-  const unit = payload?.unit ?? "ns";
+  const unit = payload?.unit ?? "nanoseconds";
   const delta = right - left;
   const ratio = left ? (delta / left) * 100 : null;
   const sign = delta > 0 ? "+" : delta < 0 ? "−" : "";

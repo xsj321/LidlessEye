@@ -212,6 +212,12 @@ export class Flamegraph {
   private readonly onMotionChange: (event: MediaQueryListEvent) => void;
   private readonly onWindowMouseUp: () => void;
   private readonly keyHandler: (event: KeyboardEvent) => void;
+  private readonly onCanvasMouseMove: (event: MouseEvent) => void;
+  private readonly onCanvasMouseDown: (event: MouseEvent) => void;
+  private readonly onCanvasClick: (event: MouseEvent) => void;
+  private readonly onCanvasDblClick: (event: MouseEvent) => void;
+  private readonly onCanvasMouseLeave: () => void;
+  private readonly onCanvasWheel: (event: WheelEvent) => void;
 
   constructor(
     canvas: HTMLCanvasElement,
@@ -266,6 +272,68 @@ export class Flamegraph {
       }
     };
 
+    this.onCanvasMouseMove = (event: MouseEvent) => {
+      const rect = canvas.getBoundingClientRect();
+      const cx = event.clientX - rect.left;
+      const cy = event.clientY - rect.top;
+      if (this.dragging) {
+        const dx = event.clientX - this.dragLastX;
+        this.dragLastX = event.clientX;
+        this.dragMoved += Math.abs(dx);
+        this.pan(dx);
+        return;
+      }
+      this.hover(cx, cy, event);
+    };
+
+    this.onCanvasMouseDown = (event: MouseEvent) => {
+      if (event.button !== 0) return;
+      this.dragging = true;
+      this.dragMoved = 0;
+      this.dragLastX = event.clientX;
+      canvas.style.cursor = "grabbing";
+      if (this.hovered !== -1) {
+        this.hovered = -1;
+        this.draw();
+      }
+    };
+
+    // Click selects and opens the details panel; double click zooms. Zooming
+    // on single click made the details impossible to reach, and the panel
+    // carries its own "Zoom in" action for anyone who expects it there.
+    this.onCanvasClick = (event: MouseEvent) => {
+      if (this.dragMoved > 4) return;
+      const rect = canvas.getBoundingClientRect();
+      const index = this.hitTest(event.clientX - rect.left, event.clientY - rect.top);
+      if (index > 0) this.select(index);
+      else this.clearSelection();
+    };
+
+    this.onCanvasDblClick = (event: MouseEvent) => {
+      const rect = canvas.getBoundingClientRect();
+      const index = this.hitTest(event.clientX - rect.left, event.clientY - rect.top);
+      if (index > 0) this.zoomTo(index);
+      else this.reset();
+    };
+
+    this.onCanvasMouseLeave = () => {
+      this.callbacks.onHover?.(null, 0, 0);
+      if (this.hovered !== -1) {
+        this.hovered = -1;
+        this.draw();
+      }
+    };
+
+    // Wheel events are passive by default in some browsers; preventDefault
+    // keeps the page still while zooming.
+    this.onCanvasWheel = (event: WheelEvent) => {
+      if (!this.n) return;
+      event.preventDefault();
+      const rect = canvas.getBoundingClientRect();
+      const cx = Math.min(Math.max(event.clientX - rect.left, 0), rect.width);
+      this.zoomAt(cx / rect.width, Math.exp(-event.deltaY * 0.0018));
+    };
+
     this.bindPointer();
     this.resizeObserver = new ResizeObserver(() => this.draw());
     this.resizeObserver.observe(this.scroll);
@@ -273,14 +341,24 @@ export class Flamegraph {
 
   private resizeObserver: ResizeObserver | null;
   private dragging = false;
+  private dragMoved = 0;
+  private dragLastX = 0;
 
   destroy() {
     this.cancelFrame();
     this.resizeObserver?.disconnect();
     this.resizeObserver = null;
+    this.canvas.removeEventListener("mousemove", this.onCanvasMouseMove);
+    this.canvas.removeEventListener("mousedown", this.onCanvasMouseDown);
+    this.canvas.removeEventListener("click", this.onCanvasClick);
+    this.canvas.removeEventListener("dblclick", this.onCanvasDblClick);
+    this.canvas.removeEventListener("mouseleave", this.onCanvasMouseLeave);
+    this.canvas.removeEventListener("wheel", this.onCanvasWheel);
     window.removeEventListener("mouseup", this.onWindowMouseUp);
     window.removeEventListener("keydown", this.keyHandler);
     this.motionQuery?.removeEventListener?.("change", this.onMotionChange);
+    this.dragging = false;
+    this.hovered = -1;
     this.callbacks.onHover?.(null, 0, 0);
   }
 
@@ -378,6 +456,10 @@ export class Flamegraph {
       this.selected = -1;
       this.callbacks.onSelectNode?.(null);
     }
+    this.hovered = -1;
+    // A new payload changes every frame's numbers, so a tooltip from the old
+    // data must not stay on screen.
+    this.callbacks.onHover?.(null, 0, 0);
     this.zoomAnim = null;
 
     // A diff payload carries two windows per node. The layout is driven by the
@@ -816,77 +898,14 @@ export class Flamegraph {
 
   private bindPointer() {
     const canvas = this.canvas;
-    let moved = 0;
-    let lastX = 0;
 
-    canvas.addEventListener("mousemove", (event) => {
-      const rect = canvas.getBoundingClientRect();
-      const cx = event.clientX - rect.left;
-      const cy = event.clientY - rect.top;
-      if (this.dragging) {
-        const dx = event.clientX - lastX;
-        lastX = event.clientX;
-        moved += Math.abs(dx);
-        this.pan(dx);
-        return;
-      }
-      this.hover(cx, cy, event);
-    });
-
-    canvas.addEventListener("mousedown", (event) => {
-      if (event.button !== 0) return;
-      this.dragging = true;
-      moved = 0;
-      lastX = event.clientX;
-      canvas.style.cursor = "grabbing";
-      if (this.hovered !== -1) {
-        this.hovered = -1;
-        this.draw();
-      }
-    });
-
+    canvas.addEventListener("mousemove", this.onCanvasMouseMove);
+    canvas.addEventListener("mousedown", this.onCanvasMouseDown);
     window.addEventListener("mouseup", this.onWindowMouseUp);
-
-    // Click selects and opens the details panel; double click zooms. Zooming
-    // on single click made the details impossible to reach, and the panel
-    // carries its own "Zoom in" action for anyone who expects it there.
-    canvas.addEventListener("click", (event) => {
-      if (moved > 4) return;
-      const rect = canvas.getBoundingClientRect();
-      const index = this.hitTest(event.clientX - rect.left, event.clientY - rect.top);
-      if (index > 0) this.select(index);
-      else this.clearSelection();
-    });
-
-    canvas.addEventListener("dblclick", (event) => {
-      const rect = canvas.getBoundingClientRect();
-      const index = this.hitTest(event.clientX - rect.left, event.clientY - rect.top);
-      if (index > 0) this.zoomTo(index);
-      else this.reset();
-    });
-
-    canvas.addEventListener("mouseleave", () => {
-      this.callbacks.onHover?.(null, 0, 0);
-      if (this.hovered !== -1) {
-        this.hovered = -1;
-        this.draw();
-      }
-    });
-
-    // Wheel events are passive by default in some browsers; preventDefault
-    // keeps the page still while zooming.
-    canvas.addEventListener(
-      "wheel",
-      (event) => {
-        if (!this.n) return;
-        event.preventDefault();
-        const rect = canvas.getBoundingClientRect();
-        const cx = Math.min(Math.max(event.clientX - rect.left, 0), rect.width);
-        this.zoomAt(cx / rect.width, Math.exp(-event.deltaY * 0.0018));
-      },
-      { passive: false },
-    );
-
+    canvas.addEventListener("click", this.onCanvasClick);
+    canvas.addEventListener("dblclick", this.onCanvasDblClick);
+    canvas.addEventListener("mouseleave", this.onCanvasMouseLeave);
+    canvas.addEventListener("wheel", this.onCanvasWheel, { passive: false });
     window.addEventListener("keydown", this.keyHandler);
   }
 

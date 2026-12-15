@@ -208,6 +208,137 @@ const ZH: Record<string, string> = {
   Net: "网络",
   DNS: "DNS",
   Profiling: "性能分析",
+  ClusterIP: "ClusterIP 服务",
+
+  // Settings: theme and flamegraph palette
+  Theme: "主题",
+  System: "跟随系统",
+  Dark: "深色",
+  Light: "浅色",
+  "Flamegraph palette": "火焰图配色",
+  "Cool (default)": "冷色（默认）",
+  Warm: "暖色",
+  Monochrome: "单色",
+  "High contrast": "高对比度",
+
+  // Time bar
+  "Point in time": "时间点",
+  "snapshot of the minute before": "前一分钟的快照",
+
+  // Service map: spotlight controls and empty states
+  "Fit the whole drawing in": "将整张图适配到视图",
+  "Spotlight the workloads": "突出显示工作负载",
+  "Spotlight the ClusterIP services": "突出显示 ClusterIP 服务",
+  "Spotlight the external destinations": "突出显示外部目标",
+  "Nothing to compare": "无内容可对比",
+  "Neither window has samples for this profile and filter.":
+    "两个时间窗口都没有该性能类型和筛选条件的采样。",
+  "Nothing in this range": "该时间范围内没有内容",
+  "No stacks matched the selected profile and filters.":
+    "没有调用栈匹配所选的性能类型和筛选条件。",
+
+  // Go heap directive (node panel)
+  "Go heap": "Go 堆",
+  "Go heap profiling": "Go 堆性能分析",
+  "Go heap: on": "Go 堆：开",
+  "Switch on": "开启",
+  "Switching on…": "正在开启…",
+  Cancel: "取消",
+  "Fold the neighbourhood": "折叠上下游",
+  "Show the neighbourhood": "显示上下游",
+  "Resize neighbourhood": "调整上下游面板大小",
+  "Read this workload's Go heap?": "读取此工作负载的 Go 堆？",
+  "Read this workload's Go heap out of the runtime, every flush":
+    "每次刷新时从运行时读取此工作负载的 Go 堆",
+  "Reading a Go heap asks the runtime for its profile on every flush. The target's scheduler stops for a few milliseconds while the buckets are read, and only Go processes are read.":
+    "读取 Go 堆会在每次刷新时向运行时请求其 profile。读取桶数据时目标进程的调度器会暂停几毫秒，并且只读取 Go 进程。",
+  "Nothing is injected and the process is not restarted: the runtime already samples allocations, and this reads that profile.":
+    "不会注入任何东西，也不会重启进程：运行时本身就在对分配进行采样，这里只是读取该 profile。",
+  "Each flush reads the profile once, so the switch costs the target one short pause per flush instead of a permanent hook.":
+    "每次刷新只读取一次 profile，因此开启该开关只会让目标在每次刷新时短暂停顿一下，而不会永久挂接。",
+  "Alloc and in-use bytes are the runtime's own numbers, scaled by its sampling rate; they are comparable between stacks, not exact totals.":
+    "分配字节数和在用字节数来自运行时自身的统计，并按采样率缩放；它们适合在调用栈之间比较，而不是精确总量。",
+  "It is off until it is switched on here, and only for this workload. The JVM and native readers were removed: they cost more than they were worth.":
+    "在开启之前它一直处于关闭状态，并且只对此工作负载生效。JVM 和原生读取器已被移除：它们的成本高于收益。",
+
+  // Memory view
+  Loading: "加载中",
+  "Heap profiles": "堆内存分析",
+  "Bytes, batches and sampling interval for every workload a heap reader reports on. Go heaps come from the runtime, userspace native allocations from the allocator reader. Bytes are an estimate from the reader's sampling interval, so compare workloads and stacks rather than treating them as exact counters.":
+    "每个堆读取器所报告工作负载的字节数、批次数和采样间隔。Go 堆来自运行时，用户态原生分配来自分配器读取器。字节数根据读取器的采样间隔估算，因此请比较工作负载和调用栈，而不要把它们当作精确计数。",
+  pods: "Pod",
+  processes: "进程",
+  "readers active": "个读取器活跃",
+  window: "时间窗口",
+  "Profiles (L1)": "分析数据（L1）",
+  "Filter workloads…": "筛选工作负载…",
+  "Filter workloads": "筛选工作负载",
+  "Previous page": "上一页",
+  Prev: "上一页",
+  "Next page": "下一页",
+  Next: "下一页",
+  Workload: "工作负载",
+  Requested: "请求字节",
+  "In use": "在用",
+  Batches: "批次数",
+  Sampling: "采样",
+  Reader: "读取器",
+  Semantics: "语义",
+  Capability: "能力",
+  Coverage: "覆盖率",
+  "Pod cgroup": "Pod cgroup",
+  State: "状态",
+  "Last sample": "最近采样",
+  saving: "保存中",
+  unknown: "未知",
+  runtime: "运行时",
+  "delta (this window)": "增量（本窗口）",
+  "cumulative (since start)": "累计（自启动以来）",
+  "not reported": "未报告",
+  "reader on": "读取器已开启",
+  "reader off": "读取器已关闭",
+  "Not sampled yet": "尚未采样",
+  "Process memory (L0)": "进程内存（L0）",
+  "No workload matches": "没有匹配的工作负载",
+  "No workload reports memory in this window. Switch the Go heap on for a Go workload with the switch above, or from the service map, and its heap will show up here.":
+    "该时间范围内没有工作负载报告内存。请用上方的开关或从服务地图为 Go 工作负载开启 Go 堆，其堆数据就会显示在这里。",
+  "Coverage is reported by the reader inside the target pod: the dynamic processes it found, how many it is attached to, and why it left the rest alone. A workload that is switched on but attached to nothing shows up here instead of hiding behind a plausible number.":
+    "覆盖率由目标 Pod 内的读取器报告：它发现的动态进程、已附加到多少个进程，以及为何未处理其余进程。已开启但未附加任何进程的工作负载会显示在这里，而不是隐藏在一个看似合理的数字背后。",
+  native: "原生",
+  "Not enough samples yet.": "采样点还不够。",
+  points: "个点",
+  peak: "峰值",
+  "solid RSS, dashed PSS, faint cgroup": "实线 RSS，虚线 PSS，淡线 cgroup",
+  "The JVM heap dump was removed; only Go heaps are read.":
+    "JVM 堆转储已被移除；现在只读取 Go 堆。",
+  "Read this workload's Go heap from the runtime. Go workloads only.":
+    "从运行时读取此工作负载的 Go 堆。仅支持 Go 工作负载。",
+  "Loading processes…": "正在加载进程…",
+  "This workload's pods have not reported per-process memory yet.":
+    "此工作负载的 Pod 尚未报告按进程的内存数据。",
+  "Could not load per-process memory": "无法加载按进程的内存数据",
+  "smaller processes not listed": "个更小的进程未列出",
+  Process: "进程",
+  "Private dirty": "私有脏页",
+
+  // Labels view
+  "Filter values…": "筛选值…",
+  "Filter label values": "筛选标签值",
+  value: "个值",
+  values: "个值",
+  for: "属于",
+  "Click a value to add it to the selector.": "点击一个值即可将其添加到筛选器。",
+  "No labels in this window.": "该时间范围内没有标签。",
+  "No labels in this window": "该时间范围内没有标签",
+  Value: "值",
+  Total: "总数",
+  Filter: "筛选",
+  "No values.": "没有值。",
+
+  // Charts
+  "View data table": "查看数据表",
+  Time: "时间",
+  Item: "项目",
 };
 
 /** Translate one source string; unknown keys fall back to the English source. */

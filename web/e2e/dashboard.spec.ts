@@ -479,6 +479,59 @@ test.describe("service map sheet", () => {
     ).toHaveCount(2);
   });
 
+  test("panning the neighbourhood moves the drawing without remounting it", async ({ page }) => {
+    await mockApi(page);
+    await openMap(page, "shop/a");
+
+    const neighbourhood = page.locator('[data-testid="map-neighborhood"]');
+    const surface = neighbourhood.locator("[data-zoom]");
+    const cards = neighbourhood.locator('[data-testid="map-neighborhood-self"][data-pod-uid]');
+    await expect(cards).toHaveCount(2);
+    // Zoom in first: a fitted drawing has no room to move inside the clipped
+    // viewport, so confine() would correctly leave it where it is.
+    const initialZoom = await surface.getAttribute("data-zoom");
+    await neighbourhood.locator('[data-testid="map-neighborhood-zoom-in"]').click();
+    await neighbourhood.locator('[data-testid="map-neighborhood-zoom-in"]').click();
+    await expect(surface).not.toHaveAttribute("data-zoom", initialZoom ?? "");
+    // A stable marker on the card node: React throws away DOM nodes if a
+    // refresh swaps the drawing for a spinner and back, which is the flicker
+    // this test guards against.
+    await cards.first().evaluate((el) => {
+      (el as HTMLElement & { __stable?: boolean }).__stable = true;
+    });
+
+    const box = await surface.boundingBox();
+    expect(box).not.toBeNull();
+    if (!box) return;
+    const before = await cards.first().boundingBox();
+    expect(before).not.toBeNull();
+    if (!before) return;
+
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width / 2 + 48, box.y + box.height / 2 + 24, {
+      steps: 6,
+    });
+    await expect(surface).toHaveAttribute("data-map-panning", "on");
+    const during = await cards.first().boundingBox();
+    expect(during).not.toBeNull();
+    if (!during) return;
+    expect(during.x - before.x).toBeGreaterThan(20);
+    expect(
+      await cards.first().evaluate((el) => (el as HTMLElement & { __stable?: boolean }).__stable),
+    ).toBe(true);
+
+    await page.mouse.up();
+    await expect(surface).not.toHaveAttribute("data-map-panning", "on");
+    const after = await cards.first().boundingBox();
+    expect(after).not.toBeNull();
+    if (!after) return;
+    expect(Math.abs(after.x - during.x)).toBeLessThan(1);
+    expect(
+      await cards.first().evaluate((el) => (el as HTMLElement & { __stable?: boolean }).__stable),
+    ).toBe(true);
+  });
+
   test("a tall caller column draws every peer, not just the first six", async ({ page }) => {
     // The old layout cut each column at six peers and pushed the rest into a
     // "+n more" line, so a busy workload's callers never got a card at all.

@@ -85,6 +85,8 @@ export interface NeighborhoodProps {
   onSelect: (id: string) => void;
   /** The drawer uses this to choose a width that fits the drawing at scale 1. */
   onPreferredWidth?: (width: number) => void;
+  /** Called when a pan begins or ends, so the parent can freeze its inputs. */
+  onInteractionChange?: (panning: boolean) => void;
 }
 
 function clamp(value: number, low: number, high: number): number {
@@ -198,8 +200,8 @@ function groupPeers(edges: ServiceMapEdge[], peerOf: (edge: ServiceMapEdge) => s
  * answers "who talks to whom", and three stacked curves to the same row would
  * only make the rate unreadable. Every protocol name survives in the label,
  * though — that is the part the payload sniffer added and the port guess could
- * not know. RTT is weighted by connections, so a busy slow edge is not
- * averaged away by an idle fast one.
+ * not know. RTT is weighted by sample count (the edge's mean times its closed
+ * connections), so a busy slow edge is not averaged away by a busy fast one.
  */
 function fold(
   edges: ServiceMapEdge[],
@@ -214,6 +216,7 @@ function fold(
   let rx = 0;
   let rttWeighted = 0;
   let rttWeight = 0;
+  let rttSamples = 0;
   const protocols = new Set<string>();
   for (const edge of edges) {
     const count = edge.connections ?? 0;
@@ -221,9 +224,12 @@ function fold(
     retransmits += edge.retransmits ?? 0;
     tx += edge.tx_bytes ?? 0;
     rx += edge.rx_bytes ?? 0;
-    const weight = Math.max(count, 1);
-    rttWeighted += (edge.rtt_us ?? 0) * weight;
-    rttWeight += (edge.rtt_us ?? 0) > 0 ? weight : 0;
+    const samples = edge.rtt_samples ?? 0;
+    if (samples > 0) {
+      rttWeighted += (edge.rtt_us ?? 0) * samples;
+      rttWeight += samples;
+      rttSamples += samples;
+    }
     for (const name of (edge.protocol || "tcp").split("+").filter(Boolean)) {
       protocols.add(name);
     }
@@ -240,6 +246,7 @@ function fold(
     tx_bytes: tx,
     rx_bytes: rx,
     rtt_us: rttWeight > 0 ? Math.round(rttWeighted / rttWeight) : 0,
+    rtt_samples: rttSamples,
   };
 }
 
@@ -250,9 +257,13 @@ export function Neighborhood({
   windowSec,
   onSelect,
   onPreferredWidth,
+  onInteractionChange,
 }: NeighborhoodProps) {
   const [available, setAvailable] = useState(0);
   const [view, setView] = useState({ x: 0, y: 0, k: 1 });
+  // Only changes once per drag (not per pointer move), so cards can drop their
+  // hover/transition work while the pointer is panning the surface.
+  const [panning, setPanning] = useState(false);
   const viewport = useRef<HTMLDivElement | null>(null);
   const observer = useRef<ResizeObserver | null>(null);
   const attach = useCallback((element: HTMLDivElement | null) => {
@@ -875,6 +886,28 @@ export function Neighborhood({
     reportWidth(layout.width + 64);
   }, [layout.width, reportWidth]);
 
+  // Stable card props. `rows` used to be rebuilt on every render, which
+  // defeated NeighborCard's memo and re-rendered every card on each pointer
+  // move — the other half of the drag flicker.
+  const cardRows = useMemo(() => {
+    const out = new Map<string, NeighborContainer[]>();
+    for (const slot of layout.slots) {
+      const info = containers.get(slot.key);
+      const rows: NeighborContainer[] = (info?.names ?? []).map((name) => ({
+        name,
+        rate: windowSec > 0 ? Math.max(0, perRow.get(rowId(slot.key, name)) ?? 0) / windowSec : 0,
+        ports: usedPorts.get(rowId(slot.key, name)) ?? {},
+      }));
+      if (info?.extra) {
+        rows.push({ name: `+${info.extra} more containers`, rate: 0, more: true });
+      }
+      out.set(slot.key, rows);
+    }
+    return out;
+  }, [layout.slots, containers, windowSec, perRow, usedPorts, rowId]);
+
+  const cardObstacles = useMemo(() => [...layout.cards.values()], [layout.cards]);
+
   const viewHeight = clamp(Math.round(layout.height), MIN_VIEW_HEIGHT, MAX_VIEW_HEIGHT);
 
   // Panning and zooming are clamped to the drawing: when a curve's far end is
@@ -992,6 +1025,8 @@ export function Neighborhood({
       // A few pixels of slop keeps a shaky click a click.
       if (Math.abs(dx) + Math.abs(dy) < 4) return;
       state.moved = true;
+      setPanning(true);
+      onInteractionChange?.(true);
       try {
         event.currentTarget.setPointerCapture(event.pointerId);
       } catch {
@@ -1001,14 +1036,16 @@ export function Neighborhood({
     setView((previous) => confine(previous.k, state.vx + dx, state.vy + dy));
   };
   const onPointerUp = () => {
+    const wasPanning = drag.current?.moved ?? false;
     drag.current = null;
+    setPanning(false);
+    if (wasPanning) onInteractionChange?.(false);
   };
 
   let cpuMax = 1;
   for (const slot of layout.slots) cpuMax = Math.max(cpuMax, nodes.get(slot.id)?.cpu_ns ?? 0);
 
   const overflowing = layout.height * view.k > viewHeight + 1;
-  const rate = (connections: number) => (windowSec > 0 ? Math.max(0, connections) / windowSec : 0);
 
   return (
     <div ref={attach} data-testid="map-neighborhood" data-layout-width={layout.width}>
@@ -1059,20 +1096,23 @@ export function Neighborhood({
           className="relative cursor-grab touch-none overflow-clip rounded-md border bg-background/30 select-none active:cursor-grabbing"
           style={{ height: viewHeight }}
           data-zoom={view.k.toFixed(3)}
+          data-map-panning={panning ? "on" : undefined}
           draggable={false}
           onDragStart={(event) => event.preventDefault()}
           onPointerDown={onPointerDown}
           onPointerMove={onPointerMove}
           onPointerUp={onPointerUp}
           onPointerCancel={onPointerUp}
+          onLostPointerCapture={onPointerUp}
           onWheel={(event: ReactWheelEvent<HTMLDivElement>) => event.preventDefault()}
         >
           <div
-            className="absolute left-0 top-0 origin-top-left"
+            className={`absolute left-0 top-0 origin-top-left ${panning ? "pointer-events-none" : ""}`}
             style={{
               width: layout.width,
               height: layout.height,
               transform: `translate(${view.x}px, ${view.y}px) scale(${view.k})`,
+              willChange: "transform",
             }}
           >
             {/* Upstream and downstream are captioned once, above the cards,
@@ -1113,7 +1153,7 @@ export function Neighborhood({
               boxes={layout.anchors}
               // Container ports are edge endpoints, not obstacles: a label
               // only has to clear the card that owns them.
-              avoid={[...layout.cards.values()]}
+              avoid={cardObstacles}
               // A hop now ends on a container row, which is a few pixels
               // inside the card border. Behind the card that terminal stretch
               // would be covered by the card's translucent fill, so the curves
@@ -1132,21 +1172,12 @@ export function Neighborhood({
               const peer = nodes.get(slot.id);
               const box = layout.cards.get(slot.key);
               if (!peer || !box) return null;
-              const info = containers.get(slot.key);
-              const rows: NeighborContainer[] = (info?.names ?? []).map((name) => ({
-                name,
-                rate: rate(perRow.get(rowId(slot.key, name)) ?? 0),
-                ports: usedPorts.get(rowId(slot.key, name)) ?? {},
-              }));
-              if (info?.extra) {
-                rows.push({ name: `+${info.extra} more containers`, rate: 0, more: true });
-              }
               return (
                 <NeighborCard
                   key={slot.key}
                   node={peer}
                   box={box}
-                  containers={rows}
+                  containers={cardRows.get(slot.key) ?? []}
                   cardPorts={usedCardPorts.get(slot.key)}
                   cpu={peer.cpu_ns ?? 0}
                   cpuMax={cpuMax}

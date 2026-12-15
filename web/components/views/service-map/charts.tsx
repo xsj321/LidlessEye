@@ -27,6 +27,7 @@ import {
 } from "echarts/components";
 import { CanvasRenderer } from "echarts/renderers";
 import type { EChartsCoreOption } from "echarts/core";
+import { useT } from "@/lib/i18n";
 
 echarts.use([LineChart, BarChart, GridComponent, TooltipComponent, LegendComponent, MarkLineComponent, CanvasRenderer]);
 
@@ -44,12 +45,18 @@ export function Chart({
   testId,
   label,
   describedBy,
+  signature: extraSignature,
 }: {
   option: EChartsCoreOption;
   height: number;
   testId?: string;
   label?: string;
   describedBy?: string;
+  /**
+   * A serialisable key for the parts JSON cannot see (formatter functions).
+   * When omitted only the option is compared.
+   */
+  signature?: string;
 }) {
   const element = useRef<HTMLDivElement | null>(null);
   const instance = useRef<echarts.ECharts | null>(null);
@@ -58,10 +65,10 @@ export function Chart({
   // whether the numbers changed. Setting the same option again restarts the
   // entry animation, and a line chart that redraws itself from zero ten times a
   // second is the flicker an operator sees when a node opens. The signature is
-  // what actually differs. Formatters are functions and do not serialise; they
-  // close over the same `format` prop for the life of the chart, so dropping
-  // them from the signature cannot hide a real change.
-  const signature = useRef<string>("");
+  // what actually differs. Formatters are functions and do not serialise, so
+  // callers pass a probe of their formatter's output in `signature`; a unit or
+  // profile change that only touches a closure still redraws.
+  const lastSignature = useRef<string>("");
 
   useEffect(() => {
     const node = element.current;
@@ -74,18 +81,18 @@ export function Chart({
       observer.disconnect();
       chart.dispose();
       instance.current = null;
-      signature.current = "";
+      lastSignature.current = "";
     };
   }, []);
 
   useEffect(() => {
     const chart = instance.current;
     if (!chart) return;
-    const next = JSON.stringify(option);
-    if (next === signature.current) return;
-    signature.current = next;
+    const next = `${JSON.stringify(option)}|${extraSignature ?? ""}`;
+    if (next === lastSignature.current) return;
+    lastSignature.current = next;
     chart.setOption(option, { notMerge: true });
-  }, [option]);
+  }, [option, extraSignature]);
 
   return (
     <div
@@ -115,11 +122,12 @@ function DataTable({
   rows: string[][];
   testId?: string;
 }) {
+  const t = useT();
   if (!rows.length) return null;
   return (
     <details className="mt-1 text-[10px] text-muted-foreground" data-testid={testId ? `${testId}-table` : undefined}>
       <summary className="w-fit cursor-pointer rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
-        View data table
+        {t("View data table")}
       </summary>
       <div className="mt-1 max-h-32 overflow-auto rounded border">
         <table className="w-full border-collapse text-left font-mono text-[9px]">
@@ -134,7 +142,7 @@ function DataTable({
           </thead>
           <tbody>
             {rows.map((row, index) => (
-              <tr key={row[0] ?? index} className="border-b last:border-0">
+              <tr key={index} className="border-b last:border-0">
                 {row.map((cell, cellIndex) => (
                   <td key={cellIndex} className="px-1.5 py-0.5">
                     {cell}
@@ -153,6 +161,34 @@ function clock(ms: number): string {
   const date = new Date(ms);
   const pad = (value: number) => String(value).padStart(2, "0");
   return `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+}
+
+/** Escape text that is interpolated into the rich HTML tooltips. */
+export function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+const FORMAT_PROBES = [0, 1, 2, 10, 1024, 90_000];
+
+/**
+ * A serialisable fingerprint of a formatter. The functions live in the chart
+ * option but JSON.stringify drops them, so charts probe the formatter instead:
+ * a closure change (a profile unit, a suffix) changes the probe output and
+ * therefore the signature.
+ */
+export function formatSignature(format: (value: number) => string): string {
+  return FORMAT_PROBES.map((value) => {
+    try {
+      return format(value);
+    } catch {
+      return "?";
+    }
+  }).join("\u0001");
 }
 
 export interface ChartSeries {
@@ -215,8 +251,10 @@ export function TimeChart({
   testId,
   description,
 }: TimeChartOptions) {
+  const t = useT();
   const descriptionId = useId();
   const label = description ?? `Time series with ${series.length} series over the selected window`;
+  const formatKey = formatSignature(format);
   const option: EChartsCoreOption = {
     backgroundColor: "transparent",
     animationDuration: 320,
@@ -234,10 +272,13 @@ export function TimeChart({
         ];
         for (const row of rows) {
           const value = row.value?.[1];
+          const name = escapeHtml(String(row.seriesName ?? ""));
+          const swatch = escapeHtml(String(row.color ?? "transparent"));
+          const shown = value === undefined ? "–" : escapeHtml(format(value));
           lines.push(
             `<div style="display:flex;gap:8px;justify-content:space-between">` +
-              `<span><span style="display:inline-block;width:7px;height:7px;border-radius:2px;background:${row.color};margin-right:5px"></span>${row.seriesName}</span>` +
-              `<span style="font-family:ui-monospace,monospace">${value === undefined ? "–" : format(value)}</span></div>`,
+              `<span><span style="display:inline-block;width:7px;height:7px;border-radius:2px;background:${swatch};margin-right:5px"></span>${name}</span>` +
+              `<span style="font-family:ui-monospace,monospace">${shown}</span></div>`,
           );
         }
         return lines.join("");
@@ -312,10 +353,24 @@ export function TimeChart({
     })),
   };
 
-  const tableRows = series[0]?.points.map(([time], index) => [
+  // Series can be sparse and do not have to share timestamps (or even be in
+  // the same order). Indexing one series with another's position put a value
+  // under the wrong clock time; merge by timestamp instead.
+  const times = new Set<number>();
+  for (const entry of series) {
+    for (const [time] of entry.points) times.add(time);
+  }
+  const sortedTimes = [...times].sort((a, b) => a - b);
+  const byTime = series.map(
+    (entry) => new Map(entry.points.map(([time, value]) => [time, value])),
+  );
+  const tableRows = sortedTimes.map((time) => [
     clock(time),
-    ...series.map((entry) => (entry.points[index] ? format(entry.points[index][1]) : "—")),
-  ]) ?? [];
+    ...byTime.map((lookup) => {
+      const value = lookup.get(time);
+      return value === undefined ? "—" : format(value);
+    }),
+  ]);
 
   return (
     <>
@@ -328,9 +383,10 @@ export function TimeChart({
         testId={testId}
         label={label}
         describedBy={descriptionId}
+        signature={formatKey}
       />
       <DataTable
-        columns={["Time", ...series.map((entry) => entry.name)]}
+        columns={[t("Time"), ...series.map((entry) => entry.name)]}
         rows={tableRows}
         testId={testId}
       />
@@ -359,11 +415,13 @@ export function RankingChart({
   limit = 8,
   description,
 }: BarChartOptions) {
+  const t = useT();
   const descriptionId = useId();
   const shown = items.slice(0, limit);
   const label =
     description ??
     `Ranking of ${shown.length} items, largest first`;
+  const formatKey = formatSignature(format);
   const option: EChartsCoreOption = {
     backgroundColor: "transparent",
     animationDuration: 320,
@@ -373,7 +431,7 @@ export function RankingChart({
       ...tooltipBase(),
       formatter: (params: unknown) => {
         const row = params as { name?: string; value?: number };
-        return `${row.name ?? ""}<br/><b>${format(row.value ?? 0)}</b>`;
+        return `${escapeHtml(String(row.name ?? ""))}<br/><b>${escapeHtml(format(row.value ?? 0))}</b>`;
       },
     },
     xAxis: { type: "value", show: false },
@@ -412,9 +470,10 @@ export function RankingChart({
         testId={testId}
         label={label}
         describedBy={descriptionId}
+        signature={formatKey}
       />
       <DataTable
-        columns={["Item", "Value"]}
+        columns={[t("Item"), t("Value")]}
         rows={shown.map((item) => [item.name, format(item.value)])}
         testId={testId}
       />

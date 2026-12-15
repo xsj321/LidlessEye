@@ -374,19 +374,27 @@ export function ServiceGraph({
   // Tabbing through sixty cards is a legitimate way to read a map, and with
   // `overflow: clip` the browser can no longer scroll a focused card into view.
   // Pan to it instead — the same thing a click on the card would have done.
+  // Keep the viewport in a ref for callbacks that should not change identity
+  // on every pan frame. Reading state directly here made `ensureVisible` a new
+  // function on each pointer move, which defeated NodeCard's memo and
+  // re-rendered every card while dragging.
+  const viewRef = useRef(view);
+  viewRef.current = view;
+
   const ensureVisible = useCallback(
     (id: string) => {
       const box = boxes.get(id);
       if (!box || !size.width || !size.height) return;
-      const left = -view.x / view.k;
-      const top = -view.y / view.k;
-      const right = left + usableWidth / view.k;
-      const bottom = top + usableHeight / view.k;
+      const { x, y, k } = viewRef.current;
+      const left = -x / k;
+      const top = -y / k;
+      const right = left + usableWidth / k;
+      const bottom = top + usableHeight / k;
       const cx = box.x + box.w / 2;
       const cy = box.y + box.h / 2;
       if (cx < left || cx > right || cy < top || cy > bottom) centerOnBox(box);
     },
-    [boxes, view.x, view.y, view.k, size.width, size.height, usableWidth, usableHeight, centerOnBox],
+    [boxes, size.width, size.height, usableWidth, usableHeight, centerOnBox],
   );
 
   const cpuMax = useMemo(

@@ -1,9 +1,10 @@
 import { expect, test } from "@playwright/test";
 
 import type { ServiceMapEdge, ServiceMapNode, ServiceMapPayload } from "../types";
-import { buildTopology, ids } from "./adapter";
+import { buildTopology, edgeMetrics, ids, nodeMetrics } from "./adapter";
 import { diffTopology, hasStructuralChange } from "./diff";
 import { projectMain, projectNeighbor } from "./projections";
+import { renderableMain } from "./render";
 import { TopologyStore } from "./store";
 
 function node(partial: Partial<ServiceMapNode> & { id: string }): ServiceMapNode {
@@ -35,7 +36,7 @@ function edge(partial: Partial<ServiceMapEdge> & { client: string; server: strin
     retransmits: 0,
     tx_bytes: 0,
     rx_bytes: 0,
-    rtt_us_sum: 0,
+    rtt_us: 0,
     rtt_samples: 0,
     host: "",
     sql: "",
@@ -465,4 +466,123 @@ test("a structure-preserving refresh takes the metric path", () => {
   expect(store.update).not.toBeNull();
   expect(hasStructuralChange(store.update!)).toBe(true);
   expect(store.update!.structural.addedNodes.length + store.update!.structural.removedNodes.length).toBeGreaterThan(0);
+});
+
+test("a zero-edge node that disappears forces a structural update", () => {
+  const store = new TopologyStore();
+  const base = payload(
+    [
+      A,
+      B,
+      node({ id: "shop/quiet", namespace: "shop", workload: "quiet", kind: "workload" }),
+    ],
+    [edge({ client: "shop/a", server: "shop/b", protocol: "tcp", connections: 3 })],
+  );
+  const first = store.apply(base);
+
+  // The node is connected to nothing, so no edge row mentions it; only the
+  // wire node list does. Dropping it must still be reported as structural.
+  const next = structuredClone(base);
+  next.nodes = next.nodes.filter((candidate) => candidate.id !== "shop/quiet");
+  const after = store.apply(next);
+
+  expect(after).not.toBe(first);
+  expect(store.update).not.toBeNull();
+  expect(hasStructuralChange(store.update!)).toBe(true);
+  expect(store.update!.structural.removedNodes).toContain(ids.workload("shop/quiet"));
+});
+
+test("a metrics-only refresh copies the payload's truncated flag", () => {
+  const store = new TopologyStore();
+  const base = payload(
+    [A, B],
+    [edge({ client: "shop/a", server: "shop/b", protocol: "tcp", connections: 1 })],
+  );
+  const first = store.apply(base);
+  expect(first.truncated).toBe(false);
+
+  const next = structuredClone(base);
+  next.truncated = true;
+  next.edges[0].connections = 2;
+  const after = store.apply(next);
+
+  expect(after).toBe(first);
+  expect(after.truncated).toBe(true);
+  expect(store.update).not.toBeNull();
+  expect(hasStructuralChange(store.update!)).toBe(false);
+});
+
+test("reported zeros survive the wire adapter and render as zero RTT", () => {
+  const wireNode = node({
+    id: "shop/zero",
+    namespace: "shop",
+    workload: "zero",
+    kind: "workload",
+    connections: 0,
+    retransmits: 0,
+    rx_bytes: 0,
+    tx_bytes: 0,
+    cpu_ns: 0,
+    pods: 0,
+    ready: 0,
+  });
+  expect(nodeMetrics(wireNode)).toEqual({
+    connections: 0,
+    retransmits: 0,
+    rxBytes: 0,
+    txBytes: 0,
+    cpuNs: 0,
+    pods: 0,
+    ready: 0,
+  });
+
+  const wireEdge = edge({
+    client: "shop/zero",
+    server: "shop/b",
+    protocol: "tcp",
+    connections: 0,
+    retransmits: 0,
+    tx_bytes: 0,
+    rx_bytes: 0,
+    rtt_us: 0,
+    rtt_samples: 0,
+  });
+  expect(edgeMetrics(wireEdge)).toEqual({
+    connections: 0,
+    retransmits: 0,
+    txBytes: 0,
+    rxBytes: 0,
+    rttUs: null,
+    rttSamples: 0,
+  });
+
+  // A node with no reported fields stays absent rather than becoming zero.
+  const bare = buildTopology(
+    payload([{ id: "shop/bare", namespace: "shop", workload: "bare" } as ServiceMapNode], []),
+  );
+  const bareMetrics = bare.nodes.get(ids.workload("shop/bare"))?.metrics;
+  expect(bareMetrics?.connections).toBeUndefined();
+  expect(bareMetrics?.pods).toBeUndefined();
+
+  // The renderer puts the mean RTT on the field the API and panels read.
+  const topology = buildTopology(
+    payload(
+      [node({ id: "shop/a", namespace: "shop", workload: "a", pods: 0, ready: 0 }), B],
+      [
+        edge({
+          client: "shop/a",
+          server: "shop/b",
+          protocol: "tcp",
+          connections: 4,
+          rtt_us: 37,
+          rtt_samples: 2,
+        }),
+      ],
+    ),
+  );
+  const rendered = renderableMain(projectMain(topology));
+  const renderedEdge = rendered.edges[0] as ServiceMapEdge & { rtt_us_sum?: number };
+  expect(renderedEdge.rtt_us).toBe(37);
+  expect(renderedEdge.rtt_samples).toBe(2);
+  expect(renderedEdge.rtt_us_sum).toBeUndefined();
 });
