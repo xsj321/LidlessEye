@@ -282,6 +282,59 @@ fn normalize_legacy_dictionary_bounds(catalog: &mut Catalog) -> bool {
     changed
 }
 
+/// Repair a manifest that a previous crashed or competing process left with
+/// duplicate entries. Each file id maps to one path, so two entries naming the
+/// same path cannot both describe the file on disk. Prefer the entry whose
+/// recorded byte size matches the local file (that is the content actually
+/// present), then the one with the newer time range.
+fn sanitize_catalog(catalog: &mut Catalog, root: &Path, mode: StorageMode) -> bool {
+    let mut changed = false;
+    let mut max_id = 0u64;
+    for entries in catalog.tables.values_mut() {
+        let before = entries.len();
+        entries.retain(|entry| entry.path.starts_with("s3://") || root.join(&entry.path).exists());
+        if entries.len() != before {
+            changed = true;
+        }
+        let mut kept: Vec<FileEntry> = Vec::with_capacity(entries.len());
+        for entry in entries.drain(..) {
+            if let Some(existing) = kept
+                .iter_mut()
+                .find(|existing| existing.id == entry.id || existing.path == entry.path)
+            {
+                let local_old = std::fs::metadata(root.join(&existing.path))
+                    .map(|meta| meta.len() == existing.bytes)
+                    .unwrap_or(false);
+                let local_new = std::fs::metadata(root.join(&entry.path))
+                    .map(|meta| meta.len() == entry.bytes)
+                    .unwrap_or(false);
+                let replace = if mode == StorageMode::S3 {
+                    entry.max_ns >= existing.max_ns
+                } else if local_new != local_old {
+                    local_new
+                } else {
+                    entry.max_ns >= existing.max_ns
+                };
+                if replace {
+                    *existing = entry;
+                }
+                changed = true;
+            } else {
+                kept.push(entry);
+            }
+        }
+        for entry in &kept {
+            max_id = max_id.max(entry.id);
+        }
+        *entries = kept;
+    }
+    if catalog.next_file <= max_id {
+        catalog.next_file = max_id.saturating_add(1);
+        changed = true;
+    }
+    changed
+}
+
 pub(crate) struct NativeState {
     root: PathBuf,
     manifest: PathBuf,
@@ -340,13 +393,12 @@ impl NativeState {
         }
         // Drop entries whose files disappeared. Unlike the old directory walk
         // this never mounts or lists a whole archive: the manifest is the index.
-        for entries in catalog.tables.values_mut() {
-            entries
-                .retain(|entry| entry.path.starts_with("s3://") || root.join(&entry.path).exists());
-        }
+        // Also repair duplicate ids/paths left by an interrupted writer before
+        // the next allocation can collide with an existing parquet file.
         if catalog.next_file == 0 {
             catalog.next_file = 1;
         }
+        sanitize_catalog(&mut catalog, root, mode);
         normalize_legacy_dictionary_bounds(&mut catalog);
         catalog.save(&manifest)?;
         let cache = if mode == StorageMode::S3 {
@@ -850,6 +902,9 @@ impl NativeState {
             }
             return Ok(());
         }
+        // Hold the publication lock across read, repair and assignment, so a
+        // writer cannot publish a newer manifest between our read and save.
+        let _publish = self.publish_lock.lock();
         let bytes = match std::fs::read(&self.manifest) {
             Ok(bytes) => bytes,
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -864,10 +919,10 @@ impl NativeState {
                 self.manifest.display()
             )));
         }
-        if normalize_legacy_dictionary_bounds(&mut catalog) {
+        let repaired = sanitize_catalog(&mut catalog, &self.root, self.mode);
+        if normalize_legacy_dictionary_bounds(&mut catalog) || repaired {
             catalog.save(&self.manifest)?;
         }
-        let _publish = self.publish_lock.lock();
         *self.catalog.lock() = catalog;
         Ok(())
     }
@@ -901,7 +956,8 @@ impl NativeState {
         match remote_catalog {
             Ok(mut catalog) if catalog.version == MANIFEST_VERSION => {
                 self.remote_manifest_blocked.store(false, Ordering::Release);
-                if normalize_legacy_dictionary_bounds(&mut catalog) {
+                let repaired = sanitize_catalog(&mut catalog, &self.root, self.mode);
+                if normalize_legacy_dictionary_bounds(&mut catalog) || repaired {
                     *self.catalog.lock() = catalog.clone();
                     self.publish(&catalog, Some(conn))?;
                 } else {
@@ -1193,11 +1249,10 @@ impl NativeState {
                         // placed into an hour; leave them alone.
                         continue;
                     }
+                    // Group by the start hour. Legacy `final-*.parquet` archives
+                    // cover the hour plus a few seconds of the next one; skipping
+                    // cross-hour entries left those files uncompacted forever.
                     let bucket = entry.min_ns / HOUR_NS;
-                    let bucket_end = bucket.saturating_add(1).saturating_mul(HOUR_NS);
-                    if entry.max_ns > bucket_end {
-                        continue;
-                    }
                     groups.entry(bucket).or_default().push(entry);
                 }
             }
@@ -1232,7 +1287,7 @@ impl NativeState {
                     .collect();
                 let relation = parquet_relation(table, &paths);
                 let opts = "(FORMAT PARQUET, COMPRESSION ZSTD, ROW_GROUP_SIZE 122880)";
-                let rows: u64 = group.iter().map(|entry| entry.rows).sum();
+                let expected_rows: u64 = group.iter().map(|entry| entry.rows).sum();
 
                 let write_result = (|| -> Result<(u64, String, u64)> {
                     // Merge locally first. This gives every compaction mode the
@@ -1253,10 +1308,8 @@ impl NativeState {
                         .map_err(|err| {
                             Error::Db(format!("verifying compacted local {table}: {err}"))
                         })?;
+                    let actual_rows = actual.max(0) as u64;
                     let bytes = std::fs::metadata(&tmp).map(|meta| meta.len()).unwrap_or(0);
-                    if actual.max(0) as u64 != rows {
-                        return Ok((actual.max(0) as u64, rel.clone(), bytes));
-                    }
                     if rel.starts_with("s3://") {
                         let remote = esc(&rel);
                         conn.execute_batch(&format!(
@@ -1273,8 +1326,14 @@ impl NativeState {
                             .map_err(|err| {
                                 Error::Db(format!("verifying compacted S3 {table}: {err}"))
                             })?;
+                        if remote_count.max(0) as u64 != actual_rows {
+                            return Err(Error::Db(format!(
+                                "compacted S3 {table} row count mismatch ({} != {actual_rows})",
+                                remote_count.max(0)
+                            )));
+                        }
                         self.cache_uploaded(&rel, &tmp);
-                        Ok((remote_count.max(0) as u64, rel.clone(), bytes))
+                        Ok((actual_rows, rel.clone(), bytes))
                     } else {
                         let target = self.root.join(&rel);
                         if let Some(parent) = target.parent() {
@@ -1284,7 +1343,7 @@ impl NativeState {
                             let _ = std::fs::remove_file(&target);
                         }
                         std::fs::rename(&tmp, &target)?;
-                        Ok((actual.max(0) as u64, rel.clone(), bytes))
+                        Ok((actual_rows, rel.clone(), bytes))
                     }
                 })();
 
@@ -1292,15 +1351,23 @@ impl NativeState {
                     Ok(value) => value,
                     Err(err) => {
                         let _ = std::fs::remove_file(&tmp);
-                        return Err(err);
+                        eprintln!("warning: compaction skipped {table}: {err}");
+                        continue;
                     }
                 };
-                if actual_rows != rows {
-                    let _ = std::fs::remove_file(&tmp);
-                    return Err(Error::Db(format!(
-                        "compacted {table} row count mismatch ({actual_rows} != {rows})"
-                    )));
+                let _ = std::fs::remove_file(&tmp);
+                if actual_rows != expected_rows {
+                    // A competing writer may have published a replacement for
+                    // one of the source paths, or a pre-0.5.11 manifest may
+                    // still describe stale metadata for the file on disk. The
+                    // merged file is authoritative for the rows it contains;
+                    // record the actual count instead of wedging compaction.
+                    eprintln!(
+                        "warning: compacted {table} row count differs from manifest ({actual_rows} != {expected_rows}); using actual"
+                    );
                 }
+                let is_s3 = path.starts_with("s3://");
+                let cleanup_path = path.clone();
                 let new_entry = FileEntry {
                     id: new_id,
                     path,
@@ -1308,14 +1375,26 @@ impl NativeState {
                     max_ns: group.iter().map(|entry| entry.max_ns).max().unwrap_or(0),
                     min_id: group.iter().map(|entry| entry.min_id).min().unwrap_or(0),
                     max_id: group.iter().map(|entry| entry.max_id).max().unwrap_or(0),
-                    rows,
+                    rows: actual_rows,
                     bytes,
                     batch_count: group.iter().map(|entry| entry.batch_count).sum(),
                     total_value: group.iter().map(|entry| entry.total_value).sum(),
                     logical_bytes: group.iter().map(|entry| entry.logical_bytes).sum(),
                 };
                 let removed_ids: Vec<u64> = group.iter().map(|entry| entry.id).collect();
-                self.replace_files_on(Some(conn), table, &removed_ids, Some(new_entry))?;
+                if let Err(err) =
+                    self.replace_files_on(Some(conn), table, &removed_ids, Some(new_entry))
+                {
+                    eprintln!("warning: compaction could not publish {table}: {err}");
+                    if is_s3 {
+                        if let Some(s3) = &self.s3 {
+                            let _ = crate::s3::delete_uri(s3, &cleanup_path);
+                        }
+                    } else {
+                        let _ = std::fs::remove_file(self.root.join(&cleanup_path));
+                    }
+                    continue;
+                }
                 stats.files_merged += removed_ids.len();
                 stats.files_written += 1;
                 stats.bytes_reclaimed = stats
@@ -1463,6 +1542,49 @@ mod tests {
         );
         assert!(!normalize_legacy_dictionary_bounds(&mut catalog));
         assert_eq!(catalog.tables["frames"][0].max_ns, u64::MAX);
+    }
+
+    #[test]
+    fn duplicate_manifest_entries_are_repaired() {
+        let root = std::env::temp_dir().join(format!(
+            "lidlesseye-native-duplicates-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let rel = "parquet/samples/00000000000000000042.parquet";
+        let path = root.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, b"actual-file-bytes").unwrap();
+        let entry = |rows: u64, bytes: u64| FileEntry {
+            id: 42,
+            path: rel.into(),
+            min_ns: 100,
+            max_ns: 200,
+            min_id: 1,
+            max_id: 2,
+            rows,
+            bytes,
+            batch_count: 0,
+            total_value: 0,
+            logical_bytes: 0,
+        };
+        let mut catalog = Catalog {
+            next_file: 7,
+            ..Catalog::default()
+        };
+        catalog
+            .tables
+            .insert("samples".into(), vec![entry(5, 1), entry(9, 17)]);
+        assert!(sanitize_catalog(&mut catalog, &root, StorageMode::Disk));
+        let entries = &catalog.tables["samples"];
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].rows, 9);
+        assert_eq!(entries[0].bytes, 17);
+        assert!(catalog.next_file >= 43);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

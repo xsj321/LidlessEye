@@ -1,3 +1,10 @@
+## [0.5.11] - 2026-12-16
+
+### Fixed
+- Storage manifests are repaired on open and reload: duplicate file ids/paths left by an earlier writer with a stale `next_file` are deduplicated, missing local files are dropped, and `next_file` is advanced past the highest surviving id so new files can no longer overwrite existing parquet paths.
+- Compaction no longer aborts on a stale manifest row count from older files; it records the actual merged row count and continues with the remaining groups/tables, so one bad group cannot wedge compaction and leave the ingest path slow.
+- Compaction now includes legacy hour archives whose time range crosses into the next hour, instead of skipping them forever.
+
 ## [0.5.10] - 2026-12-16
 
 ### Fixed
