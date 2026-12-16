@@ -513,12 +513,23 @@ pub fn start(cfg: PublisherConfig) -> Result<(PublisherHandle, tokio::task::Join
                 }
                 let batch = std::mem::take(&mut buffer);
                 let count = batch.len();
+                let nodes: usize = batch.iter().map(|b| b.nodes.len()).sum();
+                let edges: usize = batch.iter().map(|b| b.edges.len()).sum();
+                let sql: usize = batch.iter().map(|b| b.sql_events.len()).sum();
                 let mut attempt = 0u32;
                 let started = tokio::time::Instant::now();
                 loop {
+                    let upload_started = tokio::time::Instant::now();
                     match post_service_map(&client, &map_url, &batch).await {
                         Ok(()) => {
-                            tracing::debug!(windows = count, "uploaded service map");
+                            tracing::debug!(
+                                windows = count,
+                                nodes,
+                                edges,
+                                sql,
+                                upload_ms = upload_started.elapsed().as_millis(),
+                                "uploaded service map"
+                            );
                             break;
                         }
                         Err(err) => {
@@ -650,12 +661,20 @@ pub fn start(cfg: PublisherConfig) -> Result<(PublisherHandle, tokio::task::Join
             // failures for up to `UPLOAD_RETRY_BUDGET` so a restart does not
             // punch a hole in every profile, while keeping one batch from
             // owning the uploader forever.
+            let samples: usize = batch.iter().map(|r| r.stacks.len()).sum();
             let mut attempt = 0u32;
             let started = tokio::time::Instant::now();
             loop {
+                let upload_started = tokio::time::Instant::now();
                 match post_batch_with(&client, &url, &batch, Some(&batch_id)).await {
                     Ok(()) => {
-                        tracing::debug!(reports = count, "uploaded reports");
+                        tracing::debug!(
+                            reports = count,
+                            samples,
+                            batch = %batch_id,
+                            upload_ms = upload_started.elapsed().as_millis(),
+                            "uploaded reports"
+                        );
                         break;
                     }
                     Err(err) => {

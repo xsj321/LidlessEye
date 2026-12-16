@@ -1,3 +1,8 @@
+## [0.5.13] - 2026-12-16
+
+### Added
+- Added structured debug logs around the ingest, storage and query hot paths for future performance tuning: queue waits/coalescing, staging transaction and Parquet write timings, manifest save/publish/compaction timings, scan chunk/read-slot/query timings, server request ingest/ServiceMap timings, and agent upload timings. Enable with `RUST_LOG=lidlesseye=debug,lidlesseye_core=debug`; slow occurrences remain visible at the default `info` level.
+
 ## [0.5.12] - 2026-12-16
 
 ### Fixed

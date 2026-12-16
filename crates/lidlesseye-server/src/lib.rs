@@ -372,6 +372,12 @@ impl QueryGuard {
         // The tag has to go in *inside* the blocking closure: `spawn_blocking`
         // picks an arbitrary worker, and setting it here would tag the async
         // caller's thread, which the scan never runs on.
+        debug!(
+            stage = "query_start",
+            query_id = id,
+            slot = slot.as_deref().unwrap_or("-"),
+            "blocking query started"
+        );
         let started = Instant::now();
         let result =
             tokio::task::spawn_blocking(move || lidlesseye_core::queryid::scope(id, query)).await;
@@ -384,6 +390,16 @@ impl QueryGuard {
             info!(
                 stage = "query_exec",
                 elapsed_ms = elapsed.as_millis(),
+                query_id = id,
+                slot = slot.as_deref().unwrap_or("-"),
+                "blocking query finished"
+            );
+        } else {
+            debug!(
+                stage = "query_exec",
+                elapsed_ms = elapsed.as_millis(),
+                query_id = id,
+                slot = slot.as_deref().unwrap_or("-"),
                 "blocking query finished"
             );
         }
@@ -438,7 +454,15 @@ impl AppState {
             );
         }
         match outcome {
-            Ok(Ok(permit)) => Ok(Some(permit)),
+            Ok(Ok(permit)) => {
+                debug!(
+                    stage = "read_slot_acquired",
+                    wait_ms = waited.as_millis(),
+                    available = semaphore.available_permits(),
+                    "acquired a query read slot"
+                );
+                Ok(Some(permit))
+            }
             Ok(Err(_)) => Err(ApiError::new(
                 axum::http::StatusCode::SERVICE_UNAVAILABLE,
                 "server is shutting down",
@@ -526,7 +550,10 @@ impl AppState {
 
         let metrics = self.inner.metrics.clone();
         let samples: u64 = reports.iter().map(|r| r.stacks.len() as u64).sum();
+        let report_count = reports.len();
+        let ingest_started = Instant::now();
         let result = tokio::task::spawn_blocking(move || -> Result<_, ApiError> {
+            let blocking_started = Instant::now();
             // Enforce the per-tenant series limit before writing anything, so a
             // rejected batch leaves no partial state behind. This lives in the
             // blocking task with the writes: `contains_series` is one query per
@@ -558,10 +585,26 @@ impl AppState {
                     Err(err) => errors.push(err.to_string()),
                 }
             }
+            debug!(
+                stage = "ingest_append",
+                reports = report_count,
+                samples,
+                accepted = metas.len(),
+                rejected = errors.len(),
+                elapsed_ms = blocking_started.elapsed().as_millis(),
+                "append finished"
+            );
             Ok((metas, errors))
         })
         .await
         .map_err(|err| ApiError::internal(format!("ingest task failed: {err}")))??;
+        debug!(
+            stage = "ingest_committed",
+            reports = report_count,
+            samples,
+            elapsed_ms = ingest_started.elapsed().as_millis(),
+            "ingest task finished"
+        );
 
         let (metas, errors) = result;
         if !metas.is_empty() {
@@ -611,10 +654,17 @@ impl AppState {
             return Err(ApiError::forbidden("server is read-only"));
         }
         let store = self.writable_tenant_async(tenant).await?;
+        let started = Instant::now();
         tokio::task::spawn_blocking(move || store.append_servicemap(&batch))
             .await
             .map_err(|err| ApiError::internal(format!("service map task failed: {err}")))?
-            .map_err(ApiError::from)
+            .map_err(ApiError::from)?;
+        debug!(
+            stage = "embed_servicemap",
+            elapsed_ms = started.elapsed().as_millis(),
+            "embedded service map written"
+        );
+        Ok(())
     }
 }
 

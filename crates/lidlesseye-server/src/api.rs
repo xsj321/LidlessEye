@@ -1055,15 +1055,35 @@ pub async fn servicemap_ingest(
         edges += batch.edges.len();
         sql += batch.sql_events.len();
     }
+    let started = std::time::Instant::now();
     let result = tokio::task::spawn_blocking(move || -> lidlesseye_core::Result<()> {
+        let blocking_started = std::time::Instant::now();
         for batch in &batches {
             store.append_servicemap(batch)?;
         }
+        tracing::debug!(
+            stage = "servicemap_append",
+            batches = accepted,
+            nodes,
+            edges,
+            sql,
+            elapsed_ms = blocking_started.elapsed().as_millis(),
+            "service map batches appended"
+        );
         Ok(())
     })
     .await
     .map_err(|err| ApiError::internal(format!("ingest task failed: {err}")))?;
     result.map_err(ApiError::from)?;
+    tracing::debug!(
+        stage = "servicemap_ingest",
+        batches = accepted,
+        nodes,
+        edges,
+        sql,
+        elapsed_ms = started.elapsed().as_millis(),
+        "service map ingest finished"
+    );
     Ok(Json(json!({
         "accepted": accepted,
         "nodes": nodes,

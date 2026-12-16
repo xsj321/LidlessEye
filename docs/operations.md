@@ -161,6 +161,27 @@ writes; RTO is `TTL + TICK` (about 10-13 s) for lease takeover.
 | Spool files accumulating on a node | Server unreachable | They drain automatically; 720 files are kept, oldest dropped first |
 | `no memory profile in this window` for a Go service | The reader collects `alloc_space` only on allocation; an idle process allocates nothing | Look at a wider window, or at `alloc_space_total` once Sprint 10's split lands |
 
+### Debugging slow writes and queries
+
+Slow operations stay at the default `info` level, while the full stage-by-stage
+breakdown is logged at `debug`. Enable it on a server or agent with
+`RUST_LOG=lidlesseye=debug,lidlesseye_core=debug` (for a Helm install, add that
+environment variable to the server or agent container). Useful stage names:
+
+* `write_queue`, `write_coalesce`, `append_stage`, `servicemap_stage`, `parquet_write`:
+  writer queue wait, coalescing, DuckDB staging/transaction, per-table COPY and
+  verification timings.
+* `manifest_save`, `manifest_publish`, `compact_pass`, `compact_group`,
+  `compact_publish`: manifest serialisation/upload/lock time and per-table or
+  per-group compaction time and row counts.
+* `span`, `span_chunks`, `scan_chunk`, `scan_stream`, `query_batches`,
+  `read_conn_wait`: manifest span lookup, reader-pool wait, chunked scan
+  timings, dictionary fallbacks and batch metadata reads.
+* `query_start`, `query_exec`, `read_slot_wait`, `read_slot_acquired`: HTTP
+  query guard, supersede slot and server read-slot queueing.
+* `ingest_append`, `ingest_committed`, `servicemap_append`, `servicemap_ingest`,
+  and the agent's `upload_ms` fields: end-to-end ingest and upload timings.
+
 ## 7. Capacity
 
 * Retention is by whole hour files, so the PVC must hold the high-water mark of

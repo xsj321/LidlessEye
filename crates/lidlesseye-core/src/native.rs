@@ -87,15 +87,34 @@ impl Default for Catalog {
 
 impl Catalog {
     fn save(&self, path: &Path) -> Result<()> {
+        let started = Instant::now();
         // The manifest is rewritten on every commit. Pretty printing roughly
         // doubles its size and makes both the write and every concurrent read
         // pay for whitespace that no one consumes.
         let bytes = serde_json::to_vec(self)
             .map_err(|err| Error::Db(format!("encoding the storage manifest: {err}")))?;
+        let json_bytes = bytes.len();
+        let files: usize = self.tables.values().map(Vec::len).sum();
+        let file_bytes: u64 = self
+            .tables
+            .values()
+            .flatten()
+            .map(|entry| entry.bytes)
+            .sum();
         let tmp = path.with_extension("json.tmp");
         std::fs::write(&tmp, bytes)?;
         // `rename` replaces the destination atomically on both Unix and Windows.
         std::fs::rename(&tmp, path)?;
+        tracing::debug!(
+            stage = "manifest_save",
+            path = %path.display(),
+            tables = self.tables.len(),
+            files,
+            file_bytes,
+            json_bytes,
+            elapsed_ms = started.elapsed().as_millis() as u64,
+            "wrote storage manifest"
+        );
         Ok(())
     }
 }
@@ -635,9 +654,17 @@ impl NativeState {
                 .map(|entry| entry.path.clone())
                 .collect()
         };
+        let selected = raw_paths.len();
         let mut paths: Vec<String> = raw_paths.iter().map(|path| self.resolve(path)).collect();
         paths.sort();
         paths.dedup();
+        tracing::debug!(
+            stage = "span",
+            table,
+            entries = selected,
+            mounted = paths.len(),
+            "selected parquet files for query span"
+        );
         parquet_relation(table, &paths)
     }
 
@@ -656,6 +683,7 @@ impl NativeState {
         until_ns: u64,
         max_rows: u64,
     ) -> Vec<(String, u64, u64)> {
+        let started = Instant::now();
         let mut selected: Vec<FileEntry> = {
             let catalog = self.catalog.lock();
             let Some(entries) = catalog.tables.get(table) else {
@@ -668,6 +696,8 @@ impl NativeState {
                 .collect()
         };
         selected.sort_by(|a, b| a.min_ns.cmp(&b.min_ns).then_with(|| a.path.cmp(&b.path)));
+        let selected_files = selected.len();
+        let selected_rows: u64 = selected.iter().map(|entry| entry.rows).sum();
         let mut out = Vec::new();
         let mut paths: Vec<String> = Vec::new();
         let mut rows = 0u64;
@@ -713,6 +743,15 @@ impl NativeState {
             &mut chunk_min,
             &mut chunk_max,
             &mut rows,
+        );
+        tracing::debug!(
+            stage = "span_chunks",
+            table,
+            files = selected_files,
+            rows = selected_rows,
+            chunks = out.len(),
+            elapsed_ms = started.elapsed().as_millis() as u64,
+            "split parquet span into chunks"
         );
         out
     }
@@ -847,8 +886,10 @@ impl NativeState {
         conn: Option<&Connection>,
         pending: Vec<CompactionPending>,
     ) -> Result<Vec<CompactionStat>> {
+        let started = Instant::now();
         let _publish = self.publish_lock.lock();
         let mut catalog = self.catalog.lock().clone();
+        let pending_groups = pending.len();
         let mut stats = Vec::new();
         let mut removed_entries = Vec::new();
         let mut new_entries = Vec::new();
@@ -895,6 +936,15 @@ impl NativeState {
         for entry in &removed_entries {
             self.retire_entry(entry);
         }
+        tracing::debug!(
+            stage = "compact_publish",
+            groups = pending_groups,
+            published = stats.len(),
+            removed = removed_entries.len(),
+            new_files = new_entries.len(),
+            elapsed_ms = started.elapsed().as_millis() as u64,
+            "published compacted parquet files"
+        );
         Ok(stats)
     }
 
@@ -910,6 +960,15 @@ impl NativeState {
 
     /// Persist a candidate catalog. Remote publish happens first.
     fn publish(&self, candidate: &Catalog, conn: Option<&Connection>) -> Result<()> {
+        let started = Instant::now();
+        let files: usize = candidate.tables.values().map(Vec::len).sum();
+        let file_bytes: u64 = candidate
+            .tables
+            .values()
+            .flatten()
+            .map(|entry| entry.bytes)
+            .sum();
+        let mut upload_ms = 0u64;
         if self.mode == StorageMode::S3 {
             if self.remote_manifest_blocked.load(Ordering::Acquire) {
                 return Err(Error::Db(
@@ -919,15 +978,33 @@ impl NativeState {
             let conn = conn.ok_or_else(|| {
                 Error::Db("S3 manifest publication requires a DuckDB connection".into())
             })?;
+            let upload_started = Instant::now();
             self.upload_manifest(conn, candidate)?;
+            upload_ms = upload_started.elapsed().as_millis() as u64;
         }
         // Persist the local copy before swapping the in-memory catalog. Both
         // steps happen outside the catalog lock: readers hold it to resolve
         // query spans, and a full manifest rewrite must not stall them. The
         // caller holds `publish_lock`, so there is only one writer here.
+        let save_started = Instant::now();
         candidate.save(&self.manifest)?;
+        let save_ms = save_started.elapsed().as_millis() as u64;
+        let lock_started = Instant::now();
         let mut catalog = self.catalog.lock();
         *catalog = candidate.clone();
+        let catalog_lock_ms = lock_started.elapsed().as_millis() as u64;
+        tracing::debug!(
+            stage = "manifest_publish",
+            mode = ?self.mode,
+            tables = candidate.tables.len(),
+            files,
+            file_bytes,
+            upload_ms,
+            save_ms,
+            catalog_lock_ms,
+            elapsed_ms = started.elapsed().as_millis() as u64,
+            "published storage manifest"
+        );
         Ok(())
     }
 
@@ -1272,8 +1349,10 @@ impl NativeState {
         const MAX_GROUP_FILES: usize = 512;
 
         let mut pending: Vec<CompactionPending> = Vec::new();
+        let pass_started = Instant::now();
         for def in parquet::TABLES {
             let table = def.name;
+            let table_started = Instant::now();
             let entries: Vec<FileEntry> = self
                 .catalog
                 .lock()
@@ -1281,6 +1360,7 @@ impl NativeState {
                 .get(table)
                 .cloned()
                 .unwrap_or_default();
+            let entry_count = entries.len();
             let time_table = matches!(
                 table,
                 "batches"
@@ -1315,6 +1395,7 @@ impl NativeState {
                 }
             }
 
+            let group_count = groups.len();
             let mut merged_here = 0usize;
             for (_bucket, group) in groups {
                 if merged_here >= MAX_GROUPS_PER_TABLE {
@@ -1346,6 +1427,8 @@ impl NativeState {
                 let relation = parquet_relation(table, &paths);
                 let opts = "(FORMAT PARQUET, COMPRESSION ZSTD, ROW_GROUP_SIZE 122880)";
                 let expected_rows: u64 = group.iter().map(|entry| entry.rows).sum();
+                let group_started = Instant::now();
+                let group_files = group.len();
 
                 let write_result = (|| -> Result<(u64, String, u64)> {
                     // Merge locally first. This gives every compaction mode the
@@ -1409,7 +1492,14 @@ impl NativeState {
                     Ok(value) => value,
                     Err(err) => {
                         let _ = std::fs::remove_file(&tmp);
-                        eprintln!("warning: compaction skipped {table}: {err}");
+                        tracing::warn!(
+                            stage = "compact",
+                            table,
+                            files = group_files,
+                            error = %err,
+                            elapsed_ms = group_started.elapsed().as_millis() as u64,
+                            "compaction skipped group"
+                        );
                         continue;
                     }
                 };
@@ -1420,10 +1510,26 @@ impl NativeState {
                     // still describe stale metadata for the file on disk. The
                     // merged file is authoritative for the rows it contains;
                     // record the actual count instead of wedging compaction.
-                    eprintln!(
-                        "warning: compacted {table} row count differs from manifest ({actual_rows} != {expected_rows}); using actual"
+                    tracing::warn!(
+                        stage = "compact",
+                        table,
+                        files = group_files,
+                        expected_rows,
+                        actual_rows,
+                        "compacted group row count differs from manifest; using actual"
                     );
                 }
+                tracing::debug!(
+                    stage = "compact_group",
+                    table,
+                    files = group_files,
+                    expected_rows,
+                    actual_rows,
+                    group_bytes,
+                    new_bytes = bytes,
+                    elapsed_ms = group_started.elapsed().as_millis() as u64,
+                    "compacted parquet group"
+                );
                 let new_entry = FileEntry {
                     id: new_id,
                     path,
@@ -1446,8 +1552,27 @@ impl NativeState {
                 });
                 merged_here += 1;
             }
+            if group_count > 0 || entry_count > 0 {
+                tracing::debug!(
+                    stage = "compact_table",
+                    table,
+                    entries = entry_count,
+                    groups = group_count,
+                    merged = merged_here,
+                    elapsed_ms = table_started.elapsed().as_millis() as u64,
+                    "scanned table for compaction"
+                );
+            }
         }
+        let pending_groups = pending.len();
         let published = self.publish_compaction(Some(conn), pending)?;
+        tracing::debug!(
+            stage = "compact_pass",
+            pending_groups,
+            published = published.len(),
+            elapsed_ms = pass_started.elapsed().as_millis() as u64,
+            "finished compaction pass"
+        );
         for stat in published {
             stats.files_merged += stat.removed;
             stats.files_written += 1;

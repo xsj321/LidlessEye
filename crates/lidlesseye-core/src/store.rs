@@ -827,13 +827,33 @@ const CONVERT_SEGMENTS_PER_PASS: usize = 8;
 impl WriterHandle {
     /// Queue a job, waiting for room at most [`WRITE_QUEUE_WAIT`].
     fn submit(&self, mut job: WriteJob) -> Result<()> {
-        let deadline = Instant::now() + WRITE_QUEUE_WAIT;
+        let kind = job.kind();
+        let queued_at = Instant::now();
+        let mut full_attempts = 0u64;
+        let deadline = queued_at + WRITE_QUEUE_WAIT;
         loop {
             match self.tx.try_send(job) {
-                Ok(()) => return Ok(()),
+                Ok(()) => {
+                    let wait_ms = queued_at.elapsed().as_millis() as u64;
+                    if full_attempts > 0 || wait_ms >= 50 {
+                        debug!(
+                            stage = "write_queue",
+                            kind, full_attempts, wait_ms, "write job waited for queue space"
+                        );
+                    }
+                    return Ok(());
+                }
                 Err(TrySendError::Full(back)) => {
                     job = back;
+                    full_attempts = full_attempts.saturating_add(1);
                     if Instant::now() >= deadline {
+                        warn!(
+                            stage = "write_queue",
+                            kind,
+                            full_attempts,
+                            wait_ms = queued_at.elapsed().as_millis() as u64,
+                            "write queue stayed full"
+                        );
                         return Err(Error::Busy(format!(
                             "the write queue was full for {}s; the disk cannot keep up with \
                              ingest. Retry the report",
@@ -843,6 +863,7 @@ impl WriterHandle {
                     std::thread::sleep(std::time::Duration::from_millis(2));
                 }
                 Err(TrySendError::Disconnected(_)) => {
+                    warn!(stage = "write_queue", kind, "writer thread is gone");
                     return Err(Error::Db("the store's writer thread has stopped".into()));
                 }
             }
@@ -922,6 +943,7 @@ fn writer_loop(store: Weak<Store>, jobs: Receiver<WriteJob>) {
                         Err(std::sync::mpsc::TryRecvError::Disconnected) => break,
                     }
                 }
+                let queued_jobs = queued.len();
                 let mut reports: Vec<Report> = Vec::with_capacity(report_count);
                 let mut replies: Vec<(AppendReply, usize)> = Vec::with_capacity(queued.len());
                 for job in queued {
@@ -942,6 +964,7 @@ fn writer_loop(store: Weak<Store>, jobs: Receiver<WriteJob>) {
                     }
                 }
                 let total = reports.len();
+                let coalesced_started = Instant::now();
                 let results =
                     run_guarded(|| Ok(store.append_many_now(&reports))).unwrap_or_else(|err| {
                         let message = err.to_string();
@@ -964,6 +987,14 @@ fn writer_loop(store: Weak<Store>, jobs: Receiver<WriteJob>) {
                         }
                     }
                 }
+                debug!(
+                    stage = "write_coalesce",
+                    kind = "append",
+                    queued_jobs,
+                    reports = total,
+                    elapsed_ms = coalesced_started.elapsed().as_millis() as u64,
+                    "drained coalesced append jobs"
+                );
             }
             job @ WriteJob::ServiceMap { .. } => {
                 let mut queued = vec![job];
@@ -978,6 +1009,7 @@ fn writer_loop(store: Weak<Store>, jobs: Receiver<WriteJob>) {
                         Err(std::sync::mpsc::TryRecvError::Disconnected) => break,
                     }
                 }
+                let queued_jobs = queued.len();
                 let mut batches = Vec::with_capacity(queued.len());
                 let mut replies = Vec::with_capacity(queued.len());
                 for job in queued {
@@ -989,6 +1021,7 @@ fn writer_loop(store: Weak<Store>, jobs: Receiver<WriteJob>) {
                         _ => unreachable!(),
                     }
                 }
+                let coalesced_started = Instant::now();
                 let result = run_guarded(|| store.append_servicemaps_now(&batches));
                 let message = result.as_ref().err().map(ToString::to_string);
                 for reply in replies {
@@ -997,6 +1030,14 @@ fn writer_loop(store: Weak<Store>, jobs: Receiver<WriteJob>) {
                         None => Ok(()),
                     });
                 }
+                debug!(
+                    stage = "write_coalesce",
+                    kind = "servicemap",
+                    queued_jobs,
+                    windows = batches.len(),
+                    elapsed_ms = coalesced_started.elapsed().as_millis() as u64,
+                    "drained coalesced service map jobs"
+                );
             }
             WriteJob::Exclusive(task) => {
                 let store = &*store;
@@ -1014,6 +1055,13 @@ fn writer_loop(store: Weak<Store>, jobs: Receiver<WriteJob>) {
                 kind,
                 elapsed_ms = elapsed.as_millis() as u64,
                 "slow write job"
+            );
+        } else {
+            debug!(
+                stage = "write_job",
+                kind,
+                elapsed_ms = elapsed.as_millis() as u64,
+                "write job finished"
             );
         }
     }
@@ -1340,6 +1388,14 @@ impl ReaderPool {
             self.waits.fetch_add(1, Ordering::Relaxed);
             self.wait_nanos.fetch_add(nanos, Ordering::Relaxed);
             self.max_wait_nanos.fetch_max(nanos, Ordering::Relaxed);
+            debug!(
+                stage = "read_conn_wait",
+                wait_ms = waited.as_millis() as u64,
+                free = self.free.lock().len(),
+                slots = self.slots.len(),
+                acquired = idx,
+                "waited for a pooled read connection"
+            );
         }
         idx
     }
@@ -2040,6 +2096,17 @@ impl Store {
                 elapsed_ms = elapsed.as_millis() as u64,
                 "slow batch read"
             );
+        } else {
+            debug!(
+                stage = "query_batches",
+                span_ms,
+                prepare_ms,
+                query_ms,
+                rows_ms = rows_started.elapsed().as_millis() as u64,
+                rows = out.len(),
+                elapsed_ms = elapsed.as_millis() as u64,
+                "batch read"
+            );
         }
         Ok(out)
     }
@@ -2161,6 +2228,7 @@ impl Store {
     /// conversion of N segments can proceed in parallel instead of queueing on
     /// one writer.
     fn append_many_on(&self, conn: &Connection, reports: &[Report]) -> Vec<Result<Arc<BatchMeta>>> {
+        let started = Instant::now();
         // Clear a transaction left aborted by an earlier failure before any
         // staging DDL runs; otherwise DuckDB refuses every statement.
         let _ = conn.execute_batch("ROLLBACK");
@@ -2174,6 +2242,7 @@ impl Store {
         let mut out: Vec<Option<Result<Arc<BatchMeta>>>> =
             (0..reports.len()).map(|_| None).collect();
         let mut prepared: Vec<PreparedBatch<'_>> = Vec::with_capacity(reports.len());
+        let prepare_started = Instant::now();
 
         for (index, report) in reports.iter().enumerate() {
             if let Err(err) = report.validate() {
@@ -2211,11 +2280,28 @@ impl Store {
             }
         }
 
+        let prepare_ms = prepare_started.elapsed().as_millis() as u64;
         if !prepared.is_empty() {
+            let mut frames_rows = 0usize;
+            let mut stack_rows = 0usize;
+            let mut stack_frame_rows = 0usize;
+            let mut sample_rows = 0usize;
+            for batch in &prepared {
+                frames_rows += batch.rows.frames.len();
+                stack_rows += batch.rows.stacks.len();
+                sample_rows += batch.rows.samples.len();
+                for frames in batch.rows.stacks.iter().map(|(_, frames)| frames) {
+                    stack_frame_rows += frames.len();
+                }
+            }
             #[cfg(test)]
             self.commits
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let written = (|| -> Result<Vec<Arc<BatchMeta>>> {
+                let mut rows_append_ms = 0u64;
+                let mut staging_flush_ms = 0u64;
+                let mut files_written = 0usize;
+                let tx_started = Instant::now();
                 // Stage rows are transient. Every row goes to Parquet before
                 // the manifest names the new file; the DuckDB staging tables
                 // are emptied and never hold a second copy of the history.
@@ -2223,6 +2309,7 @@ impl Store {
                     conn,
                     "COMMIT",
                     |conn| -> Result<Vec<(&'static str, crate::native::FileEntry)>> {
+                        let rows_started = Instant::now();
                         conn.execute_batch(
                             "DELETE FROM stage_frames; DELETE FROM stage_stacks; \
                              DELETE FROM stage_stack_frames; DELETE FROM stage_batches; \
@@ -2316,9 +2403,16 @@ impl Store {
                             }
                             appender.flush().map_err(db_err)?;
                         }
-                        self.flush_prepared_staging(conn, &prepared)
+                        rows_append_ms = rows_started.elapsed().as_millis() as u64;
+                        let flush_started = Instant::now();
+                        let entries = self.flush_prepared_staging(conn, &prepared)?;
+                        staging_flush_ms = flush_started.elapsed().as_millis() as u64;
+                        files_written = entries.len();
+                        Ok(entries)
                     },
                 )?;
+                let tx_ms = tx_started.elapsed().as_millis() as u64;
+                let commit_started = Instant::now();
                 {
                     let ids = self.ids.lock();
                     self.native.commit_batch_on(
@@ -2329,6 +2423,24 @@ impl Store {
                         ids.next_batch,
                     )?;
                 }
+                let commit_ms = commit_started.elapsed().as_millis() as u64;
+                debug!(
+                    stage = "append_stage",
+                    reports = reports.len(),
+                    prepared = prepared.len(),
+                    frames_rows,
+                    stack_rows,
+                    stack_frame_rows,
+                    sample_rows,
+                    files_written,
+                    prepare_ms,
+                    rows_append_ms,
+                    staging_flush_ms,
+                    tx_ms,
+                    commit_ms,
+                    elapsed_ms = started.elapsed().as_millis() as u64,
+                    "append transaction stages"
+                );
                 if let Some(agg) = self.agg.lock().as_mut() {
                     for batch in &prepared {
                         agg.add(
@@ -2475,6 +2587,7 @@ impl Store {
         min_id: u64,
         max_id: u64,
     ) -> Result<Option<crate::native::FileEntry>> {
+        let started = Instant::now();
         let count: i64 = conn
             .query_row(&format!("SELECT COUNT(*) FROM stage_{table}"), [], |row| {
                 row.get(0)
@@ -2492,12 +2605,18 @@ impl Store {
         let tmp_sql = tmp.to_string_lossy().replace('\\', "/");
         let esc = |s: &str| s.replace('\'', "''");
         let opts = "(FORMAT PARQUET, COMPRESSION ZSTD, ROW_GROUP_SIZE 122880)";
+        let mut copy_ms = 0u64;
+        let mut verify_ms = 0u64;
+        let mut transfer_ms = 0u64;
         let result = (|| -> Result<crate::native::FileEntry> {
+            let copy_started = Instant::now();
             conn.execute_batch(&format!(
                 "COPY (SELECT * FROM stage_{table}) TO '{}' {opts}",
                 esc(&tmp_sql)
             ))
             .map_err(db_err)?;
+            copy_ms = copy_started.elapsed().as_millis() as u64;
+            let verify_started = Instant::now();
             let staged: i64 = conn
                 .query_row(
                     &format!("SELECT COUNT(*) FROM read_parquet('{}')", esc(&tmp_sql)),
@@ -2510,6 +2629,8 @@ impl Store {
                     "stage {table} row count changed while writing Parquet ({staged} != {count})"
                 )));
             }
+            verify_ms = verify_started.elapsed().as_millis() as u64;
+            let transfer_started = Instant::now();
             let bytes = std::fs::metadata(&tmp)?.len();
             let path = if rel.starts_with("s3://") {
                 let remote = esc(&rel);
@@ -2546,6 +2667,7 @@ impl Store {
                 std::fs::rename(&tmp, &target)?;
                 rel.clone()
             };
+            transfer_ms = transfer_started.elapsed().as_millis() as u64;
             Ok(crate::native::FileEntry {
                 id,
                 path,
@@ -2565,11 +2687,36 @@ impl Store {
         }
         match result {
             Ok(entry) => {
+                debug!(
+                    stage = "parquet_write",
+                    table,
+                    rows = entry.rows,
+                    bytes = entry.bytes,
+                    copy_ms,
+                    verify_ms,
+                    transfer_ms,
+                    total_ms = started.elapsed().as_millis() as u64,
+                    path = %entry.path,
+                    "wrote stage parquet file"
+                );
                 conn.execute_batch(&format!("DELETE FROM stage_{table}"))
                     .map_err(db_err)?;
                 Ok(Some(entry))
             }
-            Err(err) => Err(err),
+            Err(err) => {
+                warn!(
+                    stage = "parquet_write",
+                    table,
+                    rows = count,
+                    copy_ms,
+                    verify_ms,
+                    transfer_ms,
+                    total_ms = started.elapsed().as_millis() as u64,
+                    error = %err,
+                    "failed to write stage parquet file"
+                );
+                Err(err)
+            }
         }
     }
     /// Turn a report into the three row sets the transaction will insert.
@@ -2724,14 +2871,19 @@ impl Store {
         let mut truncated = false;
         let mut label_cache: HashMap<String, BTreeMap<String, String>> = HashMap::new();
         let started = std::time::Instant::now();
+        let span_started = std::time::Instant::now();
         let chunks = self.native.span_chunks(
             "samples",
             query.from_ns,
             query.until_ns,
             self.cfg.scan_chunk_rows(),
         );
+        let span_chunks_ms = span_started.elapsed().as_millis() as u64;
         let chunk_count = chunks.len();
-        for (span, chunk_from, chunk_until) in chunks {
+        let mut fallback_stacks = 0usize;
+        for (chunk_index, (span, chunk_from, chunk_until)) in chunks.into_iter().enumerate() {
+            let chunk_started = std::time::Instant::now();
+            let rows_before = total_rows;
             let types = query.profile_type.source_types();
             let placeholders = vec!["?"; types.len()].join(", ");
             let needs_series = !query.selector.is_empty() || query.group_by.is_some();
@@ -2820,9 +2972,12 @@ impl Store {
              FROM groups g LEFT JOIN resolved r ON r.stack_id = g.stack_id"
             );
 
+            let prepare_started = std::time::Instant::now();
             let mut stmt = conn.prepare(&outer_sql).map_err(db_err)?;
             let refs: Vec<&dyn duckdb::ToSql> = args.iter().map(|a| a.as_ref()).collect();
             let mut stream = stmt.stream_arrow(refs.as_slice()).map_err(db_err)?;
+            let prepare_ms = prepare_started.elapsed().as_millis() as u64;
+            let mut callback_ms = 0u64;
 
             let streamed = (|| -> Result<()> {
                 use duckdb::arrow::array::{Array, Int32Array, Int64Array, ListArray, StringArray};
@@ -2978,6 +3133,7 @@ impl Store {
                     unresolved.sort_unstable();
                     unresolved.dedup();
                     if !unresolved.is_empty() {
+                        fallback_stacks += unresolved.len();
                         let blob = self.load_stacks_from(&dict_conn, "stacks", &unresolved)?;
                         stacks.extend(blob);
                     }
@@ -2994,11 +3150,13 @@ impl Store {
                         out
                     };
                     let frames = self.load_frames(&dict_conn, &frame_ids)?;
+                    let callback_started = std::time::Instant::now();
                     on_batch(ScanBatch {
                         rows,
                         stacks,
                         frames,
                     })?;
+                    callback_ms += callback_started.elapsed().as_millis() as u64;
                     if truncated {
                         break;
                     }
@@ -3006,6 +3164,18 @@ impl Store {
                 Ok(())
             })();
             streamed?;
+            debug!(
+                stage = "scan_chunk",
+                chunk = chunk_index,
+                chunks = chunk_count,
+                rows = total_rows.saturating_sub(rows_before),
+                prepare_ms,
+                stream_ms = chunk_started.elapsed().as_millis() as u64,
+                callback_ms,
+                fallback_stacks,
+                truncated,
+                "finished scan chunk"
+            );
             if truncated {
                 break;
             }
@@ -3015,9 +3185,21 @@ impl Store {
             info!(
                 stage = "scan_stream",
                 chunks = chunk_count,
+                span_chunks_ms,
                 stream_ms,
                 rows = total_rows,
+                fallback_stacks,
                 "slow streamed scan"
+            );
+        } else {
+            debug!(
+                stage = "scan_stream",
+                chunks = chunk_count,
+                span_chunks_ms,
+                stream_ms,
+                rows = total_rows,
+                fallback_stacks,
+                "streamed scan"
             );
         }
         Ok(truncated)
@@ -4020,10 +4202,19 @@ impl Store {
     /// staging pass instead, so the file count grows with the number of
     /// staging passes rather than the number of agent uploads.
     fn append_servicemaps_now(&self, batches: &[ServiceMapBatch]) -> Result<()> {
+        let started = Instant::now();
         let batches: Vec<&ServiceMapBatch> =
             batches.iter().filter(|batch| !batch.is_empty()).collect();
         if batches.is_empty() {
             return Ok(());
+        }
+        let mut node_rows = 0usize;
+        let mut edge_rows = 0usize;
+        let mut sql_rows = 0usize;
+        for batch in &batches {
+            node_rows += batch.nodes.len();
+            edge_rows += batch.edges.len();
+            sql_rows += batch.sql_events.len();
         }
         let min_ns = batches
             .iter()
@@ -4039,10 +4230,15 @@ impl Store {
         let edges_t = "stage_net_edges";
         let sql_t = "stage_sql_stats";
         let conn = self.write_conn()?;
+        let tx_started = Instant::now();
+        let mut rows_append_ms = 0u64;
+        let mut stage_ms = 0u64;
+        let mut files_written = 0usize;
         let entries = in_transaction(
             &conn,
             "COMMIT",
             |conn| -> Result<Vec<(&'static str, crate::native::FileEntry)>> {
+                let rows_started = Instant::now();
                 conn.execute_batch(
                     "DELETE FROM stage_net_nodes; DELETE FROM stage_net_edges; \
                      DELETE FROM stage_sql_stats;",
@@ -4172,6 +4368,8 @@ impl Store {
                         }
                     }
                 }
+                rows_append_ms = rows_started.elapsed().as_millis() as u64;
+                let stage_started = Instant::now();
                 let mut entries = Vec::new();
                 if let Some(entry) =
                     self.write_stage_parquet(conn, "net_nodes", min_ns, max_ns, 0, 0)?
@@ -4188,10 +4386,30 @@ impl Store {
                 {
                     entries.push(("sql_stats", entry));
                 }
+                stage_ms = stage_started.elapsed().as_millis() as u64;
+                files_written = entries.len();
                 Ok(entries)
             },
         )?;
-        self.native.commit_many_on(Some(&conn), entries)
+        let tx_ms = tx_started.elapsed().as_millis() as u64;
+        let commit_started = Instant::now();
+        self.native.commit_many_on(Some(&conn), entries)?;
+        let commit_ms = commit_started.elapsed().as_millis() as u64;
+        debug!(
+            stage = "servicemap_stage",
+            windows = batches.len(),
+            node_rows,
+            edge_rows,
+            sql_events = sql_rows,
+            files_written,
+            rows_append_ms,
+            stage_ms,
+            tx_ms,
+            commit_ms,
+            elapsed_ms = started.elapsed().as_millis() as u64,
+            "service map transaction stages"
+        );
+        Ok(())
     }
     /// Nodes of the map, busiest first.
     pub fn net_nodes(&self, from_ns: u64, until_ns: u64, limit: usize) -> Result<Vec<MapNode>> {
