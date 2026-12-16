@@ -34,7 +34,7 @@
 // exercised; canonical modes no longer call them.
 #![allow(dead_code)]
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -853,8 +853,36 @@ impl WriterHandle {
 ///
 /// Holds a `Weak`, not an `Arc`: the store owns the sender, so an `Arc` here
 /// would keep the store 閳ユ攣nd this thread 閳ユ攣live forever.
+///
+/// A busy writer is the normal state when agents catch up after a slow disk:
+/// hundreds of small uploads can sit in the queue at once. Writing one
+/// transaction and one manifest tick per upload keeps the backlog growing, so
+/// drain the uploads that are already queued and commit them together. The
+/// per-request latency of the first job rises by at most the work of its
+/// neighbours in this batch, while the total number of Parquet files and
+/// manifest rewrites falls by the batch size.
 fn writer_loop(store: Weak<Store>, jobs: Receiver<WriteJob>) {
-    while let Ok(job) = jobs.recv() {
+    /// Reports committed in one transaction when the queue has a backlog.
+    const MAX_COALESCED_REPORTS: usize = 256;
+    /// Limits how many tiny jobs can be drained in one pass.
+    const MAX_COALESCED_JOBS: usize = 64;
+    /// Service-map windows committed in one transaction.
+    const MAX_COALESCED_MAPS: usize = 16;
+
+    enum AppendReply {
+        One(SyncSender<Result<Arc<BatchMeta>>>),
+        Batch(SyncSender<Result<Vec<Result<Arc<BatchMeta>>>>>),
+    }
+
+    let mut pending: Option<WriteJob> = None;
+    loop {
+        let job = match pending.take() {
+            Some(job) => job,
+            None => match jobs.recv() {
+                Ok(job) => job,
+                Err(_) => break,
+            },
+        };
         let Some(store) = store.upgrade() else {
             break;
         };
@@ -864,24 +892,106 @@ fn writer_loop(store: Weak<Store>, jobs: Receiver<WriteJob>) {
         let kind = job.kind();
         let started = Instant::now();
         match job {
-            WriteJob::Append { report, reply } => {
-                let result = run_guarded(|| store.append_now(&report));
-                let _ = reply.send(result);
-            }
-            WriteJob::AppendBatch { reports, reply } => {
-                let count = reports.len();
+            job @ (WriteJob::Append { .. } | WriteJob::AppendBatch { .. }) => {
+                let mut queued = vec![job];
+                let mut report_count = match &queued[0] {
+                    WriteJob::Append { .. } => 1,
+                    WriteJob::AppendBatch { reports, .. } => reports.len(),
+                    _ => 0,
+                };
+                while report_count < MAX_COALESCED_REPORTS && queued.len() < MAX_COALESCED_JOBS {
+                    match jobs.try_recv() {
+                        Ok(next @ (WriteJob::Append { .. } | WriteJob::AppendBatch { .. })) => {
+                            report_count += match &next {
+                                WriteJob::Append { .. } => 1,
+                                WriteJob::AppendBatch { reports, .. } => reports.len(),
+                                _ => 0,
+                            };
+                            queued.push(next);
+                        }
+                        Ok(other) => {
+                            pending = Some(other);
+                            break;
+                        }
+                        Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                        Err(std::sync::mpsc::TryRecvError::Disconnected) => break,
+                    }
+                }
+                let mut reports: Vec<Report> = Vec::with_capacity(report_count);
+                let mut replies: Vec<(AppendReply, usize)> = Vec::with_capacity(queued.len());
+                for job in queued {
+                    match job {
+                        WriteJob::Append { report, reply } => {
+                            reports.push(report);
+                            replies.push((AppendReply::One(reply), 1));
+                        }
+                        WriteJob::AppendBatch {
+                            reports: mut batch,
+                            reply,
+                        } => {
+                            let count = batch.len();
+                            reports.append(&mut batch);
+                            replies.push((AppendReply::Batch(reply), count));
+                        }
+                        _ => unreachable!(),
+                    }
+                }
+                let total = reports.len();
                 let results =
                     run_guarded(|| Ok(store.append_many_now(&reports))).unwrap_or_else(|err| {
                         let message = err.to_string();
-                        (0..count)
+                        (0..total)
                             .map(|_| Err(Error::Db(message.clone())))
                             .collect()
                     });
-                let _ = reply.send(Ok(results));
+                let mut results: VecDeque<_> = results.into_iter().collect();
+                for (reply, count) in replies {
+                    let chunk: Vec<_> = (0..count).filter_map(|_| results.pop_front()).collect();
+                    match reply {
+                        AppendReply::One(tx) => {
+                            let result = chunk.into_iter().next().unwrap_or_else(|| {
+                                Err(Error::Db("the writer returned no result".into()))
+                            });
+                            let _ = tx.send(result);
+                        }
+                        AppendReply::Batch(tx) => {
+                            let _ = tx.send(Ok(chunk));
+                        }
+                    }
+                }
             }
-            WriteJob::ServiceMap { batch, reply } => {
-                let result = run_guarded(|| store.append_servicemap_now(&batch));
-                let _ = reply.send(result);
+            job @ WriteJob::ServiceMap { .. } => {
+                let mut queued = vec![job];
+                while queued.len() < MAX_COALESCED_MAPS {
+                    match jobs.try_recv() {
+                        Ok(next @ WriteJob::ServiceMap { .. }) => queued.push(next),
+                        Ok(other) => {
+                            pending = Some(other);
+                            break;
+                        }
+                        Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                        Err(std::sync::mpsc::TryRecvError::Disconnected) => break,
+                    }
+                }
+                let mut batches = Vec::with_capacity(queued.len());
+                let mut replies = Vec::with_capacity(queued.len());
+                for job in queued {
+                    match job {
+                        WriteJob::ServiceMap { batch, reply } => {
+                            batches.push(batch);
+                            replies.push(reply);
+                        }
+                        _ => unreachable!(),
+                    }
+                }
+                let result = run_guarded(|| store.append_servicemaps_now(&batches));
+                let message = result.as_ref().err().map(ToString::to_string);
+                for reply in replies {
+                    let _ = reply.send(match &message {
+                        Some(message) => Err(Error::Db(message.clone())),
+                        None => Ok(()),
+                    });
+                }
             }
             WriteJob::Exclusive(task) => {
                 let store = &*store;
@@ -3895,7 +4005,31 @@ impl Store {
     }
 
     fn append_servicemap_now(&self, batch: &ServiceMapBatch) -> Result<()> {
-        let bucket = ts(batch.start_ns);
+        self.append_servicemaps_now(std::slice::from_ref(batch))
+    }
+
+    /// Commit one or more service-map windows in one staging transaction.
+    ///
+    /// Each window used to write its own three Parquet files and manifest
+    /// version. When the writer drains a backlog, several windows can share the
+    /// staging pass instead, so the file count grows with the number of
+    /// staging passes rather than the number of agent uploads.
+    fn append_servicemaps_now(&self, batches: &[ServiceMapBatch]) -> Result<()> {
+        let batches: Vec<&ServiceMapBatch> =
+            batches.iter().filter(|batch| !batch.is_empty()).collect();
+        if batches.is_empty() {
+            return Ok(());
+        }
+        let min_ns = batches
+            .iter()
+            .map(|batch| batch.start_ns)
+            .min()
+            .unwrap_or(0);
+        let max_ns = batches
+            .iter()
+            .map(|batch| batch.end_ns.max(batch.start_ns))
+            .max()
+            .unwrap_or(min_ns);
         let nodes_t = "stage_net_nodes";
         let edges_t = "stage_net_edges";
         let sql_t = "stage_sql_stats";
@@ -3909,8 +4043,10 @@ impl Store {
                      DELETE FROM stage_sql_stats;",
                 )
                 .map_err(db_err)?;
-                if !batch.nodes.is_empty() {
-                    let mut stmt = conn
+                for batch in &batches {
+                    let bucket = ts(batch.start_ns);
+                    if !batch.nodes.is_empty() {
+                        let mut stmt = conn
                         .prepare(&format!(
                             "INSERT INTO {nodes_t} (bucket_ns, node_id, namespace, workload, service, \
                              kind, k8s_node, rx_bytes, tx_bytes, connections, retransmits, pods, ready, \
@@ -3931,29 +4067,31 @@ impl Store {
                              instances = excluded.instances, containers = excluded.containers"
                         ))
                         .map_err(db_err)?;
-                    for node in &batch.nodes {
-                        stmt.execute(params![
-                            bucket,
-                            node.id,
-                            node.namespace,
-                            node.workload,
-                            node.service,
-                            node.kind.as_str(),
-                            node.node,
-                            node.rx_bytes as i64,
-                            node.tx_bytes as i64,
-                            node.connections as i64,
-                            node.retransmits as i64,
-                            node.pods as i64,
-                            node.ready as i64,
-                            serde_json::to_string(&node.instances).unwrap_or_else(|_| "[]".into()),
-                            serde_json::to_string(&node.containers).unwrap_or_else(|_| "[]".into()),
-                        ])
-                        .map_err(db_err)?;
+                        for node in &batch.nodes {
+                            stmt.execute(params![
+                                bucket,
+                                node.id,
+                                node.namespace,
+                                node.workload,
+                                node.service,
+                                node.kind.as_str(),
+                                node.node,
+                                node.rx_bytes as i64,
+                                node.tx_bytes as i64,
+                                node.connections as i64,
+                                node.retransmits as i64,
+                                node.pods as i64,
+                                node.ready as i64,
+                                serde_json::to_string(&node.instances)
+                                    .unwrap_or_else(|_| "[]".into()),
+                                serde_json::to_string(&node.containers)
+                                    .unwrap_or_else(|_| "[]".into()),
+                            ])
+                            .map_err(db_err)?;
+                        }
                     }
-                }
-                if !batch.edges.is_empty() {
-                    let mut stmt = conn
+                    if !batch.edges.is_empty() {
+                        let mut stmt = conn
                         .prepare(&format!(
                             "INSERT INTO {edges_t} (bucket_ns, client_id, server_id, protocol, \
                              client_container, server_container, client_pod, server_pod, \
@@ -3972,32 +4110,32 @@ impl Store {
                              rtt_samples = {edges_t}.rtt_samples + excluded.rtt_samples"
                         ))
                         .map_err(db_err)?;
-                    for edge in &batch.edges {
-                        stmt.execute(params![
-                            bucket,
-                            edge.client,
-                            edge.server,
-                            edge.protocol,
-                            edge.client_container,
-                            edge.server_container,
-                            edge.client_pod,
-                            edge.server_pod,
-                            edge.connections as i64,
-                            edge.retransmits as i64,
-                            edge.tx_bytes as i64,
-                            edge.rx_bytes as i64,
-                            edge.rtt_us_sum as i64,
-                            edge.rtt_samples as i64,
-                            edge.host,
-                            edge.sql,
-                        ])
-                        .map_err(db_err)?;
+                        for edge in &batch.edges {
+                            stmt.execute(params![
+                                bucket,
+                                edge.client,
+                                edge.server,
+                                edge.protocol,
+                                edge.client_container,
+                                edge.server_container,
+                                edge.client_pod,
+                                edge.server_pod,
+                                edge.connections as i64,
+                                edge.retransmits as i64,
+                                edge.tx_bytes as i64,
+                                edge.rx_bytes as i64,
+                                edge.rtt_us_sum as i64,
+                                edge.rtt_samples as i64,
+                                edge.host,
+                                edge.sql,
+                            ])
+                            .map_err(db_err)?;
+                        }
                     }
-                }
-                if !batch.sql_events.is_empty() {
-                    let mut stmt = conn
-                        .prepare(&format!(
-                            "INSERT INTO {sql_t} (bucket_ns, fingerprint, sql, protocol, \
+                    if !batch.sql_events.is_empty() {
+                        let mut stmt = conn
+                            .prepare(&format!(
+                                "INSERT INTO {sql_t} (bucket_ns, fingerprint, sql, protocol, \
                              client_id, server_id, client_container, server_container, \
                              client_pod, server_pod, calls) \
                              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
@@ -4006,62 +4144,48 @@ impl Store {
                              DO UPDATE SET \
                              sql = excluded.sql, \
                              calls = {sql_t}.calls + excluded.calls"
-                        ))
-                        .map_err(db_err)?;
-                    for event in &batch.sql_events {
-                        let fingerprint = if event.fingerprint.trim().is_empty() {
-                            crate::servicemap::sql_fingerprint(&event.sql)
-                        } else {
-                            event.fingerprint.clone()
-                        };
-                        if fingerprint.is_empty() {
-                            continue;
+                            ))
+                            .map_err(db_err)?;
+                        for event in &batch.sql_events {
+                            let fingerprint = if event.fingerprint.trim().is_empty() {
+                                crate::servicemap::sql_fingerprint(&event.sql)
+                            } else {
+                                event.fingerprint.clone()
+                            };
+                            if fingerprint.is_empty() {
+                                continue;
+                            }
+                            stmt.execute(params![
+                                bucket,
+                                fingerprint,
+                                event.sql,
+                                event.protocol,
+                                event.client,
+                                event.server,
+                                event.client_container,
+                                event.server_container,
+                                event.client_pod,
+                                event.server_pod,
+                                event.calls.max(1) as i64,
+                            ])
+                            .map_err(db_err)?;
                         }
-                        stmt.execute(params![
-                            bucket,
-                            fingerprint,
-                            event.sql,
-                            event.protocol,
-                            event.client,
-                            event.server,
-                            event.client_container,
-                            event.server_container,
-                            event.client_pod,
-                            event.server_pod,
-                            event.calls.max(1) as i64,
-                        ])
-                        .map_err(db_err)?;
                     }
                 }
                 let mut entries = Vec::new();
-                if let Some(entry) = self.write_stage_parquet(
-                    conn,
-                    "net_nodes",
-                    batch.start_ns,
-                    batch.start_ns,
-                    0,
-                    0,
-                )? {
+                if let Some(entry) =
+                    self.write_stage_parquet(conn, "net_nodes", min_ns, max_ns, 0, 0)?
+                {
                     entries.push(("net_nodes", entry));
                 }
-                if let Some(entry) = self.write_stage_parquet(
-                    conn,
-                    "net_edges",
-                    batch.start_ns,
-                    batch.start_ns,
-                    0,
-                    0,
-                )? {
+                if let Some(entry) =
+                    self.write_stage_parquet(conn, "net_edges", min_ns, max_ns, 0, 0)?
+                {
                     entries.push(("net_edges", entry));
                 }
-                if let Some(entry) = self.write_stage_parquet(
-                    conn,
-                    "sql_stats",
-                    batch.start_ns,
-                    batch.start_ns,
-                    0,
-                    0,
-                )? {
+                if let Some(entry) =
+                    self.write_stage_parquet(conn, "sql_stats", min_ns, max_ns, 0, 0)?
+                {
                     entries.push(("sql_stats", entry));
                 }
                 Ok(entries)
@@ -6380,6 +6504,68 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// When the writer is busy and uploads queue up behind it, drain the
+    /// already-waiting uploads into one transaction instead of paying one
+    /// Parquet rewrite and manifest publish per upload.
+    #[test]
+    fn queued_uploads_are_committed_together() {
+        let dir = std::env::temp_dir().join(format!(
+            "lidlesseye-store-coalesce-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let store = Store::open_shared(StoreConfig::new(&dir)).unwrap();
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let holder = store.clone();
+        let blocker = std::thread::spawn(move || {
+            let _ = holder.run_exclusive(move |_| {
+                let _ = started_tx.send(());
+                let _ = release_rx.recv();
+                Ok(())
+            });
+        });
+        started_rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap();
+        let workers: Vec<_> = (0..8u64)
+            .map(|worker| {
+                let store = store.clone();
+                std::thread::spawn(move || {
+                    let reports = (0..4u64)
+                        .map(|i| {
+                            report(
+                                "api",
+                                1_000 + worker * 100 + i,
+                                &format!("pod-{worker}-{i}"),
+                                &["main"],
+                                1,
+                            )
+                        })
+                        .collect();
+                    store.append_owned_batch(reports)
+                })
+            })
+            .collect();
+        // Let the workers enqueue while the writer is held by the exclusive job.
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        let commits_before = store.commits.load(Ordering::Relaxed);
+        release_tx.send(()).unwrap();
+        for worker in workers {
+            for result in worker.join().unwrap() {
+                result.unwrap();
+            }
+        }
+        blocker.join().unwrap();
+        assert_eq!(
+            store.commits.load(Ordering::Relaxed) - commits_before,
+            1,
+            "all queued uploads should share one commit"
+        );
+        assert_eq!(store.stats().batch_count, 32);
+        drop(store);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn append_and_select() {
         let (store, dir) = temp_store("append");
@@ -7437,7 +7623,7 @@ mod tests {
     }
 
     #[test]
-    fn compaction_merges_a_closed_hour_and_preserves_queries() {
+    fn compaction_merges_an_open_hour_and_preserves_queries() {
         let (store, dir) = temp_store("compact");
         let hour = 3_600_000_000_000u64;
         let base = hour * 10;
@@ -7453,7 +7639,9 @@ mod tests {
                 .unwrap();
         }
         let before = store.stats().batch_count;
-        let stats = store.compact(base + hour).unwrap();
+        // The hour is still open: files are immutable, so compaction must not
+        // wait for the clock to roll over before shrinking the manifest.
+        let stats = store.compact(base + 6 * 60_000_000_000).unwrap();
         assert!(stats.files_merged >= 6, "{stats:?}");
         assert!(stats.files_written > 0, "{stats:?}");
         assert!(

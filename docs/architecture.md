@@ -235,7 +235,12 @@ frame cache; the stack dictionary is not cached), stages rows in TEMP tables on
 a writer connection of the shared in-memory DuckDB database, and `COPY`s each
 table to ZSTD Parquet (row group size 122880). After the row counts are
 verified and, in `s3` mode, the objects are uploaded and verified, the manifest
-is published atomically and only then is the ingest acknowledged. There is no
+is published atomically and only then is the ingest acknowledged. When the
+writer falls behind and agents queue uploads, the already-waiting reports and
+service-map windows are drained into one shared transaction, so a backlog no
+longer costs one Parquet rewrite and manifest publish per upload. The manifest
+is saved outside the catalog lock, which keeps concurrent query span resolution
+from waiting on the disk write. There is no
 WAL: a failure leaves an invisible orphan file, which a later prune or startup
 reconciliation removes. If the S3 manifest cannot be read, publishing is
 blocked instead of overwriting the remote catalog with an empty one; the
@@ -245,9 +250,10 @@ One shared in-memory DuckDB database per server process serves all tenants and
 connections (default memory limit 1 GiB; spill files live under
 `parquet/.duckdb-tmp`). Queries scan only manifest-selected files, so
 projection and row-group zone maps skip unrelated data. Retention removes files
-by `max_ns` and enforces `--max-disk`; hourly compaction merges small files and
-swaps manifest entries while readers keep the old file set until their query
-finishes. In `s3` mode retired objects are removed with a signed `DELETE`, and
+by `max_ns` and enforces `--max-disk`; compaction merges small files from the
+current hour and earlier allowed hours (bounded slices of busy hours, plus SQL
+stats) and swaps manifest entries while readers keep the old file set until
+their query finishes. In `s3` mode retired objects are removed with a signed `DELETE`, and
 startup reconciliation deletes unreferenced objects older than one hour.
 Each file written or compacted in `s3` mode is also mirrored locally under
 `<data-dir>/cache/s3/` (a 512 MiB LRU cache, disposable across restarts).

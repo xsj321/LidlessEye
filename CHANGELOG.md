@@ -1,3 +1,10 @@
+## [0.5.10] - 2026-12-16
+
+### Fixed
+- Slow ingest no longer drops agent reports with `report queue full`. When uploads queue up behind the store writer, the already-waiting reports are drained into one Parquet transaction and manifest publish instead of paying that cost per upload; service-map windows are batched the same way.
+- Publishing a manifest no longer holds the catalog lock while writing the JSON file, and manifests are written compactly, so query span resolution is not blocked behind manifest disk writes.
+- Compaction now also merges files in the currently open hour and into `sql_stats`, and busy hours are compacted in bounded slices instead of being skipped once they exceed 128 files.
+
 ## [0.5.9] - 2026-12-16
 
 ### Fixed

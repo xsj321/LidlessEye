@@ -74,7 +74,10 @@ impl Default for Catalog {
 
 impl Catalog {
     fn save(&self, path: &Path) -> Result<()> {
-        let bytes = serde_json::to_vec_pretty(self)
+        // The manifest is rewritten on every commit. Pretty printing roughly
+        // doubles its size and makes both the write and every concurrent read
+        // pay for whitespace that no one consumes.
+        let bytes = serde_json::to_vec(self)
             .map_err(|err| Error::Db(format!("encoding the storage manifest: {err}")))?;
         let tmp = path.with_extension("json.tmp");
         std::fs::write(&tmp, bytes)?;
@@ -541,27 +544,33 @@ impl NativeState {
     /// Dictionary tables use their id range instead; callers that know the ids
     /// they need should use [`NativeState::span_ids`].
     pub fn span(&self, table: &str, from_ns: u64, until_ns: u64) -> String {
-        let catalog = self.catalog.lock();
-        let entries = catalog.tables.get(table);
-        let Some(entries) = entries else {
-            return format!("empty_{table}");
+        // Only copy the paths while the catalog lock is held. Resolving a path
+        // can touch the local S3 cache (and wait on its mutex), and on a busy
+        // tenant the manifest can be large; the writer must not block on that
+        // work while publishing the next commit.
+        let raw_paths: Vec<String> = {
+            let catalog = self.catalog.lock();
+            let Some(entries) = catalog.tables.get(table) else {
+                return format!("empty_{table}");
+            };
+            let is_dictionary = matches!(table, "frames" | "stacks" | "stack_frames");
+            entries
+                .iter()
+                .filter(|entry| {
+                    if is_dictionary {
+                        // Dictionary files carry the time window of the samples that
+                        // reference them, so the same overlap rule applies. Frames
+                        // are global and are always mounted; load_frames narrows
+                        // them further by id.
+                        table == "frames" || entry.max_ns >= from_ns && entry.min_ns < until_ns
+                    } else {
+                        entry.max_ns >= from_ns && entry.min_ns < until_ns
+                    }
+                })
+                .map(|entry| entry.path.clone())
+                .collect()
         };
-        let is_dictionary = matches!(table, "frames" | "stacks" | "stack_frames");
-        let mut paths: Vec<String> = entries
-            .iter()
-            .filter(|entry| {
-                if is_dictionary {
-                    // Dictionary files carry the time window of the samples that
-                    // reference them, so the same overlap rule applies. Frames
-                    // are global and are always mounted; load_frames narrows
-                    // them further by id.
-                    table == "frames" || entry.max_ns >= from_ns && entry.min_ns < until_ns
-                } else {
-                    entry.max_ns >= from_ns && entry.min_ns < until_ns
-                }
-            })
-            .map(|entry| self.resolve(&entry.path))
-            .collect();
+        let mut paths: Vec<String> = raw_paths.iter().map(|path| self.resolve(path)).collect();
         paths.sort();
         paths.dedup();
         parquet_relation(table, &paths)
@@ -582,14 +591,17 @@ impl NativeState {
         until_ns: u64,
         max_rows: u64,
     ) -> Vec<(String, u64, u64)> {
-        let catalog = self.catalog.lock();
-        let Some(entries) = catalog.tables.get(table) else {
-            return Vec::new();
+        let mut selected: Vec<FileEntry> = {
+            let catalog = self.catalog.lock();
+            let Some(entries) = catalog.tables.get(table) else {
+                return Vec::new();
+            };
+            entries
+                .iter()
+                .filter(|entry| entry.max_ns >= from_ns && entry.min_ns < until_ns)
+                .cloned()
+                .collect()
         };
-        let mut selected: Vec<&FileEntry> = entries
-            .iter()
-            .filter(|entry| entry.max_ns >= from_ns && entry.min_ns < until_ns)
-            .collect();
         selected.sort_by(|a, b| a.min_ns.cmp(&b.min_ns).then_with(|| a.path.cmp(&b.path)));
         let mut out = Vec::new();
         let mut paths: Vec<String> = Vec::new();
@@ -800,9 +812,14 @@ impl NativeState {
             })?;
             self.upload_manifest(conn, candidate)?;
         }
+        // Persist the local copy before swapping the in-memory catalog. Both
+        // steps happen outside the catalog lock: readers hold it to resolve
+        // query spans, and a full manifest rewrite must not stall them. The
+        // caller holds `publish_lock`, so there is only one writer here.
+        candidate.save(&self.manifest)?;
         let mut catalog = self.catalog.lock();
         *catalog = candidate.clone();
-        catalog.save(&self.manifest)
+        Ok(())
     }
 
     fn remote_manifest(&self) -> String {
@@ -1119,20 +1136,27 @@ impl NativeState {
     /// Merge small files of each table into larger ones without changing rows.
     ///
     /// Time tables are grouped by the epoch hour of their contents; a group is
-    /// only eligible when every file lies wholly inside that hour and the hour
-    /// is closed at `now_ns`. Dictionary files are merged as one group because
-    /// frames are mounted for every query. Each pass is bounded so a large
-    /// archive cannot monopolise DuckDB or rewrite the whole history at once.
+    /// only eligible when every file lies wholly inside that hour. Files are
+    /// immutable, so the currently open hour is compacted too instead of letting
+    /// the manifest grow for an hour at a time. Dictionary files are merged as
+    /// one group because frames are mounted for every query. Each pass is
+    /// bounded so a large archive cannot monopolise DuckDB or rewrite the whole
+    /// history at once.
     pub fn compact(
         &self,
         conn: &Connection,
-        now_ns: u64,
+        _now_ns: u64,
         stats: &mut crate::store::CompactStats,
     ) -> Result<()> {
         const HOUR_NS: u64 = 3_600_000_000_000;
-        const MAX_GROUPS_PER_TABLE: usize = 2;
+        // Ingest writes several small files per upload. Compaction has to keep
+        // up during an active hour too, otherwise the manifest grows for an
+        // entire hour before any file becomes eligible and every commit (and
+        // every query that resolves paths) pays for it. Files are immutable, so
+        // merging files from the open hour is safe.
+        const MAX_GROUPS_PER_TABLE: usize = 4;
         const MAX_GROUP_BYTES: u64 = 512 * 1024 * 1024;
-        const MAX_GROUP_FILES: usize = 128;
+        const MAX_GROUP_FILES: usize = 256;
 
         for def in parquet::TABLES {
             let table = def.name;
@@ -1145,7 +1169,13 @@ impl NativeState {
                 .unwrap_or_default();
             let time_table = matches!(
                 table,
-                "batches" | "samples" | "net_nodes" | "net_edges" | "stacks" | "stack_frames"
+                "batches"
+                    | "samples"
+                    | "net_nodes"
+                    | "net_edges"
+                    | "sql_stats"
+                    | "stacks"
+                    | "stack_frames"
             );
             let dictionary_merge = table == "frames";
             if !time_table && !dictionary_merge {
@@ -1165,7 +1195,7 @@ impl NativeState {
                     }
                     let bucket = entry.min_ns / HOUR_NS;
                     let bucket_end = bucket.saturating_add(1).saturating_mul(HOUR_NS);
-                    if entry.max_ns > bucket_end || bucket_end > now_ns {
+                    if entry.max_ns > bucket_end {
                         continue;
                     }
                     groups.entry(bucket).or_default().push(entry);
@@ -1177,9 +1207,14 @@ impl NativeState {
                 if merged_here >= MAX_GROUPS_PER_TABLE {
                     break;
                 }
-                if group.len() < 2 || group.len() > MAX_GROUP_FILES {
+                if group.len() < 2 {
                     continue;
                 }
+                // Busy hours can hold far more than one bounded merge group.
+                // Take the oldest files instead of skipping the hour forever.
+                let mut group = group;
+                group.sort_by(|a, b| a.min_ns.cmp(&b.min_ns).then_with(|| a.id.cmp(&b.id)));
+                group.truncate(MAX_GROUP_FILES);
                 let group_bytes: u64 = group.iter().map(|entry| entry.bytes).sum();
                 if group_bytes > MAX_GROUP_BYTES {
                     continue;

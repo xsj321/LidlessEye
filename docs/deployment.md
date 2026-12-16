@@ -164,9 +164,11 @@ per-tenant manifest plus Parquet files.
   reports retain their real times. Retention removes files by `max_ns`.
   `--max-disk 40GB` is a hard cap: oldest committed files are removed first,
   which can discard data earlier than the retention window.
-- Hourly compaction merges small files and swaps manifest entries. S3 upload
-  and compaction use separate in-memory DuckDB connections, so a long merge or
-  upload does not hold the connection that serves queries/ingest.
+- Compaction merges small files, including the active hour, and swaps manifest
+  entries. S3 upload and compaction use separate in-memory DuckDB connections,
+  so a long merge or upload does not hold the connection that serves
+  queries/ingest. Queued uploads drained during a backlog share one transaction
+  and one manifest publish.
 - The PVC is still required in both modes: `disk` keeps the archive there and
   `s3` keeps the local manifest snapshot and spill files.
 - The chart keeps `replicaCount: 1` and `Recreate`: a single writer avoids two
