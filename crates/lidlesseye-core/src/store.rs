@@ -54,7 +54,8 @@ use crate::model::{Frame, ProfileType, Report, SERVICE_NAME_LABEL};
 use crate::parquet::{self, ParquetState};
 use crate::selector::{MatchOp, Selector};
 use crate::servicemap::{
-    InstanceInfo, MapEdge, MapHistoryPoint, MapNode, NodeKind, ServiceMapBatch, node_id,
+    InstanceInfo, MapEdge, MapHistoryPoint, MapNode, NodeKind, ServiceMapBatch,
+    aggregate_sql_observations, node_id,
 };
 use crate::sql::{
     SqlBucket, SqlFacets, SqlFilter, SqlHot, SqlInsights, SqlPoint, SqlRecent, SqlStackSeries,
@@ -867,7 +868,11 @@ fn writer_loop(store: Weak<Store>, jobs: Receiver<WriteJob>) {
     /// Limits how many tiny jobs can be drained in one pass.
     const MAX_COALESCED_JOBS: usize = 64;
     /// Service-map windows committed in one transaction.
-    const MAX_COALESCED_MAPS: usize = 16;
+    ///
+    /// One large tenant can have hundreds of agents uploading every ten
+    /// seconds; a bigger group amortises the manifest rewrite over the whole
+    /// backlog without changing per-window row semantics.
+    const MAX_COALESCED_MAPS: usize = 64;
 
     enum AppendReply {
         One(SyncSender<Result<Arc<BatchMeta>>>),
@@ -4133,42 +4138,37 @@ impl Store {
                         }
                     }
                     if !batch.sql_events.is_empty() {
-                        let mut stmt = conn
-                            .prepare(&format!(
-                                "INSERT INTO {sql_t} (bucket_ns, fingerprint, sql, protocol, \
-                             client_id, server_id, client_container, server_container, \
-                             client_pod, server_pod, calls) \
-                             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
-                             ON CONFLICT (bucket_ns, fingerprint, protocol, client_id, server_id, \
-                             client_container, server_container, client_pod, server_pod) \
-                             DO UPDATE SET \
-                             sql = excluded.sql, \
-                             calls = {sql_t}.calls + excluded.calls"
-                            ))
-                            .map_err(db_err)?;
-                        for event in &batch.sql_events {
-                            let fingerprint = if event.fingerprint.trim().is_empty() {
-                                crate::servicemap::sql_fingerprint(&event.sql)
-                            } else {
-                                event.fingerprint.clone()
-                            };
-                            if fingerprint.is_empty() {
-                                continue;
+                        let sql_events = aggregate_sql_observations(&batch.sql_events);
+                        if !sql_events.is_empty() {
+                            let mut stmt = conn
+                                .prepare(&format!(
+                                    "INSERT INTO {sql_t} (bucket_ns, fingerprint, sql, protocol, \
+                                 client_id, server_id, client_container, server_container, \
+                                 client_pod, server_pod, calls) \
+                                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
+                                 ON CONFLICT (bucket_ns, fingerprint, protocol, client_id, server_id, \
+                                 client_container, server_container, client_pod, server_pod) \
+                                 DO UPDATE SET \
+                                 sql = excluded.sql, \
+                                 calls = {sql_t}.calls + excluded.calls"
+                                ))
+                                .map_err(db_err)?;
+                            for event in &sql_events {
+                                stmt.execute(params![
+                                    bucket,
+                                    event.fingerprint,
+                                    event.sql,
+                                    event.protocol,
+                                    event.client,
+                                    event.server,
+                                    event.client_container,
+                                    event.server_container,
+                                    event.client_pod,
+                                    event.server_pod,
+                                    event.calls.max(1) as i64,
+                                ])
+                                .map_err(db_err)?;
                             }
-                            stmt.execute(params![
-                                bucket,
-                                fingerprint,
-                                event.sql,
-                                event.protocol,
-                                event.client,
-                                event.server,
-                                event.client_container,
-                                event.server_container,
-                                event.client_pod,
-                                event.server_pod,
-                                event.calls.max(1) as i64,
-                            ])
-                            .map_err(db_err)?;
                         }
                     }
                 }

@@ -461,6 +461,70 @@ pub struct SqlObservation {
     pub calls: u64,
 }
 
+/// Identity of one SQL observation after folding repeated statements with the
+/// same endpoint attribution into a single row.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct SqlObservationKey {
+    pub fingerprint: String,
+    pub protocol: String,
+    pub client: String,
+    pub server: String,
+    pub client_container: String,
+    pub server_container: String,
+    pub client_pod: String,
+    pub server_pod: String,
+}
+
+impl SqlObservation {
+    pub fn key(&self) -> SqlObservationKey {
+        SqlObservationKey {
+            fingerprint: self.fingerprint.clone(),
+            protocol: self.protocol.clone(),
+            client: self.client.clone(),
+            server: self.server.clone(),
+            client_container: self.client_container.clone(),
+            server_container: self.server_container.clone(),
+            client_pod: self.client_pod.clone(),
+            server_pod: self.server_pod.clone(),
+        }
+    }
+}
+
+/// Fold duplicate SQL observations (same digest and endpoints) into single
+/// rows, summing their `calls` and keeping one representative statement.
+///
+/// The eBPF probes see every statement individually and agents report one row
+/// per statement before this; databases running the same query many times per
+/// second otherwise flood the ingest path with identical rows.
+pub fn aggregate_sql_observations(events: &[SqlObservation]) -> Vec<SqlObservation> {
+    let mut index: HashMap<SqlObservationKey, usize> = HashMap::new();
+    let mut out: Vec<SqlObservation> = Vec::new();
+    for event in events {
+        if event.sql.trim().is_empty() {
+            continue;
+        }
+        let mut row = event.clone();
+        if row.fingerprint.trim().is_empty() {
+            row.fingerprint = sql_fingerprint(&row.sql);
+        }
+        if row.fingerprint.is_empty() {
+            continue;
+        }
+        let key = row.key();
+        match index.get(&key) {
+            Some(&slot) => {
+                out[slot].calls = out[slot].calls.saturating_add(row.calls.max(1));
+            }
+            None => {
+                index.insert(key, out.len());
+                row.calls = row.calls.max(1);
+                out.push(row);
+            }
+        }
+    }
+    out
+}
+
 /// Collapse literals and whitespace so statements with different values group
 /// into one digest for hot-SQL ranking.
 ///
@@ -664,9 +728,11 @@ impl ServiceMapBatch {
                 }
             }
         }
-        // Observations are deltas already; appending keeps the store free to
-        // aggregate them per bucket without losing operator or container detail.
-        self.sql_events.extend(other.sql_events);
+        // Observations are deltas already; fold identical digest/endpoint
+        // rows so a busy database cannot bloat one batch with repeats.
+        let mut events = std::mem::take(&mut self.sql_events);
+        events.extend(other.sql_events);
+        self.sql_events = aggregate_sql_observations(&events);
     }
 }
 
@@ -1438,5 +1504,33 @@ mod tests {
             sql_fingerprint("select * from orders where id = 1"),
             sql_fingerprint("select * from users where id = 1")
         );
+    }
+
+    #[test]
+    fn repeated_sql_observations_fold_into_one_row_per_endpoint() {
+        let observation = |sql: &str, pod: &str| SqlObservation {
+            sql: sql.to_string(),
+            fingerprint: sql_fingerprint(sql),
+            protocol: "postgres".into(),
+            client: "shop/api".into(),
+            server: "shop/db".into(),
+            client_container: "api".into(),
+            server_container: "postgres".into(),
+            client_pod: pod.into(),
+            server_pod: "db-0".into(),
+            calls: 1,
+        };
+        let events = vec![
+            observation("SELECT * FROM orders WHERE id = 1", "api-0"),
+            observation("SELECT * FROM orders WHERE id = 2", "api-0"),
+            observation("SELECT count(*) FROM users", "api-0"),
+            observation("SELECT * FROM orders WHERE id = 3", "api-1"),
+        ];
+        let folded = aggregate_sql_observations(&events);
+        assert_eq!(folded.len(), 3);
+        assert_eq!(folded[0].calls, 2);
+        assert_eq!(folded[0].client_pod, "api-0");
+        assert_eq!(folded[1].calls, 1);
+        assert_eq!(folded[2].client_pod, "api-1");
     }
 }

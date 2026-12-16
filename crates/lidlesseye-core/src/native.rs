@@ -49,6 +49,19 @@ pub(crate) struct FileEntry {
     pub logical_bytes: u64,
 }
 
+struct CompactionPending {
+    table: &'static str,
+    removed_ids: Vec<u64>,
+    group_bytes: u64,
+    new_entry: FileEntry,
+}
+
+struct CompactionStat {
+    removed: usize,
+    group_bytes: u64,
+    new_bytes: u64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Catalog {
     version: u32,
@@ -820,35 +833,79 @@ impl NativeState {
         self.publish(&catalog, conn)
     }
 
-    /// Replace a set of entries with one new entry in a single manifest write.
-    pub fn replace_files_on(
+    /// Apply every compaction group from one pass in a single manifest write.
+    ///
+    /// Compaction used to rewrite the whole manifest once per merged group. On
+    /// a large archive that serialisation dominates both the pass and every
+    /// concurrent ingest commit, because it holds `publish_lock` each time.
+    ///
+    /// Groups whose source files disappeared while we were merging (prune or
+    /// another compactor won the race) are dropped instead of publishing rows
+    /// twice; their freshly written file is removed again.
+    fn publish_compaction(
         &self,
         conn: Option<&Connection>,
-        table: &str,
-        removed_ids: &[u64],
-        new_entry: Option<FileEntry>,
-    ) -> Result<Vec<FileEntry>> {
+        pending: Vec<CompactionPending>,
+    ) -> Result<Vec<CompactionStat>> {
         let _publish = self.publish_lock.lock();
         let mut catalog = self.catalog.lock().clone();
-        let mut removed = Vec::new();
-        if let Some(entries) = catalog.tables.get_mut(table) {
-            entries.retain(|entry| {
-                if removed_ids.contains(&entry.id) {
-                    removed.push(entry.clone());
-                    false
-                } else {
-                    true
+        let mut stats = Vec::new();
+        let mut removed_entries = Vec::new();
+        let mut new_entries = Vec::new();
+        for write in pending {
+            let ids: HashSet<u64> = write.removed_ids.iter().copied().collect();
+            let mut removed = Vec::new();
+            let mut matched = false;
+            if let Some(entries) = catalog.tables.get_mut(write.table) {
+                let before = entries.len();
+                entries.retain(|entry| {
+                    if ids.contains(&entry.id) {
+                        removed.push(entry.clone());
+                        false
+                    } else {
+                        true
+                    }
+                });
+                if entries.len() < before {
+                    entries.push(write.new_entry.clone());
+                    matched = true;
                 }
-            });
-            if let Some(entry) = new_entry {
-                entries.push(entry);
             }
+            if !matched {
+                self.discard_new_file(&write.new_entry);
+                continue;
+            }
+            stats.push(CompactionStat {
+                removed: removed.len(),
+                group_bytes: write.group_bytes,
+                new_bytes: write.new_entry.bytes,
+            });
+            removed_entries.extend(removed);
+            new_entries.push(write.new_entry);
         }
-        self.publish(&catalog, conn)?;
-        for entry in &removed {
+        if stats.is_empty() {
+            return Ok(stats);
+        }
+        if let Err(err) = self.publish(&catalog, conn) {
+            for entry in &new_entries {
+                self.discard_new_file(entry);
+            }
+            return Err(err);
+        }
+        for entry in &removed_entries {
             self.retire_entry(entry);
         }
-        Ok(removed)
+        Ok(stats)
+    }
+
+    fn discard_new_file(&self, entry: &FileEntry) {
+        if entry.path.starts_with("s3://") {
+            if let Some(s3) = &self.s3 {
+                let _ = crate::s3::delete_uri(s3, &entry.path);
+            }
+        } else {
+            let _ = std::fs::remove_file(self.root.join(&entry.path));
+        }
     }
 
     /// Persist a candidate catalog. Remote publish happens first.
@@ -1212,8 +1269,9 @@ impl NativeState {
         // merging files from the open hour is safe.
         const MAX_GROUPS_PER_TABLE: usize = 4;
         const MAX_GROUP_BYTES: u64 = 512 * 1024 * 1024;
-        const MAX_GROUP_FILES: usize = 256;
+        const MAX_GROUP_FILES: usize = 512;
 
+        let mut pending: Vec<CompactionPending> = Vec::new();
         for def in parquet::TABLES {
             let table = def.name;
             let entries: Vec<FileEntry> = self
@@ -1366,8 +1424,6 @@ impl NativeState {
                         "warning: compacted {table} row count differs from manifest ({actual_rows} != {expected_rows}); using actual"
                     );
                 }
-                let is_s3 = path.starts_with("s3://");
-                let cleanup_path = path.clone();
                 let new_entry = FileEntry {
                     id: new_id,
                     path,
@@ -1382,26 +1438,22 @@ impl NativeState {
                     logical_bytes: group.iter().map(|entry| entry.logical_bytes).sum(),
                 };
                 let removed_ids: Vec<u64> = group.iter().map(|entry| entry.id).collect();
-                if let Err(err) =
-                    self.replace_files_on(Some(conn), table, &removed_ids, Some(new_entry))
-                {
-                    eprintln!("warning: compaction could not publish {table}: {err}");
-                    if is_s3 {
-                        if let Some(s3) = &self.s3 {
-                            let _ = crate::s3::delete_uri(s3, &cleanup_path);
-                        }
-                    } else {
-                        let _ = std::fs::remove_file(self.root.join(&cleanup_path));
-                    }
-                    continue;
-                }
-                stats.files_merged += removed_ids.len();
-                stats.files_written += 1;
-                stats.bytes_reclaimed = stats
-                    .bytes_reclaimed
-                    .saturating_add(group_bytes.saturating_sub(bytes));
+                pending.push(CompactionPending {
+                    table,
+                    removed_ids,
+                    group_bytes,
+                    new_entry,
+                });
                 merged_here += 1;
             }
+        }
+        let published = self.publish_compaction(Some(conn), pending)?;
+        for stat in published {
+            stats.files_merged += stat.removed;
+            stats.files_written += 1;
+            stats.bytes_reclaimed = stats
+                .bytes_reclaimed
+                .saturating_add(stat.group_bytes.saturating_sub(stat.new_bytes));
         }
         Ok(())
     }

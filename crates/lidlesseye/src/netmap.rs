@@ -41,7 +41,7 @@ use std::time::Duration;
 
 use lidlesseye_core::servicemap::{
     EXTERNAL_ID, InstanceInfo, NodeKind, ServiceEdge, ServiceMapBatch, ServiceNode, SqlObservation,
-    protocol_for_port, protocol_label, sql_fingerprint,
+    SqlObservationKey, protocol_for_port, protocol_label, sql_fingerprint,
 };
 use lidlesseye_ebpf::conntrack::{self, ConntrackConfig, ConntrackHandle, Flow, Role};
 use lidlesseye_ebpf::k8s::{PodIndex, PodMeta};
@@ -292,6 +292,7 @@ impl FlowMapper {
         // Pod UIDs are part of the key: two replicas share one workload node,
         // but the one-hop view must keep their traffic on separate cards.
         let mut edges: HashMap<EdgeKey, ServiceEdge> = HashMap::new();
+        let mut sql_index: HashMap<SqlObservationKey, usize> = HashMap::new();
         let containers = ContainerMap::scan(&self.pods);
         let mut skipped = 0usize;
         let mut hairpin = 0usize;
@@ -455,14 +456,15 @@ impl FlowMapper {
             };
             // SQL observations are captured from the client's send buffer, so
             // the flow's endpoint attribution is already the client/server
-            // pair. One row per observed statement; the store groups by
-            // fingerprint and window, preserving the operator detail.
+            // pair. Fold identical digest/endpoint rows into one observation
+            // per window instead of sending one row per statement; a busy
+            // database would otherwise dominate the ingest payload.
             for sql in &flow.sql_events {
                 let fingerprint = sql_fingerprint(sql);
                 if sql.trim().is_empty() || fingerprint.is_empty() {
                     continue;
                 }
-                batch.sql_events.push(SqlObservation {
+                let observation = SqlObservation {
                     sql: sql.clone(),
                     fingerprint,
                     protocol: protocol.clone(),
@@ -473,7 +475,18 @@ impl FlowMapper {
                     client_pod: client_pod.clone(),
                     server_pod: server_pod.clone(),
                     calls: 1,
-                });
+                };
+                let key = observation.key();
+                match sql_index.get(&key) {
+                    Some(&slot) => {
+                        batch.sql_events[slot].calls =
+                            batch.sql_events[slot].calls.saturating_add(1);
+                    }
+                    None => {
+                        sql_index.insert(key, batch.sql_events.len());
+                        batch.sql_events.push(observation);
+                    }
+                }
             }
             let this = nodes
                 .entry(local_node.id.clone())
@@ -1978,5 +1991,27 @@ mod tests {
             .find(|node| node.id == "shop/cart")
             .expect("the peer's workload is a node");
         assert_eq!((cart.pods, cart.ready), (1, 1));
+    }
+
+    #[test]
+    fn repeated_sql_events_in_one_window_are_aggregated() {
+        let mapper = mapper(&[("u1", "shop", "api", "10.0.0.2")]);
+        let mut client = flow(
+            ("10.0.0.2", 43210),
+            ("10.0.0.7", 5432),
+            Role::Client,
+            900,
+            2000,
+        );
+        client.sql_events = vec![
+            "SELECT * FROM orders WHERE id = 1".to_string(),
+            "SELECT * FROM orders WHERE id = 2".to_string(),
+            "SELECT * FROM orders WHERE id = 3".to_string(),
+            "SELECT count(*) FROM users".to_string(),
+        ];
+        let batch = mapper.batch(vec![client], 1);
+        assert_eq!(batch.sql_events.len(), 2, "{:?}", batch.sql_events);
+        assert_eq!(batch.sql_events[0].calls, 3);
+        assert_eq!(batch.sql_events[1].calls, 1);
     }
 }

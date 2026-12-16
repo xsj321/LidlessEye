@@ -1,3 +1,11 @@
+## [0.5.12] - 2026-12-16
+
+### Fixed
+- Large-cluster write stalls after the SQL feature: agents now aggregate repeated SQL observations for the same fingerprint and endpoints within a window before upload, instead of sending one row per observed call.
+- The server aggregates SQL observations again before upserting and batches more queued service-map windows into each Parquet transaction (64 windows instead of 16), cutting the number of manifest rewrites and DuckDB row-by-row inserts.
+- Compaction now publishes one manifest rewrite for all groups merged in a pass instead of rewriting the manifest once per group while holding the publish lock. On large catalogs this removes the multi-second publish lock stalls that backed up ingest, and each compaction group now merges up to 512 files.
+- Compaction files that lost a race with another compactor or prune are cleaned up instead of failing the whole pass.
+
 ## [0.5.11] - 2026-12-16
 
 ### Fixed
