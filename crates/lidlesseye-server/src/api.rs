@@ -1106,11 +1106,7 @@ pub async fn sql_insights(
     let now = now_ns();
     let (from, until) = params.range(now)?;
     let buckets = params.usize_param("buckets", 60).clamp(10, 240) as u64;
-    let step = (until - from)
-        .saturating_add(buckets - 1)
-        .checked_div(buckets)
-        .unwrap_or(1)
-        .max(1);
+    let (from, until, step) = align_sql_window(from, until, buckets);
     let limit = params.usize_param("limit", 12).clamp(1, 50);
     let filter = SqlFilter {
         query: params.get("q").unwrap_or_default().to_string(),
@@ -1130,6 +1126,27 @@ pub async fn sql_insights(
         .map_err(ApiError::from)?;
     state.record_query(&caller.tenant, started);
     Ok(Json(insights))
+}
+
+/// Snap a SQL trend window to a fixed bucket grid.
+///
+/// SQL buckets are keyed by the agent's fixed batch start timestamp. If the
+/// query window itself is anchored at `now`, every poll moves all bucket
+/// boundaries by the poll interval, so the same wall-clock slice of traffic is
+/// counted in different buckets on each refresh. Anchor the end to an absolute
+/// multiple of `step` and derive the start from it: the bars stay put until the
+/// grid advances by one whole step.
+fn align_sql_window(from: u64, until: u64, buckets: u64) -> (u64, u64, u64) {
+    let buckets = buckets.max(1);
+    let step = until
+        .saturating_sub(from)
+        .saturating_add(buckets - 1)
+        .checked_div(buckets)
+        .unwrap_or(1)
+        .max(1);
+    let aligned_until = until - until % step;
+    let aligned_from = aligned_until.saturating_sub(step.saturating_mul(buckets));
+    (aligned_from, aligned_until, step)
 }
 
 /// `GET /api/v1/servicemap`
@@ -1941,4 +1958,30 @@ pub struct DirectiveEdit {
     /// `jvm` so a client written before this field existed keeps working.
     #[serde(default)]
     pub kind: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::align_sql_window;
+
+    #[test]
+    fn sql_bucket_grid_is_stable_between_polls() {
+        let step = 15_000_000_000u64;
+        let base = 1_000_000_000_000u64;
+        let (from_a, until_a, step_a) = align_sql_window(base - 900_000_000_000, base, 60);
+        // A poll three seconds later must land on exactly the same grid.
+        let (from_b, until_b, step_b) = align_sql_window(
+            base - 900_000_000_000 + 3_000_000_000,
+            base + 3_000_000_000,
+            60,
+        );
+        assert_eq!(step_a, step);
+        assert_eq!(step_b, step);
+        assert_eq!((from_a, until_a), (from_b, until_b));
+        assert_eq!(until_a - from_a, step * 60);
+        // Crossing the next grid tick moves the window by one whole step.
+        let (from_c, until_c, _) = align_sql_window(base - 900_000_000_000 + step, base + step, 60);
+        assert_eq!(until_c - until_a, step);
+        assert_eq!(from_c - from_a, step);
+    }
 }

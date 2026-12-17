@@ -94,7 +94,7 @@ pub fn parse(payload: &[u8]) -> Option<Detail> {
     // A response carries no Host, but recognising it is what names the
     // protocol of a server-side flow: the kernel no longer classifies, and an
     // accepted socket only ever sends responses.
-    if payload.starts_with(b"HTTP/1.") {
+    if payload.starts_with(b"HTTP/1.") || is_http2_preface(payload) {
         return Some(Detail {
             protocol: protocol::HTTP,
             host: None,
@@ -131,6 +131,13 @@ pub(crate) fn is_http_request(payload: &[u8]) -> bool {
         b"PATCH ",
     ];
     METHODS.iter().any(|method| payload.starts_with(method))
+}
+
+/// The HTTP/2 connection preface starts with `P`, so a plain `P` prefix check
+/// would misread it as a PostgreSQL Parse and surface the frames after its
+/// first NUL as binary SQL text. Name it before any database parser sees it.
+fn is_http2_preface(payload: &[u8]) -> bool {
+    payload.starts_with(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n")
 }
 
 fn http_host(payload: &[u8]) -> Option<String> {
@@ -206,7 +213,14 @@ fn pg_sql(payload: &[u8]) -> Option<String> {
             return None;
         }
         let length = u32::from_be_bytes([rest[1], rest[2], rest[3], rest[4]]) as usize;
-        if length < 4 {
+        // A PostgreSQL message is capped by the protocol's 1 GiB packet limit.
+        // Without this check any TLS payload beginning with `P` (notably the
+        // HTTP/2 preface, `PRI * HTTP/2.0`) looks like a huge truncated Parse,
+        // and the first NUL inside the following binary frames becomes "SQL".
+        if !(4..=1 << 30).contains(&length) {
+            return None;
+        }
+        if rest[0] == b'P' && length < 8 {
             return None;
         }
         let declared_end = 1 + length;
@@ -421,6 +435,30 @@ mod tests {
     #[test]
     fn binary_noise_is_ignored() {
         assert!(parse(&[0x16, 0x03, 0x01, 0x02, 0x00, 0x01, 0x00, 0x01, 0xfc]).is_none());
+    }
+
+    #[test]
+    fn http2_preface_with_binary_frames_is_not_postgres_sql() {
+        // A Rust gRPC/HTTP2 client over TLS writes the preface followed by a
+        // binary SETTINGS frame. Its first byte is `P`, and the frame contains
+        // NULs, which used to turn the bytes after the first NUL into a bogus
+        // PostgreSQL statement attached to every TLS flow in the cgroup.
+        let mut payload = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n".to_vec();
+        payload.extend_from_slice(&[0x00, 0x00, 0x12, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00]);
+        payload.extend_from_slice(&[0x00, 0x03, 0x00, 0x00, 0x00, 0x64, 0x00, 0x04, 0x00]);
+        let detail = detail(&payload);
+        assert_eq!(detail.protocol, protocol::HTTP);
+        assert_eq!(detail.sql, None);
+    }
+
+    #[test]
+    fn a_large_pg_length_without_a_valid_parse_body_is_ignored() {
+        // Even a short non-HTTP payload that happens to start with P should not
+        // yield SQL when its declared length is outside the protocol limit or
+        // the Parse body has no terminator.
+        let mut fake = vec![b'P', 0x7f, 0xff, 0xff, 0xff];
+        fake.extend_from_slice(b"garbage\0more bytes");
+        assert!(parse(&fake).is_none());
     }
 
     #[test]

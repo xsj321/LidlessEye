@@ -623,7 +623,9 @@ fn attach_ssl_uprobes(ebpf: &mut Ebpf) -> Vec<String> {
     }
 
     let mut targets = Vec::new();
+    let mut paths = 0usize;
     for path in ssl_library_paths() {
+        paths += 1;
         for symbol in ["SSL_write", "SSL_write_ex"] {
             match probe.attach([symbol], path.as_path(), UProbeScope::AllProcesses) {
                 Ok(_) => targets.push(format!("{}:{symbol}", path.display())),
@@ -634,7 +636,12 @@ fn attach_ssl_uprobes(ebpf: &mut Ebpf) -> Vec<String> {
         }
     }
     if !targets.is_empty() {
-        info!(targets = targets.len(), "TLS uprobes attached");
+        info!(
+            targets = targets.len(),
+            libraries = paths,
+            "TLS uprobes attached"
+        );
+        debug!(?targets, "TLS uprobe target libraries");
     } else {
         warn!("no TLS library could be attached; encrypted flows keep only the port guess");
     }
@@ -659,16 +666,31 @@ fn ssl_library_paths() -> Vec<PathBuf> {
     const ROOTS: &[&str] = &[
         "/usr/lib/x86_64-linux-gnu",
         "/usr/lib/aarch64-linux-gnu",
+        "/lib/x86_64-linux-gnu",
+        "/lib/aarch64-linux-gnu",
         "/usr/lib64",
         "/lib64",
         "/usr/lib",
         "/usr/local/lib",
+        "/usr/local/lib64",
     ];
 
     let mut candidates: Vec<PathBuf> = Vec::new();
     for root in ROOTS {
         for name in NAMES {
             candidates.push(Path::new(root).join(name));
+        }
+        // Distro packages and bundled runtimes also ship version variants such
+        // as libssl.so.3.0.0. Enumerate the well-known directories rather than
+        // hard-coding every soname a vendor may choose.
+        if let Ok(entries) = std::fs::read_dir(root) {
+            for entry in entries.flatten() {
+                let name = entry.file_name();
+                let name = name.to_string_lossy();
+                if tls_library_name(&name) {
+                    candidates.push(entry.path());
+                }
+            }
         }
     }
     // Container images carry their own copy. `/proc/<pid>/root` resolves it in
@@ -690,6 +712,41 @@ fn ssl_library_paths() -> Vec<PathBuf> {
                     );
                 }
             }
+            // A process may load a private/build-tree OpenSSL via rpath or a
+            // bundled runtime outside the distro directories. The maps file
+            // names exactly the libraries this process has mapped.
+            let maps_path = Path::new("/proc").join(&pid).join("maps");
+            if let Ok(maps) = std::fs::read_to_string(maps_path) {
+                for line in maps.lines() {
+                    let mut fields = line.splitn(6, ' ');
+                    let _ = fields.next();
+                    let _ = fields.next();
+                    let _ = fields.next();
+                    let _ = fields.next();
+                    let _ = fields.next();
+                    let Some(path) = fields.next() else {
+                        continue;
+                    };
+                    let path = path.trim();
+                    if !path.starts_with('/') || path.ends_with(" (deleted)") {
+                        continue;
+                    }
+                    let name = Path::new(path)
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .unwrap_or_default();
+                    if !tls_library_name(name) {
+                        continue;
+                    }
+                    candidates.push(PathBuf::from(path));
+                    candidates.push(
+                        Path::new("/proc")
+                            .join(&pid)
+                            .join("root")
+                            .join(path.trim_start_matches('/')),
+                    );
+                }
+            }
         }
     }
 
@@ -701,6 +758,15 @@ fn ssl_library_paths() -> Vec<PathBuf> {
             Err(_) => false,
         })
         .collect()
+}
+
+/// Libraries that can carry the TLS entry points we probe. Match the versioned
+/// sonames (`libssl.so.3.0.0`, `libssl.so.1.1`) as well as the unversioned
+/// linker name, and the two other common TLS stacks.
+fn tls_library_name(name: &str) -> bool {
+    name.starts_with("libssl.so")
+        || name.starts_with("libgnutls.so")
+        || name.starts_with("libnss3.so")
 }
 
 /// Load the programs and start draining. `on_flows` runs on the collector

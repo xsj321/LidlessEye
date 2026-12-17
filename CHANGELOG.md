@@ -1,3 +1,10 @@
+## [0.5.14] - 2026-12-17
+
+### Fixed
+- PostgreSQL statements captured from Rust services that also speak HTTP/2 gRPC no longer show as garbage: the L7 parser now recognizes the HTTP/2 connection preface as HTTP instead of misreading it as a PostgreSQL `Parse` frame, and PostgreSQL framing rejects impossible lengths and truncated `Parse` headers.
+- TLS uprobe library discovery now covers Debian multiarch paths, more GNU TLS/NSS variants and libraries actually mapped by running processes, deduplicating by inode so all known OpenSSL libraries are attached once.
+- SQL activity buckets now align to a fixed epoch grid instead of sliding with every poll, so a historical time bucket no longer changes its count between refreshes.
+
 ## [0.5.13] - 2026-12-16
 
 ### Added
