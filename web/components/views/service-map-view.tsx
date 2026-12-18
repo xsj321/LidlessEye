@@ -20,7 +20,15 @@ import { QueryProgress } from "@/components/ui/query-progress";
 import { Input } from "@/components/ui/input";
 import { formatCount, formatDuration } from "@/lib/format";
 import { useT } from "@/lib/i18n";
-import { EDGE_DASH, EDGE_STYLE, KIND, nodeLabel, searchNodes } from "@/lib/servicemap-graph";
+import {
+  EDGE_DASH,
+  EDGE_STYLE,
+  KIND,
+  nodeLabel,
+  searchNodes,
+  visibleEdges,
+  visibleMap,
+} from "@/lib/servicemap-graph";
 import { dashboardStore } from "@/lib/store";
 import type { ServiceMapNode } from "@/lib/types";
 import { useDashboard } from "@/lib/use-dashboard";
@@ -112,8 +120,14 @@ export function ServiceMapView() {
   const searchInput = useRef<HTMLInputElement | null>(null);
   const [center, setCenter] = useState<{ id: string; nonce: number } | null>(null);
 
-  const allNodes = useMemo(() => map?.nodes ?? [], [map]);
-  const matches = useMemo(() => searchNodes(allNodes, query), [allNodes, query]);
+  const graph = useMemo(() => visibleMap(map?.nodes ?? [], map?.edges ?? []), [map]);
+  // The panel needs the unmerged rows: merging parallel edges for the map
+  // keeps one pod's UID and would credit its traffic to the wrong replica.
+  const graphEdges = useMemo(
+    () => visibleEdges(map?.nodes ?? [], map?.edges ?? []),
+    [map],
+  );
+  const matches = useMemo(() => searchNodes(graph.nodes, query), [graph.nodes, query]);
   const highlight = useMemo(
     () => (searchOpen && query ? new Set(matches.map((node) => node.id)) : undefined),
     [searchOpen, query, matches],
@@ -278,9 +292,11 @@ export function ServiceMapView() {
   }
 
   const windowSec = Math.max(1, (range.until - range.from) / 1e9);
-  const totalConnections = map.edges.reduce((sum, edge) => sum + (edge.connections ?? 0), 0);
-  const workloads = map.nodes.filter((node) => node.kind === "workload").length;
-  const services = map.nodes.filter((node) => node.kind === "service").length;
+  // The header describes the graph on screen: idle inventory and zero-traffic
+  // rows are omitted from the drawing, so they must not inflate these counts.
+  const totalConnections = graph.edges.reduce((sum, edge) => sum + (edge.connections ?? 0), 0);
+  const workloads = graph.nodes.filter((node) => node.kind === "workload").length;
+  const services = graph.nodes.filter((node) => node.kind === "service").length;
   const selectedNode = selected ? (byId.get(selected) ?? null) : null;
   const cpuOfSelected = selectedNode?.cpu_ns ?? 0;
 
@@ -288,7 +304,7 @@ export function ServiceMapView() {
     <div className="relative flex h-full min-h-0 flex-col gap-2">
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1 pr-1 text-[11px] text-muted-foreground">
         <span data-testid="map-summary">
-          {workloads} {t("workloads")} · {services} {t("services")} · {map.edges.length}{" "}
+          {workloads} {t("workloads")} · {services} {t("services")} · {graph.edges.length}{" "}
           {t("edges")} · {formatCount(totalConnections)} {t("new connections")}
         </span>
         <button
@@ -481,8 +497,8 @@ export function ServiceMapView() {
 
       <div className="min-h-0 flex-1" data-testid="service-map-canvas">
         <ServiceGraph
-          nodes={map.nodes}
-          edges={map.edges}
+          nodes={graph.nodes}
+          edges={graph.edges}
           windowSec={windowSec}
           selected={selected}
           onSelect={onSelect}
@@ -498,7 +514,7 @@ export function ServiceMapView() {
       <NodePanel
         node={selectedNode}
         nodes={byId}
-        edges={map.edges}
+        edges={graphEdges}
         range={range}
         onSelect={onSelectRequired}
         onClose={close}

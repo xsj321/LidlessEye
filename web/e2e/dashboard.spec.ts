@@ -68,6 +68,7 @@ const SERVICE_MAP = {
       protocol: "http",
       client_container: "app",
       server_container: "app",
+      client_pod: "uid-a-1",
       connections: 20,
       retransmits: 1,
       tx_bytes: 12_000,
@@ -80,6 +81,8 @@ const SERVICE_MAP = {
       protocol: "tcp",
       client_container: "app",
       server_container: "app",
+      client_pod: "uid-c-1",
+      server_pod: "uid-a-2",
       connections: 4,
       tx_bytes: 2_000,
       rx_bytes: 3_000,
@@ -97,6 +100,7 @@ const SERVICE_MAP = {
       client: "shop/a",
       server: "192.0.2.10",
       protocol: "io",
+      client_pod: "uid-a-1",
       connections: 3,
       tx_bytes: 700,
       rx_bytes: 100,
@@ -543,6 +547,70 @@ test.describe("service map sheet", () => {
     ).toHaveCount(0);
   });
 
+  test("a neighbourhood leaves out idle replicas but keeps every connected pod", async ({
+    page,
+  }) => {
+    await mockApi(page);
+
+    // shop/a has an extra idle replica in its history payload. It must not be
+    // drawn as a neighbour.
+    await page.route(/\/api\/v1\/servicemap\/history\?/, (route) => {
+      const requested = new URL(route.request().url()).searchParams.get("node") ?? "";
+      if (requested !== "shop/a") return route.fallback();
+      return route.fulfill({
+        contentType: "application/json",
+        body: JSON.stringify({
+          node: requested,
+          from_ns: SERVICE_MAP.from_ns,
+          until_ns: SERVICE_MAP.until_ns,
+          step_ns: 15_000_000_000,
+          points: [],
+          edges: [],
+          instances: [
+            ...NODE_A.instances,
+            { name: "a-idle", uid: "uid-a-idle", node: "n3", ready: true },
+          ],
+          containers: NODE_A.containers,
+          runtime: NODE_A.runtime,
+        }),
+      });
+    });
+    await openMap(page, "shop/a");
+    await expect(
+      page.locator('[data-testid="map-neighborhood-self"][data-pod-uid]'),
+    ).toHaveCount(2);
+    await expect(page.locator('[data-pod-uid="uid-a-idle"]')).toHaveCount(0);
+
+    // A workload with one connected pod and one idle replica keeps only the
+    // one that carries the observed hop, both for self and for the peer.
+    await page.route(/\/api\/v1\/servicemap\?/, (route) =>
+      route.fulfill({
+        contentType: "application/json",
+        body: JSON.stringify({
+          ...SERVICE_MAP,
+          nodes: [
+            { ...NODE_A, instances: [{ name: "a-7d9-1", uid: "uid-a-1", node: "n1", ready: true }, { name: "a-7d9-2", uid: "uid-a-2", node: "n2", ready: true }, { name: "a-idle", uid: "uid-a-idle", node: "n3", ready: true }] },
+            { ...NODE_C, instances: [{ name: "c-1", uid: "uid-c-1", node: "n1", ready: true }, { name: "c-idle", uid: "uid-c-idle", node: "n2", ready: true }] },
+            NODE_B,
+            NODE_EXT,
+          ],
+          edges: SERVICE_MAP.edges.filter((edge) => edge.server !== "shop/b"),
+        }),
+      }),
+    );
+    await page.locator('[data-view="overview"]').click();
+    await page.locator('[data-view="servicemap"]').click();
+    await page.locator('[data-testid="map-node"][data-node="shop/a"]').click();
+    await expect(
+      page.locator('[data-testid="map-neighborhood-self"][data-pod-uid]'),
+    ).toHaveCount(2);
+    await expect(page.locator('[data-pod-uid="uid-a-idle"]')).toHaveCount(0);
+    const cards = page.locator('[data-testid="map-neighborhood-self"][data-pod-uid]');
+    await expect(page.locator('[data-testid="map-neighborhood-self"][data-pod-uid="uid-a-2"]')).toHaveCount(1);
+    await expect(page.locator('[data-testid="map-neighborhood-peer"][data-pod-uid="uid-c-1"]')).toHaveCount(1);
+    await expect(page.locator('[data-pod-uid="uid-c-idle"]')).toHaveCount(0);
+  });
+
   test("a node with no edges is left out of the drawing", async ({ page }) => {
     await mockApi(page);
     const orphan = {
@@ -572,6 +640,10 @@ test.describe("service map sheet", () => {
     await expect(
       page.locator('[data-testid="map-node"][data-node="orphan/lone"]'),
     ).toHaveCount(0);
+    // Idle inventory is not counted in the header either.
+    await expect(page.locator('[data-testid="map-summary"]')).toContainText(
+      "2 workloads · 1 services · 4 edges",
+    );
   });
 
   test("the profiling tab draws a sized flamegraph", async ({ page }) => {
@@ -755,7 +827,11 @@ test.describe("service map sheet", () => {
       page.getByRole("button", { name: "Open the neighbourhood of k7 (caller)" }),
     ).toBeAttached();
     const peers = await page.locator('[data-testid="map-neighborhood-peer"]').count();
-    expect(peers).toBeGreaterThanOrEqual(12);
+    // Eight bulk callers, `shop/c` (one attributed pod card), `shop/b`, and
+    // the external destination. `shop/c` used to contribute a second card for
+    // its unattributed edge; it no longer draws an idle replica beside the
+    // pod that carried the hop.
+    expect(peers).toBeGreaterThanOrEqual(11);
   });
 
   test("the neighbourhood reads peers concurrently without an unbounded burst", async ({

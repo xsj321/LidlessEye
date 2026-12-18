@@ -363,6 +363,14 @@ the node in the middle, callees on the right, every edge labelled like the map's
 and every card clickable, so walking the graph is one hop per click. A column
 with nothing in it is dropped and its space given to the others.
 
+Only hops with observed traffic (new connections, or bytes sent or received) are
+drawn, and both endpoints must be known; a card with no such hop is inventory
+rather than a relationship and stays off the map and its search results. Inside
+the neighbourhood, a peer workload or the selected workload itself appears only
+for the pods that actually carried a hop, so an idle replica in the same
+deployment is not drawn beside the active ones. The counts in the row above the
+map describe the visible graph.
+
 The hop uses its own layout and its own card, not the big map's. A workload is
 **one card that owns its containers**: the header names the workload, and below
 it one translucent pane per container rests on the card — no spine, no border

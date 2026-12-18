@@ -32,9 +32,9 @@ import { useT } from "@/lib/i18n";
 import { useSettings } from "@/lib/settings";
 import {
   mapZones,
-  mergeParallelEdges,
   nodeLabel,
   placeNodes,
+  visibleMap,
   worldBounds,
 } from "@/lib/servicemap-graph";
 import type { Box, MapZone } from "@/lib/servicemap-graph";
@@ -152,32 +152,14 @@ export function ServiceGraph({
     // One stroke per pair: the payload keeps an edge per protocol and container
     // pair for the panel, and drawing all of them puts four identical curves on
     // the same pixels.
-    const merged = mergeParallelEdges(edges);
-    if (!focusing || !selected) {
-      // A node with no edge has nothing to say on a map of who talks to whom:
-      // it cannot be reached from any other card, and a lone card parked in
-      // the corner only makes the layout wider. The backend keeps it because
-      // other views count it; the drawing does not need it. When there are no
-      // edges at all the whole payload is kept so an empty map stays an empty
-      // map rather than turning into "No traffic" while nodes exist.
-      if (merged.length === 0) return { nodes, edges: merged };
-      const linked = new Set<string>();
-      for (const edge of merged) {
-        linked.add(edge.client);
-        linked.add(edge.server);
-      }
-      return { nodes: nodes.filter((node) => linked.has(node.id)), edges: merged };
-    }
+    const map = visibleMap(nodes, edges);
+    if (!focusing || !selected) return map;
     // Peer-to-peer edges are deliberately *not* kept. They cross the middle of
     // the lens and run under the cards on the far side, which reads as a line
     // that ends nowhere. The lens answers "what does this node talk to", so
-    // only the edges that touch it are drawn.
-    const present = new Set(nodes.map((node) => node.id));
-    const incident = merged.filter(
-      (edge) =>
-        (edge.client === selected || edge.server === selected) &&
-        present.has(edge.client) &&
-        present.has(edge.server),
+    // only the visible edges that touch it are drawn.
+    const incident = map.edges.filter(
+      (edge) => edge.client === selected || edge.server === selected,
     );
     const keep = new Set<string>([selected]);
     for (const edge of incident) {
@@ -185,7 +167,7 @@ export function ServiceGraph({
       keep.add(edge.server);
     }
     return {
-      nodes: nodes.filter((node) => keep.has(node.id)),
+      nodes: map.nodes.filter((node) => keep.has(node.id)),
       edges: incident,
     };
   }, [nodes, edges, focusing, selected]);

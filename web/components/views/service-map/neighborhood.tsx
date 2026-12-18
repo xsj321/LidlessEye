@@ -23,7 +23,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { PointerEvent as ReactPointerEvent, WheelEvent as ReactWheelEvent } from "react";
 import { Maximize2, Minus, Plus } from "lucide-react";
 
-import { KIND, edgeWeight, formatRate, nodeLabel, nodeMeta } from "@/lib/servicemap-graph";
+import { KIND, edgeWeight, formatRate, nodeLabel, nodeMeta, visibleEdges } from "@/lib/servicemap-graph";
 import type { Box } from "@/lib/servicemap-graph";
 import type { ServiceMapEdge, ServiceMapNode } from "@/lib/types";
 import { Button } from "@/components/ui/button";
@@ -280,15 +280,20 @@ export function Neighborhood({
     observer.current = created;
   }, []);
 
+  const related = useMemo(() => {
+    return visibleEdges([...nodes.values()], edges).filter(
+      (edge) => edge.client === node.id || edge.server === node.id,
+    );
+  }, [edges, node.id, nodes]);
   const inbound = useMemo(
     () =>
-      edges.filter((edge) => edge.server === node.id).sort((a, b) => edgeWeight(b) - edgeWeight(a)),
-    [edges, node.id],
+      related.filter((edge) => edge.server === node.id).sort((a, b) => edgeWeight(b) - edgeWeight(a)),
+    [related, node.id],
   );
   const outbound = useMemo(
     () =>
-      edges.filter((edge) => edge.client === node.id).sort((a, b) => edgeWeight(b) - edgeWeight(a)),
-    [edges, node.id],
+      related.filter((edge) => edge.client === node.id).sort((a, b) => edgeWeight(b) - edgeWeight(a)),
+    [related, node.id],
   );
 
   const allUp = useMemo(() => groupPeers(inbound, (edge) => edge.client), [inbound]);
@@ -312,14 +317,22 @@ export function Neighborhood({
       const instances = (info.instances ?? []).filter((item) => item.uid);
       const known = new Set(instances.map((item) => item.uid));
       const prefix = side === "self" ? "self" : `${side}:${id}`;
-      const unattributed = related.some((edge) => {
+      const connected = new Set<string>();
+      let unattributed = false;
+      for (const edge of related) {
         const uid = podUidForCard(edge, id, side);
-        return !uid || !known.has(uid);
-      });
-      if (instances.length === 0 || unattributed) {
+        if (!uid || !known.has(uid)) unattributed = true;
+        else connected.add(uid);
+      }
+      // History lists every replica of the workload. A replica with no edge
+      // in this window has no card: drawing it beside connected replicas
+      // reads as a peer that is linked when nothing connects it. Traffic
+      // without a known pod UID keeps one workload-level fallback card.
+      if (instances.length === 0 || unattributed || connected.size === 0) {
         out.push({ key: prefix, id, side });
       }
-      for (const instance of instances.slice(0, MAX_PODS)) {
+      const used = instances.filter((item) => item.uid && connected.has(item.uid));
+      for (const instance of used.slice(0, MAX_PODS)) {
         out.push({
           key: `${prefix}::pod:${instance.uid}`,
           id,
@@ -328,12 +341,12 @@ export function Neighborhood({
           podName: instance.name,
         });
       }
-      if (instances.length > MAX_PODS) {
+      if (used.length > MAX_PODS) {
         out.push({
           key: `${prefix}::more`,
           id,
           side,
-          morePods: instances.length - MAX_PODS,
+          morePods: used.length - MAX_PODS,
         });
       }
     };
@@ -389,7 +402,7 @@ export function Neighborhood({
       const other = slotsOf.get(end === "client" ? edge.server : edge.client);
       return other?.up ? "up" : "down";
     },
-    [node.id, slotsOf],
+    [related, node.id, slotsOf],
   );
 
   // Containers worth a row, in reading order: the ones that actually carried
@@ -427,7 +440,7 @@ export function Neighborhood({
       slot.set(name, (slot.get(name) ?? 0) + weight);
       traffic.set(owner, slot);
     };
-    for (const edge of edges) {
+    for (const edge of related) {
       const weight = edgeWeight(edge);
       add(
         edge.client,
@@ -459,14 +472,14 @@ export function Neighborhood({
       });
     }
     return out;
-  }, [edges, nodes, slots, cardSideOf]);
+  }, [related, nodes, slots, cardSideOf]);
 
   // Which columns carry same-side arcs. The layout reserves room outside those
   // columns for them, so an arc never has to be clipped at the drawing's edge.
   const arcSides = useMemo(() => {
     let up = false;
     let down = false;
-    for (const edge of edges) {
+    for (const edge of related) {
       if (edge.client === node.id || edge.server === node.id) continue;
       const a = slotsOf.get(edge.client);
       const b = slotsOf.get(edge.server);
@@ -475,7 +488,7 @@ export function Neighborhood({
       else if (a.down && b.down) down = true;
     }
     return { up, down };
-  }, [edges, node.id, slotsOf]);
+  }, [related, node.id, slotsOf]);
 
   const layout = useMemo<Layout>(() => {
     const rowCountOf = (id: string) => {
@@ -785,7 +798,7 @@ export function Neighborhood({
       string,
       { client: string; server: string; edges: ServiceMapEdge[]; weight: number; side: "up" | "down" }
     >();
-    for (const edge of edges) {
+    for (const edge of related) {
       if (edge.client === node.id || edge.server === node.id) continue;
       const a = slotsOf.get(edge.client);
       const b = slotsOf.get(edge.server);
@@ -835,7 +848,7 @@ export function Neighborhood({
       }
     }
     return { edges: out, depths, hidden: ranked.length - drawn.length };
-  }, [edges, node.id, slotsOf, slotKeyOf, endpoint, foldByPorts, layout.anchors]);
+  }, [related, node.id, slotsOf, slotKeyOf, endpoint, foldByPorts, layout.anchors]);
 
   /** Callers bow left, callees bow right: away from the selected workload. */
   const bowSide = useCallback(
