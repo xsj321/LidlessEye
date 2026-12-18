@@ -1,3 +1,8 @@
+## [Unreleased]
+
+### Fixed
+- Service map now hides nodes and edges that carry no observed traffic (new connections, bytes sent or received), instead of showing unrelated inventory in the drawing, search, and header counts. The neighbourhood panel likewise limits peers and the selected workload to pods that actually carried a hop, so idle replicas no longer appear as connected neighbours.
+
 ## [0.5.16] - 2026-12-18
 
 ### Fixed

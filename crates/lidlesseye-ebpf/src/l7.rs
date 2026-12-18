@@ -533,7 +533,11 @@ mod tests {
         let sql = "SELECT * FROM t_1";
         assert_eq!(sql.len(), 17);
         let length = 4 + sql.len() + 1;
-        assert_eq!(length & 0xff, 0x16, "low length byte triggers the collision");
+        assert_eq!(
+            length & 0xff,
+            0x16,
+            "low length byte triggers the collision"
+        );
         let mut message = vec![b'Q'];
         message.extend_from_slice(&(length as u32).to_be_bytes());
         message.extend_from_slice(sql.as_bytes());
@@ -563,7 +567,10 @@ mod tests {
     /// PostgreSQL parser must not accept its body as a complete Query.
     #[test]
     fn mysql_packet_with_pg_collision_header_stays_mysql() {
-        let sql = format!("SELECT id, total FROM orders WHERE id = {}", "42 + ".repeat(15) + "0");
+        let sql = format!(
+            "SELECT id, total FROM orders WHERE id = {}",
+            "42 + ".repeat(15) + "0"
+        );
         let sql = &sql[..81];
         let sql = sql.trim_end_matches(|c: char| !c.is_ascii_alphanumeric());
         let mut packet = vec![sql.len() as u8 + 1, 0, 0, 0, 0x03];

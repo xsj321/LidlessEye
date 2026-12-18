@@ -114,6 +114,42 @@ export const KIND_ORDER: Record<string, number> = {
   external: 2,
 };
 
+/**
+ * Edges with observed traffic between two known, distinct endpoints.
+ *
+ * A positive edge is the evidence that a connection existed; a CPU-only or
+ * idle node is not. Retransmits alone are not traffic. The edges stay
+ * unmerged: the neighbourhood needs one entry per pod and container pair to
+ * attribute cards to the replicas that actually carried the traffic.
+ */
+export function visibleEdges(nodes: ServiceMapNode[], edges: ServiceMapEdge[]): ServiceMapEdge[] {
+  const present = new Set(nodes.map((node) => node.id));
+  return edges.filter(
+    (edge) =>
+      ((edge.connections ?? 0) > 0 ||
+        (edge.tx_bytes ?? 0) > 0 ||
+        (edge.rx_bytes ?? 0) > 0) &&
+      edge.client !== edge.server &&
+      present.has(edge.client) &&
+      present.has(edge.server),
+  );
+}
+
+/**
+ * The service-level map: one stroke per container pair, and only the nodes
+ * that stroke connects. A node with no surviving edge is inventory, not a
+ * relationship, so it is left out of the drawing.
+ */
+export function visibleMap(nodes: ServiceMapNode[], edges: ServiceMapEdge[]) {
+  const links = mergeParallelEdges(visibleEdges(nodes, edges));
+  const linked = new Set<string>();
+  for (const edge of links) {
+    linked.add(edge.client);
+    linked.add(edge.server);
+  }
+  return { nodes: nodes.filter((node) => linked.has(node.id)), edges: links };
+}
+
 /** Colours of a node by kind. The left bar and the card tint read from these.
  *
  * The tint is a mix of the card surface and the bar colour at ~8%: enough to
