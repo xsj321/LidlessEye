@@ -1,3 +1,8 @@
+## [0.5.15] - 2026-12-18
+
+### Fixed
+- Helm no longer renders the numeric `server.scanChunkRows` and `server.queryConcurrency` values in scientific notation, which made the server fail at startup with `invalid value '1.2e+06' for '--scan-chunk-rows <SCAN_CHUNK_ROWS>': invalid digit found in string`. Both flags are now emitted as base-10 integers.
+
 ## [0.5.14] - 2026-12-17
 
 ### Fixed

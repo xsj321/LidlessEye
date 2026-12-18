@@ -53,8 +53,11 @@ spec:
                    cap), and `default` would rewrite it. A release upgraded
                    with --reuse-values predates this key, so it must fall back
                    to the flag's own default rather than render empty. */}}
-            - --query-concurrency={{ ternary .Values.server.queryConcurrency 6 (hasKey .Values.server "queryConcurrency") }}
-            - --scan-chunk-rows={{ ternary .Values.server.scanChunkRows 1200000 (hasKey .Values.server "scanChunkRows") }}
+            {{- /* Render numeric values as decimal integers, never Go template
+                   scientific notation: 1200000 must reach the CLI as
+                   "1200000", not "1.2e+06", which clap rejects. */}}
+            - {{ printf "--query-concurrency=%d" (int (ternary .Values.server.queryConcurrency 6 (hasKey .Values.server "queryConcurrency"))) | quote }}
+            - {{ printf "--scan-chunk-rows=%d" (int (ternary .Values.server.scanChunkRows 1200000 (hasKey .Values.server "scanChunkRows"))) | quote }}
             - --storage-mode={{ .Values.server.storage.mode }}
             {{- if or (eq .Values.server.storage.mode "parquet") (eq .Values.server.storage.mode "s3") }}
             - --s3-bucket={{ .Values.server.storage.s3.bucket }}
