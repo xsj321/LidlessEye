@@ -22,6 +22,10 @@ const nextConfig = {
   eslint: { ignoreDuringBuilds: true },
   ...(isDev
     ? {
+        // Next 16 blocks dev assets/HMR for origins other than the hostname the
+        // dev server was started with. Playwright and the README both point at
+        // 127.0.0.1, so allow it explicitly or the page never hydrates there.
+        allowedDevOrigins: ["127.0.0.1"],
         async rewrites() {
           return [
             { source: "/api/:path*", destination: `${devApiTarget}/api/:path*` },
