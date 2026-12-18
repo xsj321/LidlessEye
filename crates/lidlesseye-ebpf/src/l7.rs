@@ -43,6 +43,15 @@ pub struct Detail {
     pub sql: Option<String>,
 }
 
+/// One protocol parser's reading of the sample. `complete` distinguishes a
+/// whole packet/message from a prefix cut by the probe sample or a TCP write.
+#[derive(Debug)]
+struct SqlMatch {
+    protocol: u32,
+    sql: String,
+    complete: bool,
+}
+
 /// One decoded ring-buffer record.
 #[derive(Debug, Clone)]
 pub struct Sample<'a> {
@@ -101,21 +110,28 @@ pub fn parse(payload: &[u8]) -> Option<Detail> {
             sql: None,
         });
     }
-    if let Some(sql) = mysql_sql(payload) {
-        return Some(Detail {
-            protocol: protocol::MYSQL,
-            host: None,
-            sql: Some(sql),
-        });
-    }
-    if let Some(sql) = pg_sql(payload) {
-        return Some(Detail {
-            protocol: protocol::POSTGRES,
-            host: None,
-            sql: Some(sql),
-        });
-    }
-    None
+    // A PostgreSQL `Parse` with a 22-byte message has the header
+    // `P 00 00 00 16`: little-endian MySQL sees a sequence of 0 and
+    // COM_STMT_PREPARE (0x16), then reads the statement name after it as SQL.
+    // A PostgreSQL `QUERY` whose length ends in 0x16 collides the same way.
+    // A real MySQL packet whose payload length ends in 0x50/0x51 starts with
+    // `P`/`Q` too, so classify from both readings instead of blindly swapping
+    // their order. The PostgreSQL parser is strict about frame structure and
+    // C-string boundaries; when both readings succeed, the PostgreSQL one wins
+    // unless the MySQL packet is complete and the PostgreSQL one is still cut.
+    let mysql = mysql_sql(payload);
+    let pg = pg_sql(payload);
+    let matched = match (mysql, pg) {
+        (Some(mysql), Some(pg)) if pg.complete || !mysql.complete => pg,
+        (Some(mysql), _) => mysql,
+        (None, Some(pg)) => pg,
+        (None, None) => return None,
+    };
+    Some(Detail {
+        protocol: matched.protocol,
+        host: None,
+        sql: Some(matched.sql),
+    })
 }
 
 /// A request line is the only place the client's intent can be read; matching
@@ -173,7 +189,7 @@ fn http_host(payload: &[u8]) -> Option<String> {
 
 /// MySQL packets are `length(3) + sequence(1) + command + body`. A write can
 /// hold several of them, so walk the chain until one carries a statement.
-fn mysql_sql(payload: &[u8]) -> Option<String> {
+fn mysql_sql(payload: &[u8]) -> Option<SqlMatch> {
     let mut rest = payload;
     for _ in 0..4 {
         if rest.len() < 5 || rest[3] != 0 {
@@ -189,9 +205,17 @@ fn mysql_sql(payload: &[u8]) -> Option<String> {
         // COM_QUERY carries the text directly; COM_STMT_PREPARE carries the
         // statement a driver wants a handle for. Both are what a client sends.
         if (rest[4] == 0x03 || rest[4] == 0x16) && end > 5 {
-            let sql = sql_text(&rest[5..end], truncated);
+            let body = &rest[5..end];
+            if !looks_like_sql_text(body) {
+                return None;
+            }
+            let sql = sql_text(body, truncated);
             if !sql.is_empty() {
-                return Some(sql);
+                return Some(SqlMatch {
+                    protocol: protocol::MYSQL,
+                    sql,
+                    complete: !truncated,
+                });
             }
         }
         if truncated || packet_end >= rest.len() {
@@ -206,7 +230,7 @@ fn mysql_sql(payload: &[u8]) -> Option<String> {
 /// `Q` is a simple query and carries the statement from byte 5. `P` is a
 /// Parse whose body is `statement-name\0 query\0`; the prepared statement text
 /// is the part that names tables and columns.
-fn pg_sql(payload: &[u8]) -> Option<String> {
+fn pg_sql(payload: &[u8]) -> Option<SqlMatch> {
     let mut rest = payload;
     for _ in 0..4 {
         if rest.len() < 5 {
@@ -217,38 +241,110 @@ fn pg_sql(payload: &[u8]) -> Option<String> {
         // Without this check any TLS payload beginning with `P` (notably the
         // HTTP/2 preface, `PRI * HTTP/2.0`) looks like a huge truncated Parse,
         // and the first NUL inside the following binary frames becomes "SQL".
-        if !(4..=1 << 30).contains(&length) {
-            return None;
-        }
-        if rest[0] == b'P' && length < 8 {
+        let minimum = if rest[0] == b'P' { 8 } else { 5 };
+        if !(minimum..=1 << 30).contains(&length) {
             return None;
         }
         let declared_end = 1 + length;
+        let complete = declared_end <= rest.len();
         let end = declared_end.min(rest.len());
         let body = &rest[5..end];
-        // Only a shortfall of more than the terminator means the statement
-        // itself was cut: TCP is free to split a message exactly before the
-        // NUL, and a Parse keeps more fields after the query anyway.
+        // Only a shortfall of more than one byte means the statement itself
+        // was cut: TCP is free to split a message exactly before the NUL.
         let cut = declared_end > rest.len() + 1;
         let sql = match rest[0] {
-            b'Q' => (!body.is_empty()).then(|| sql_text(body, cut)),
-            b'P' => body
-                .iter()
-                .position(|&byte| byte == 0)
-                .map(|zero| sql_text(&body[zero + 1..], cut)),
+            b'Q' => Some(postgres_query_sql(body, complete, cut)?),
+            b'P' => Some(postgres_parse_sql(body, complete, cut)?),
             _ => None,
         };
         if let Some(sql) = sql
             && !sql.is_empty()
         {
-            return Some(sql);
+            return Some(SqlMatch {
+                protocol: protocol::POSTGRES,
+                sql,
+                complete,
+            });
         }
-        if end >= rest.len() {
+        if !complete || end >= rest.len() {
             return None;
         }
         rest = &rest[end..];
     }
     None
+}
+
+/// A PostgreSQL `Query` body is one C string. In a complete message the NUL
+/// must close the body exactly; accepting a short prefix from a different
+/// protocol would turn its header bytes into a statement.
+fn postgres_query_sql(body: &[u8], complete: bool, cut: bool) -> Option<String> {
+    if body.is_empty() {
+        return None;
+    }
+    if complete {
+        let text = body.strip_suffix(&[0])?;
+        if text.contains(&0) || !looks_like_sql_text(text) {
+            return None;
+        }
+        let sql = sql_text(text, false);
+        return (!sql.is_empty()).then_some(sql);
+    }
+    // A split write may not have reached the terminator yet. A NUL before the
+    // declared end would mean the frame length itself is wrong.
+    if body.contains(&0) || !looks_like_sql_text(body) {
+        return None;
+    }
+    let sql = sql_text(body, cut);
+    (!sql.is_empty()).then_some(sql)
+}
+
+/// A PostgreSQL `Parse` body is `statement-name NUL query NUL` followed by an
+/// int16 parameter count and one 32-bit parameter type per count. The name is
+/// not SQL: skip it before reading the query, and require both C strings to be
+/// properly bounded when the whole frame is present.
+fn postgres_parse_sql(body: &[u8], complete: bool, cut: bool) -> Option<String> {
+    let name_end = body.iter().position(|&byte| byte == 0)?;
+    let query_start = name_end + 1;
+    if query_start >= body.len() {
+        return None;
+    }
+    let query_rest = &body[query_start..];
+    if let Some(query_end) = query_rest.iter().position(|&byte| byte == 0) {
+        let query = &query_rest[..query_end];
+        if !looks_like_sql_text(query) {
+            return None;
+        }
+        if complete {
+            // A complete Parse carries the parameter-type count and that many
+            // 32-bit OIDs after the query C string. Random binary or a MySQL
+            // prefix that happens to align must not pass as a Parse.
+            let after = &query_rest[query_end + 1..];
+            if after.len() < 2 {
+                return None;
+            }
+            let typed = usize::from(u16::from_be_bytes([after[0], after[1]]));
+            if after.len() - 2 != typed.checked_mul(4)? {
+                return None;
+            }
+        }
+        let sql = sql_text(query, false);
+        return (!sql.is_empty()).then_some(sql);
+    }
+    if complete || !looks_like_sql_text(query_rest) {
+        return None;
+    }
+    let sql = sql_text(query_rest, cut);
+    (!sql.is_empty()).then_some(sql)
+}
+
+/// Text protocols carry SQL, not arbitrary binary headers. NUL and non-text
+/// control bytes are framing/payload noise; high bytes are left alone because
+/// MySQL and PostgreSQL statements may use a non-UTF-8 client encoding.
+fn looks_like_sql_text(bytes: &[u8]) -> bool {
+    !bytes.is_empty()
+        && !bytes
+            .iter()
+            .any(|&byte| byte == 0 || (byte < 0x20 && !matches!(byte, b'\t' | b'\n' | b'\r')))
 }
 
 fn sql_text(bytes: &[u8], truncated: bool) -> String {
@@ -407,10 +503,97 @@ mod tests {
         body.extend_from_slice(b"s1\0");
         body.extend_from_slice(sql.as_bytes());
         body.push(0);
+        body.extend_from_slice(&0u16.to_be_bytes());
         let mut message = vec![b'P'];
         message.extend_from_slice(&((body.len() + 4) as u32).to_be_bytes());
         message.extend_from_slice(&body);
         assert_eq!(detail(&message).sql.as_deref(), Some(sql));
+    }
+
+    /// The collision the MySQL-first order used to hide: a 22-byte PostgreSQL
+    /// Parse has header bytes `P 00 00 00 16`, which little-endian MySQL reads
+    /// as a truncated COM_STMT_PREPARE whose body starts at the statement name.
+    #[test]
+    fn postgres_parse_length_22_is_classified_as_postgres() {
+        let mut message = vec![b'P', 0, 0, 0, 22];
+        message.extend_from_slice(b"s1\0SELECT ?\0");
+        message.extend_from_slice(&1u16.to_be_bytes());
+        message.extend_from_slice(&23u32.to_be_bytes());
+        assert_eq!(message.len(), 23);
+        let parsed = detail(&message);
+        assert_eq!(parsed.protocol, protocol::POSTGRES);
+        assert_eq!(parsed.sql.as_deref(), Some("SELECT ?"));
+    }
+
+    /// A PostgreSQL Query whose declared length ends in 0x16 is also a MySQL
+    /// COM_STMT_PREPARE collision; the big-endian framing and C-string
+    /// boundary must win.
+    #[test]
+    fn postgres_query_length_ending_in_16_is_classified_as_postgres() {
+        let sql = "SELECT * FROM t_1";
+        assert_eq!(sql.len(), 17);
+        let length = 4 + sql.len() + 1;
+        assert_eq!(length & 0xff, 0x16, "low length byte triggers the collision");
+        let mut message = vec![b'Q'];
+        message.extend_from_slice(&(length as u32).to_be_bytes());
+        message.extend_from_slice(sql.as_bytes());
+        message.push(0);
+        let parsed = detail(&message);
+        assert_eq!(parsed.protocol, protocol::POSTGRES);
+        assert_eq!(parsed.sql.as_deref(), Some(sql));
+    }
+
+    /// The reverse collision: a real MySQL packet whose header starts with
+    /// `P` because its 80-byte length fits PostgreSQL's Parse signature must
+    /// stay MySQL instead of being stolen by the PostgreSQL branch.
+    #[test]
+    fn mysql_prepared_with_pg_collision_header_stays_mysql() {
+        let sql = format!("INSERT INTO carts (id) VALUES ({})", "?,".repeat(38) + "?");
+        let sql = &sql[..80];
+        let sql = sql.trim_end_matches(',');
+        let mut packet = vec![sql.len() as u8 + 1, 0, 0, 0, 0x16];
+        packet.extend_from_slice(sql.as_bytes());
+        assert_eq!(packet.len(), 4 + 81);
+        let parsed = detail(&packet);
+        assert_eq!(parsed.protocol, protocol::MYSQL);
+        assert_eq!(parsed.sql.as_deref(), Some(sql));
+    }
+
+    /// A real MySQL packet with an 81-byte body starts with `Q` (0x51); the
+    /// PostgreSQL parser must not accept its body as a complete Query.
+    #[test]
+    fn mysql_packet_with_pg_collision_header_stays_mysql() {
+        let sql = format!("SELECT id, total FROM orders WHERE id = {}", "42 + ".repeat(15) + "0");
+        let sql = &sql[..81];
+        let sql = sql.trim_end_matches(|c: char| !c.is_ascii_alphanumeric());
+        let mut packet = vec![sql.len() as u8 + 1, 0, 0, 0, 0x03];
+        packet.extend_from_slice(sql.as_bytes());
+        let parsed = detail(&packet);
+        assert_eq!(parsed.protocol, protocol::MYSQL);
+        assert_eq!(parsed.sql.as_deref(), Some(sql));
+    }
+
+    /// A PostgreSQL Parse split by a TCP write is still PostgreSQL, even when
+    /// the sample ends mid-query, and never becomes a MySQL statement.
+    #[test]
+    fn postgres_parse_split_across_writes_stays_postgres() {
+        let sql = "SELECT * FROM events WHERE id = 42";
+        let mut message = vec![b'P', 0, 0, 0, 0];
+        message.extend_from_slice(b"stmt\0");
+        message.extend_from_slice(sql.as_bytes());
+        message.push(0);
+        message.extend_from_slice(&0u16.to_be_bytes());
+        let length = (message.len() - 1) as u32;
+        message[1..5].copy_from_slice(&length.to_be_bytes());
+        let split = 10 + 12;
+        let first = detail(&message[..split]);
+        assert_eq!(first.protocol, protocol::POSTGRES);
+        let first_sql = first.sql.expect("partial query is still SQL");
+        assert!(first_sql.ends_with('…'));
+        assert!(sql.starts_with(first_sql.trim_end_matches('…')));
+        let whole = detail(&message);
+        assert_eq!(whole.protocol, protocol::POSTGRES);
+        assert_eq!(whole.sql.as_deref(), Some(sql));
     }
 
     #[test]

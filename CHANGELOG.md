@@ -1,3 +1,8 @@
+## [0.5.16] - 2026-12-18
+
+### Fixed
+- PostgreSQL simple/extended queries whose length byte collides with MySQL command headers are no longer misclassified as MySQL statements. Both protocol parsers now validate frame lengths and C-string boundaries, with complete PostgreSQL frames winning over truncated MySQL guesses and complete MySQL packets still preserved.
+
 ## [0.5.15] - 2026-12-18
 
 ### Fixed
