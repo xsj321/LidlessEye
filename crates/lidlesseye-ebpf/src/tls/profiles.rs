@@ -70,6 +70,20 @@ fn program_suffix(point: &ProbePoint) -> String {
     }
 }
 
+/// One auxiliary probe attached for correlation rather than for payload
+/// capture (for example `SSL_set_fd` / `SSL_free` recording the socket of an
+/// object). Auxiliary probes run on entry only.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuxiliaryProbe {
+    /// The exported symbol the uprobe attaches to.
+    pub symbol: String,
+    /// Name of the BPF program in `tls.bpf.o` that handles the probe.
+    pub program: String,
+    /// Whether the image must export `symbol` for the profile to match.
+    /// Optional auxiliary probes are attached only when the image has them.
+    pub required: bool,
+}
+
 /// A validated compatibility profile for one TLS runtime and ABI.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProbeProfile {
@@ -81,8 +95,8 @@ pub struct ProbeProfile {
     pub arch: String,
     /// Symbols that must all resolve in the target binary.
     pub points: Vec<ProbePoint>,
-    /// Symbols the adapter also uses for correlation, if any.
-    pub auxiliary_symbols: Vec<String>,
+    /// Probes the adapter uses for correlation, if any.
+    pub auxiliary: Vec<AuxiliaryProbe>,
     /// Build IDs this profile was explicitly validated against, if pinned.
     pub known_build_ids: Vec<String>,
 }
@@ -90,12 +104,23 @@ pub struct ProbeProfile {
 impl ProbeProfile {
     pub fn required_symbols(&self) -> Vec<&str> {
         let mut symbols: Vec<&str> = self.points.iter().map(|p| p.symbol.as_str()).collect();
-        symbols.extend(self.auxiliary_symbols.iter().map(String::as_str));
+        symbols.extend(
+            self.auxiliary
+                .iter()
+                .filter(|probe| probe.required)
+                .map(|probe| probe.symbol.as_str()),
+        );
         symbols
     }
 
     pub fn supports_arch(&self, arch: &str) -> bool {
         self.arch == arch
+    }
+
+    /// Number of BPF links a fully attached profile owns: two links (entry
+    /// and return) per probe point, one link per auxiliary probe.
+    pub fn probe_count(&self) -> usize {
+        self.points.len() * 2 + self.auxiliary.len()
     }
 }
 
@@ -104,6 +129,13 @@ impl ProbeProfile {
 pub fn profiles() -> Vec<ProbeProfile> {
     let mut all = Vec::new();
     all.extend(crate::tls::adapters::openssl::profiles());
+    all.extend(crate::tls::adapters::boringssl::profiles());
+    all.extend(crate::tls::adapters::libressl::profiles());
+    all.extend(crate::tls::adapters::awslc::profiles());
+    all.extend(crate::tls::adapters::gnutls::profiles());
+    all.extend(crate::tls::adapters::nss::profiles());
+    all.extend(crate::tls::adapters::wolfssl::profiles());
+    all.extend(crate::tls::adapters::mbedtls::profiles());
     all
 }
 
@@ -140,22 +172,83 @@ mod tests {
     }
 
     #[test]
-    fn unvalidated_runtimes_have_no_profiles() {
+    fn every_c_abi_runtime_has_a_profile() {
         for runtime in [
+            Runtime::OpenSsl,
             Runtime::BoringSsl,
             Runtime::LibreSsl,
-            Runtime::GoTls,
-            Runtime::Rustls,
+            Runtime::AwsLc,
             Runtime::GnuTls,
             Runtime::Nss,
             Runtime::WolfSsl,
             Runtime::MbedTls,
-            Runtime::AwsLc,
         ] {
+            assert!(
+                !for_runtime(runtime).is_empty(),
+                "{runtime:?} should have an adapter profile"
+            );
+        }
+    }
+
+    #[test]
+    fn runtimes_without_a_probe_engine_stay_unattached() {
+        for runtime in [Runtime::GoTls, Runtime::Rustls, Runtime::Other(99)] {
             assert!(
                 for_runtime(runtime).is_empty(),
                 "{runtime:?} must not be attachable without a validated profile"
             );
+        }
+    }
+
+    #[test]
+    fn profiles_do_not_share_program_names() {
+        let mut seen = std::collections::HashSet::new();
+        for profile in profiles() {
+            for point in &profile.points {
+                for name in [point.entry_program(&profile), point.exit_program(&profile)] {
+                    assert!(seen.insert(name.clone()), "duplicate program name {name}");
+                }
+            }
+            for auxiliary in &profile.auxiliary {
+                assert!(
+                    seen.insert(auxiliary.program.clone()),
+                    "duplicate program name {}",
+                    auxiliary.program
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn every_profile_program_exists_in_the_bpf_object() {
+        use object::{Object, ObjectSymbol};
+        // The checked-in object is what ships when no BPF toolchain is
+        // available, so a profile naming a program the object does not
+        // define would fail on every host at attach time.
+        let bytes = include_bytes!("../../bpf/tls.bpf.o");
+        let file = object::read::File::parse(&bytes[..]).expect("tls.bpf.o is an ELF object");
+        let programs: std::collections::HashSet<String> = file
+            .symbols()
+            .filter_map(|symbol| symbol.name().ok().map(str::to_string))
+            .collect();
+        for profile in profiles() {
+            for point in &profile.points {
+                for name in [point.entry_program(&profile), point.exit_program(&profile)] {
+                    assert!(
+                        programs.contains(&name),
+                        "profile {} names `{name}`, which tls.bpf.o does not define",
+                        profile.id
+                    );
+                }
+            }
+            for auxiliary in &profile.auxiliary {
+                assert!(
+                    programs.contains(&auxiliary.program),
+                    "profile {} names `{}`, which tls.bpf.o does not define",
+                    profile.id,
+                    auxiliary.program
+                );
+            }
         }
     }
 }

@@ -21,39 +21,9 @@
 //! The kernel programs are named `tls_openssl_write_enter`, `tls_openssl_write_exit`
 //! and so on (see [`ProbePoint::entry_program`] / [`ProbePoint::exit_program`]).
 
+use super::{auxiliary, current_arch, point};
 use crate::tls::events::Runtime;
-use crate::tls::profiles::{ProbePoint, ProbeProfile};
-
-/// Architecture the OpenSSL profile has been validated on. The profile is
-/// generic over the function ABI of the OpenSSL 1.1/3.x public API, which is
-/// the same on every architecture the eBPF object supports; the check exists
-/// so a profile is never selected for an architecture the program cannot read
-/// arguments for.
-fn current_arch() -> String {
-    #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
-    {
-        "x86_64".to_string()
-    }
-    #[cfg(all(target_arch = "aarch64", target_os = "linux"))]
-    {
-        "aarch64".to_string()
-    }
-    #[cfg(not(all(
-        any(target_arch = "x86_64", target_arch = "aarch64"),
-        target_os = "linux"
-    )))]
-    {
-        std::env::consts::ARCH.to_string()
-    }
-}
-
-fn point(symbol: &str, inbound: bool, out_parameter: bool) -> ProbePoint {
-    ProbePoint {
-        symbol: symbol.to_string(),
-        inbound,
-        out_parameter,
-    }
-}
+use crate::tls::profiles::ProbeProfile;
 
 /// All OpenSSL profiles known to this build.
 ///
@@ -73,7 +43,10 @@ pub fn profiles() -> Vec<ProbeProfile> {
             point("SSL_read", true, false),
             point("SSL_read_ex", true, true),
         ],
-        auxiliary_symbols: vec!["SSL_set_fd".to_string(), "SSL_free".to_string()],
+        auxiliary: vec![
+            auxiliary(SET_FD_SYMBOL, "tls_openssl_set_fd"),
+            auxiliary(FREE_SYMBOL, "tls_openssl_free"),
+        ],
         known_build_ids: Vec::new(),
     }]
 }
@@ -116,7 +89,13 @@ mod tests {
     fn the_auxiliary_symbols_are_required_for_correlation() {
         let profile = profiles().remove(0);
         let required = profile.required_symbols();
-        assert!(required.contains(&"SSL_set_fd"));
-        assert!(required.contains(&"SSL_free"));
+        assert!(required.contains(&SET_FD_SYMBOL));
+        assert!(required.contains(&FREE_SYMBOL));
+        let programs: Vec<&str> = profile
+            .auxiliary
+            .iter()
+            .map(|probe| probe.program.as_str())
+            .collect();
+        assert_eq!(programs, ["tls_openssl_set_fd", "tls_openssl_free"]);
     }
 }

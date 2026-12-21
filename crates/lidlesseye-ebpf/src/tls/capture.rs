@@ -98,7 +98,11 @@ pub struct LimitsConfig {
 impl Default for LimitsConfig {
     fn default() -> Self {
         LimitsConfig {
-            max_probes_per_process: 16,
+            // The largest adapter (OpenSSL / BoringSSL / AWS-LC) owns ten
+            // links: four I/O points with entry and return probes plus the
+            // two correlation probes. Leave room for a process that links
+            // two TLS stacks at once.
+            max_probes_per_process: 24,
             max_pending_events: 8192,
             max_capture_bytes_per_second: 1_048_576,
             excluded_processes: Vec::new(),

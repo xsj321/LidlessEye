@@ -376,12 +376,10 @@ pub fn parse_maps(maps: &str) -> Vec<(PathBuf, u64)> {
 /// `/proc/<pid>/root` so containerized processes are inspected correctly.
 pub fn resolve_path(root: &Path, path: &Path) -> PathBuf {
     let relative = path.strip_prefix("/").unwrap_or(path);
-    let candidate = root.join(relative);
-    if candidate.exists() {
-        candidate
-    } else {
-        path.to_path_buf()
-    }
+    // Always resolve inside the process's root. Falling back to the host path
+    // would inspect (and later attach to) a host image the process never
+    // mapped when a container file is missing from `/proc/<pid>/root`.
+    root.join(relative)
 }
 
 /// Read ELF metadata and symbols of a library or binary. Returns `None` when
@@ -634,6 +632,18 @@ mod tests {
     }
 
     #[test]
+    fn a_missing_container_file_never_resolves_to_the_host_path() {
+        let resolved = resolve_path(
+            Path::new("/proc/1234/root"),
+            Path::new("/usr/lib/libssl.so.3"),
+        );
+        assert_eq!(
+            resolved,
+            PathBuf::from("/proc/1234/root/usr/lib/libssl.so.3")
+        );
+    }
+
+    #[test]
     fn library_names_classify_to_the_expected_runtimes() {
         assert_eq!(
             classify_library_name("/usr/lib/libssl.so.3").map(|(runtime, _)| runtime),
@@ -668,8 +678,66 @@ mod tests {
     #[test]
     fn only_runtimes_with_a_profile_are_supported() {
         assert!(is_supported(Runtime::OpenSsl));
+        assert!(is_supported(Runtime::BoringSsl));
+        assert!(is_supported(Runtime::LibreSsl));
+        assert!(is_supported(Runtime::AwsLc));
+        assert!(is_supported(Runtime::GnuTls));
+        assert!(is_supported(Runtime::Nss));
+        assert!(is_supported(Runtime::WolfSsl));
+        assert!(is_supported(Runtime::MbedTls));
         assert!(!is_supported(Runtime::Rustls));
         assert!(!is_supported(Runtime::GoTls));
+    }
+
+    fn detected(runtime: Runtime, symbols: &[&str]) -> DetectedRuntime {
+        DetectedRuntime {
+            runtime,
+            version: None,
+            confidence: Confidence::High,
+            images: vec![ImageInfo {
+                path: PathBuf::from("/usr/lib/libtls.so"),
+                attach_path: PathBuf::from("/proc/1234/root/usr/lib/libtls.so"),
+                soname: None,
+                build_id: None,
+                linking: Linking::Dynamic,
+                symbols: symbols.iter().map(|symbol| symbol.to_string()).collect(),
+                version: None,
+            }],
+        }
+    }
+
+    #[test]
+    fn gnutls_matches_without_its_optional_descriptor_setter() {
+        let runtime = detected(
+            Runtime::GnuTls,
+            &["gnutls_record_send", "gnutls_record_recv"],
+        );
+        let (profile, _) =
+            matching_profile(&runtime, std::env::consts::ARCH).expect("gnutls profile");
+        assert_eq!(profile.runtime, Runtime::GnuTls);
+        assert!(profile.auxiliary.iter().any(|probe| !probe.required));
+    }
+
+    #[test]
+    fn other_adapters_require_their_io_symbols() {
+        let partial = detected(
+            Runtime::BoringSsl,
+            &["SSL_write", "SSL_read", "SSL_set_fd", "SSL_free"],
+        );
+        assert!(matching_profile(&partial, std::env::consts::ARCH).is_none());
+        let wolfssl = detected(
+            Runtime::WolfSsl,
+            &[
+                "wolfSSL_write",
+                "wolfSSL_read",
+                "wolfSSL_set_fd",
+                "wolfSSL_free",
+            ],
+        );
+        let (profile, _) = matching_profile(&wolfssl, std::env::consts::ARCH)
+            .expect("the wolfSSL profile matches its public I/O symbols");
+        assert_eq!(profile.runtime, Runtime::WolfSsl);
+        assert_eq!(profile.auxiliary.len(), 2);
     }
 
     #[test]
