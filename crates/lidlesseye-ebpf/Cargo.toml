@@ -18,9 +18,9 @@ tracing = { workspace = true }
 num_cpus = { workspace = true }
 parking_lot = { workspace = true }
 serde_json = { workspace = true }
+object = { workspace = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 aya = { workspace = true }
 blazesym = { workspace = true }
 libc = { workspace = true }
-object = { workspace = true }

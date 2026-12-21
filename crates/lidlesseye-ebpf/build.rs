@@ -6,9 +6,10 @@
 //! `LIDLESSEYE_BUILD_BPF=1` to force a rebuild (needed when editing a `.c`
 //! source), or `LIDLESSEYE_PREBUILT_BPF=1` to always use the prebuilt objects.
 //!
-//! Two objects are built, and they are loaded separately on purpose:
-//! `profile.bpf.o` (sampling) and `net.bpf.o` (connection accounting). A kernel
-//! that rejects one must not take the other down with it.
+//! Three objects are built, and they are loaded separately on purpose:
+//! `profile.bpf.o` (sampling), `net.bpf.o` (connection accounting) and
+//! `tls.bpf.o` (TLS plaintext capture). A kernel that rejects one must not take
+//! the others down with it.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -17,6 +18,7 @@ use std::process::Command;
 const OBJECTS: &[(&str, &str)] = &[
     ("bpf/profile.bpf.c", "bpf/profile.bpf.o"),
     ("bpf/net.bpf.c", "bpf/net.bpf.o"),
+    ("bpf/tls.bpf.c", "bpf/tls.bpf.o"),
 ];
 
 fn main() {

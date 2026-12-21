@@ -1,5 +1,8 @@
 ## [Unreleased]
 
+### Added
+- Unified TLS observability subsystem: `/proc`-based runtime discovery (dynamic and static ELF inspection, SONAME, Build ID, symbols, version definitions, confidence), a probe-profile framework with a validated OpenSSL adapter (`SSL_write`, `SSL_write_ex`, `SSL_read`, `SSL_read_ex` with entry/exit uprobes, return-value and out-parameter length decoding), a probe manager that attaches per process, deduplicates, backs off on failures and detaches on process exit, a shared `tls.bpf.c` ring-buffer plaintext event format, FD-based TCP flow correlation, credential/authorization/cookie/SQL redaction, and a bounded capture configuration (`LIDLESSEYE_TLS=1`, `LIDLESSEYE_SSL_UPROBE=1` kept as an alias). Decrypted plaintext now feeds the existing L7 parser so MySQL and PostgreSQL over TLS are recognised without parsing ciphertext. Other TLS runtimes are detected and reported as unsupported until their adapter is validated.
+
 ### Fixed
 - Service map now hides nodes and edges that carry no observed traffic (new connections, bytes sent or received), instead of showing unrelated inventory in the drawing, search, and header counts. The neighbourhood panel likewise limits peers and the selected workload to pods that actually carried a hop, so idle replicas no longer appear as connected neighbours.
 
