@@ -611,12 +611,25 @@ A statement longer than the sample is marked with `…`. The agent also adds the
 protocol it recognises to the edge's bit set, which is how a TLS flow — whose
 plaintext the classifier cannot see — still gets labelled.
 
-Encrypted traffic needs the optional TLS uprobe (`LIDLESSEYE_SSL_UPROBE=1` on
-the agent). It attaches `SSL_write` / `SSL_write_ex` to every `libssl`,
-GnuTLS and NSS it can find — system directories plus each `/proc/<pid>/root`,
-deduplicated by inode — and emits the same samples, keyed by cgroup instead of
-by socket. It is off by default: every TLS write pays a user-memory read. The
-same uprobe is what covers MySQL and PostgreSQL over TLS, not just HTTPS.
+Encrypted traffic needs the optional unified TLS subsystem (`LIDLESSEYE_TLS=1`
+on the agent; `LIDLESSEYE_SSL_UPROBE=1` is kept as an alias). The TLS manager
+scans `/proc` for processes that map or statically embed a TLS library,
+inspects the ELF images and attaches a validated probe profile per process.
+Each profile declares the symbols, the entry and exit programs, and how the
+return value and out-parameters bound the plaintext: OpenSSL is validated
+today (`SSL_write`, `SSL_write_ex`, `SSL_read`, `SSL_read_ex`, with
+`SSL_set_fd` / `SSL_free` for correlation); other runtimes are discovered and
+reported as unsupported until an adapter is validated. Probes detach when a
+process exits or a library is unloaded.
+
+Plaintext events share one ABI (`tls.bpf.c`: timestamp, PID/TID, runtime,
+direction, TLS object, socket cookie, FD, lengths, flags and payload) and are
+correlated to TCP flows through `/proc/<pid>/fd` and `/proc/<pid>/net/tcp{,6}`
+instead of the cgroup. The connection map merges them into the same detail
+the plaintext probes produce, so MySQL and PostgreSQL over TLS are covered
+too. Ciphertext is never parsed as application data. It is off by default:
+every TLS call pays a user-memory read. Credentials, cookies and SQL parameters
+are redacted and plaintext payloads are not persisted.
 
 The protocol label falls back to the server port's guess when the classifier
 recognised nothing and no sample was parsed. A recognised payload always wins:

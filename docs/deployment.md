@@ -127,13 +127,29 @@ helm upgrade lidlesseye deploy/helm/lidlesseye \
   --reuse-values --set agent.sslUprobe=true
 ```
 
-The chart sets `LIDLESSEYE_SSL_UPROBE=1`, which attaches `SSL_write` /
-`SSL_write_ex` to every `libssl`, GnuTLS and NSS it finds — the system
-directories and each `/proc/<pid>/root`, deduplicated by inode — so a container
-with its own copy of OpenSSL is covered. It is off by default because every TLS
-write then pays a user-memory read and a protocol check. Go binaries and Java
-use their own TLS stacks and are not covered; HTTP/2 keeps its headers
-compressed and contributes no host either way.
+The chart sets `LIDLESSEYE_SSL_UPROBE=1`, which is an alias for the unified
+TLS subsystem (`LIDLESSEYE_TLS=1`). The agent scans `/proc` for processes that
+map a TLS library or carry one statically, inspects the ELF images (SONAME,
+Build ID, symbols, version definitions) and attaches the validated probe
+profile only to the images that export the full API the profile needs —
+`SSL_write`, `SSL_write_ex`, `SSL_read`, `SSL_read_ex` and the `SSL_set_fd` /
+`SSL_free` correlation symbols for OpenSSL today. Probes are attached per
+process (`OneProcess`) with entry and exit points, so partial reads and writes
+are bounded by the actual return value, and are detached when the process exits
+or the library is unloaded. Events are correlated to TCP flows through
+`/proc/<pid>/fd` and `/proc/<pid>/net/tcp{,6}` and fed to the same protocol
+parser as plaintext traffic; TLS ciphertext is never parsed as application
+data.
+
+Discovery reports BoringSSL, LibreSSL, Go TLS, Rustls, GnuTLS, NSS, wolfSSL,
+mbedTLS and AWS-LC processes as detected runtimes, but only runtimes with a
+validated adapter are attached; the rest stay reported as unsupported instead
+of being probed on a guess. It is off by default because every TLS call then
+pays a user-memory read and a protocol check. Further controls:
+`LIDLESSEYE_TLS_MAX_PAYLOAD` (1–2048 bytes, default 2048) and
+`LIDLESSEYE_TLS_SAMPLE_RATE` (0–1, default 1.0). Credentials, cookies and SQL
+parameters are redacted before parsing and plaintext payloads are not persisted.
+Java's JSSE and HTTP/2's compressed headers contribute no host either way.
 
 ### Authentication
 

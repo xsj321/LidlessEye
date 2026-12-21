@@ -125,11 +125,10 @@ impl NetMapConfig {
             services: None,
             ebpf: true,
             // Opt-in because the uprobe runs on every TLS write. The DaemonSet
-            // enables it with `LIDLESSEYE_SSL_UPROBE=1` rather than a CLI flag,
-            // so an embedded agent does not grow an argument it cannot use.
-            ssl_uprobe: std::env::var("LIDLESSEYE_SSL_UPROBE")
-                .map(|value| matches!(value.as_str(), "1" | "true" | "yes"))
-                .unwrap_or(false),
+            // enables it with `LIDLESSEYE_SSL_UPROBE=1` (or the newer
+            // `LIDLESSEYE_TLS=1`) rather than a CLI flag, so an embedded agent
+            // does not grow an argument it cannot use.
+            ssl_uprobe: lidlesseye_ebpf::tls::TlsConfig::from_env().enabled,
         }
     }
 }

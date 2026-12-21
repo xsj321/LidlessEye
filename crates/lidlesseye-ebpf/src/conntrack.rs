@@ -20,9 +20,8 @@
 //! rejects one of these programs only costs the map its byte counters; the
 //! caller falls back to polling when [`start`] fails.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::thread::{self, JoinHandle};
@@ -31,8 +30,7 @@ use std::time::Duration;
 use aya::Ebpf;
 use aya::maps::perf::{PerfEvent, PerfEventArrayBuffer};
 use aya::maps::{HashMap as AyaHashMap, MapData, PerfEventArray};
-use aya::programs::uprobe::UProbeScope;
-use aya::programs::{KProbe, UProbe};
+use aya::programs::KProbe;
 use tracing::{debug, info, warn};
 
 use crate::l7;
@@ -334,6 +332,65 @@ impl L7Cache {
         }
     }
 
+    /// Fold one decrypted TLS record into the same detail the plaintext
+    /// probes feed.
+    ///
+    /// The unified TLS manager already correlated the event to a flow key and
+    /// parsed its plaintext; this only stores the result. A record whose
+    /// payload named no known protocol still refreshes an existing entry when
+    /// it carries a host or statement, and a record with neither a flow nor a
+    /// parse is counted and dropped — it cannot name a connection or a
+    /// protocol, and guessing from the process would attach one client's Host
+    /// to another connection of the same cgroup.
+    fn absorb_tls(&mut self, record: &crate::tls::TlsRecord) -> bool {
+        let Some(bytes) = &record.flow else {
+            self.unparsed += 1;
+            return false;
+        };
+        let key = FlowKey::from_ne_bytes(bytes);
+        let detail = record.observation.as_ref().map(|obs| &obs.detail);
+        let sql = detail.and_then(|detail| detail.sql.clone());
+        if detail.is_none() && sql.is_none() {
+            self.unparsed += 1;
+            return false;
+        }
+        self.parsed += 1;
+        match self.by_flow.entry(key) {
+            std::collections::hash_map::Entry::Occupied(mut slot) => {
+                let stamp = slot.get_mut();
+                stamp.window = self.window;
+                if let Some(sql) = &sql {
+                    stamp.sql_events.push(sql.clone());
+                }
+                if let Some(detail) = detail {
+                    // A connection can carry more than one protocol (HTTP
+                    // request then a SQL statement); `apply` ORs the bits into
+                    // the flow, so the stored detail keeps the union too.
+                    stamp.detail.protocol |= detail.protocol;
+                    if detail.host.is_some() {
+                        stamp.detail.host = detail.host.clone();
+                    }
+                    if detail.sql.is_some() {
+                        stamp.detail.sql = detail.sql.clone();
+                    }
+                }
+            }
+            std::collections::hash_map::Entry::Vacant(slot) => {
+                let Some(detail) = detail else {
+                    self.parsed -= 1;
+                    self.unparsed += 1;
+                    return false;
+                };
+                slot.insert(FlowStamp {
+                    detail: detail.clone(),
+                    window: self.window,
+                    sql_events: sql.into_iter().collect(),
+                });
+            }
+        }
+        true
+    }
+
     /// Drop details that no flow has needed for `L7_KEEP_WINDOWS` drains.
     ///
     /// Age, not membership of the current window's key set: see `by_flow`.
@@ -596,179 +653,6 @@ fn open_l7_ring(ebpf: &mut Ebpf) -> Result<L7Ring, String> {
     })
 }
 
-/// Attach `lidlesseye_ssl_write` to every TLS library this host can see.
-///
-/// There is no single library to target: a node mixes distro packages,
-/// statically linked runtimes and containers, and an image may carry
-/// `libssl.so.1.1` while the host has `libssl.so.3`. Enumerating the well-known
-/// sonames under each root, plus each process's `/proc/<pid>/root`, and trying
-/// both plain and `_ex` entry points is the only portable answer. Duplicates
-/// are removed by inode so a library bind-mounted into twenty containers is
-/// not attached twenty times.
-fn attach_ssl_uprobes(ebpf: &mut Ebpf) -> Vec<String> {
-    let Some(program) = ebpf.program_mut("lidlesseye_ssl_write") else {
-        warn!("net.bpf.o is missing the TLS uprobe program");
-        return Vec::new();
-    };
-    let probe: &mut UProbe = match program.try_into() {
-        Ok(probe) => probe,
-        Err(err) => {
-            warn!(error = %err, "TLS uprobe is not a uprobe program");
-            return Vec::new();
-        }
-    };
-    if let Err(err) = probe.load() {
-        warn!(error = %err, "could not load the TLS uprobe");
-        return Vec::new();
-    }
-
-    let mut targets = Vec::new();
-    let mut paths = 0usize;
-    for path in ssl_library_paths() {
-        paths += 1;
-        for symbol in ["SSL_write", "SSL_write_ex"] {
-            match probe.attach([symbol], path.as_path(), UProbeScope::AllProcesses) {
-                Ok(_) => targets.push(format!("{}:{symbol}", path.display())),
-                Err(err) => {
-                    debug!(path = %path.display(), symbol, error = %err, "TLS uprobe attach failed")
-                }
-            }
-        }
-    }
-    if !targets.is_empty() {
-        info!(
-            targets = targets.len(),
-            libraries = paths,
-            "TLS uprobes attached"
-        );
-        debug!(?targets, "TLS uprobe target libraries");
-    } else {
-        warn!("no TLS library could be attached; encrypted flows keep only the port guess");
-    }
-    targets
-}
-
-/// Candidate TLS libraries: the sonames OpenSSL, GnuTLS and NSS have shipped
-/// under, in the directories distributions and local installs use.
-fn ssl_library_paths() -> Vec<PathBuf> {
-    use std::os::unix::fs::MetadataExt;
-
-    const NAMES: &[&str] = &[
-        "libssl.so.3",
-        "libssl.so.1.1",
-        "libssl.so.1.0.2",
-        "libssl.so.1.0.0",
-        "libssl.so",
-        "libgnutls.so.30",
-        "libgnutls.so.28",
-        "libnss3.so",
-    ];
-    const ROOTS: &[&str] = &[
-        "/usr/lib/x86_64-linux-gnu",
-        "/usr/lib/aarch64-linux-gnu",
-        "/lib/x86_64-linux-gnu",
-        "/lib/aarch64-linux-gnu",
-        "/usr/lib64",
-        "/lib64",
-        "/usr/lib",
-        "/usr/local/lib",
-        "/usr/local/lib64",
-    ];
-
-    let mut candidates: Vec<PathBuf> = Vec::new();
-    for root in ROOTS {
-        for name in NAMES {
-            candidates.push(Path::new(root).join(name));
-        }
-        // Distro packages and bundled runtimes also ship version variants such
-        // as libssl.so.3.0.0. Enumerate the well-known directories rather than
-        // hard-coding every soname a vendor may choose.
-        if let Ok(entries) = std::fs::read_dir(root) {
-            for entry in entries.flatten() {
-                let name = entry.file_name();
-                let name = name.to_string_lossy();
-                if tls_library_name(&name) {
-                    candidates.push(entry.path());
-                }
-            }
-        }
-    }
-    // Container images carry their own copy. `/proc/<pid>/root` resolves it in
-    // that process's mount namespace, which is what the uprobe needs.
-    if let Ok(entries) = std::fs::read_dir("/proc") {
-        for entry in entries.flatten() {
-            let pid = entry.file_name();
-            if !pid.to_string_lossy().chars().all(|c| c.is_ascii_digit()) {
-                continue;
-            }
-            for root in ROOTS {
-                for name in NAMES {
-                    candidates.push(
-                        Path::new("/proc")
-                            .join(&pid)
-                            .join("root")
-                            .join(root.trim_start_matches('/'))
-                            .join(name),
-                    );
-                }
-            }
-            // A process may load a private/build-tree OpenSSL via rpath or a
-            // bundled runtime outside the distro directories. The maps file
-            // names exactly the libraries this process has mapped.
-            let maps_path = Path::new("/proc").join(&pid).join("maps");
-            if let Ok(maps) = std::fs::read_to_string(maps_path) {
-                for line in maps.lines() {
-                    let mut fields = line.splitn(6, ' ');
-                    let _ = fields.next();
-                    let _ = fields.next();
-                    let _ = fields.next();
-                    let _ = fields.next();
-                    let _ = fields.next();
-                    let Some(path) = fields.next() else {
-                        continue;
-                    };
-                    let path = path.trim();
-                    if !path.starts_with('/') || path.ends_with(" (deleted)") {
-                        continue;
-                    }
-                    let name = Path::new(path)
-                        .file_name()
-                        .and_then(|name| name.to_str())
-                        .unwrap_or_default();
-                    if !tls_library_name(name) {
-                        continue;
-                    }
-                    candidates.push(PathBuf::from(path));
-                    candidates.push(
-                        Path::new("/proc")
-                            .join(&pid)
-                            .join("root")
-                            .join(path.trim_start_matches('/')),
-                    );
-                }
-            }
-        }
-    }
-
-    let mut seen: HashSet<(u64, u64)> = HashSet::new();
-    candidates
-        .into_iter()
-        .filter(|path| match path.metadata() {
-            Ok(meta) => seen.insert((meta.dev(), meta.ino())),
-            Err(_) => false,
-        })
-        .collect()
-}
-
-/// Libraries that can carry the TLS entry points we probe. Match the versioned
-/// sonames (`libssl.so.3.0.0`, `libssl.so.1.1`) as well as the unversioned
-/// linker name, and the two other common TLS stacks.
-fn tls_library_name(name: &str) -> bool {
-    name.starts_with("libssl.so")
-        || name.starts_with("libgnutls.so")
-        || name.starts_with("libnss3.so")
-}
-
 /// Load the programs and start draining. `on_flows` runs on the collector
 /// thread once per `flush_interval`.
 ///
@@ -845,11 +729,29 @@ where
         "conntrack programs attached"
     );
 
-    // Optional and best-effort: a host with no readable TLS library keeps the
-    // map, it just cannot name the Host or the SQL behind encryption.
+    // Optional and best-effort: the unified TLS manager discovers processes,
+    // attaches its validated profiles and emits plaintext events; a host with
+    // no readable TLS library keeps the map, it just cannot name the Host or
+    // the SQL behind encryption. `LIDLESSEYE_SSL_UPROBE=1` remains an alias
+    // for enabling the subsystem through `TlsConfig::from_env`.
+    let mut tls_config = crate::tls::TlsConfig::from_env();
     if config.ssl_uprobe {
-        let _ = attach_ssl_uprobes(&mut ebpf);
+        tls_config.enabled = true;
     }
+    let tls = if tls_config.enabled {
+        match crate::tls::start(tls_config) {
+            Ok(handle) => {
+                info!("TLS plaintext capture started");
+                Some(handle)
+            }
+            Err(err) => {
+                warn!(error = %err, "TLS plaintext capture unavailable; hosts and SQL behind encryption stay empty");
+                None
+            }
+        }
+    } else {
+        None
+    };
 
     // Payload samples arrive out of band from the counters, so the ring has to
     // be drained while waiting too: a burst that fills it loses samples, and
@@ -876,6 +778,11 @@ where
             while !flag.load(Ordering::Relaxed) {
                 let deadline = std::time::Instant::now() + interval;
                 while std::time::Instant::now() < deadline && !flag.load(Ordering::Relaxed) {
+                    if let Some(handle) = tls.as_ref() {
+                        for record in handle.take_records() {
+                            cache.absorb_tls(&record);
+                        }
+                    }
                     if let Some(ring) = ring.as_mut() {
                         ring.drain(&mut cache);
                     }
@@ -883,6 +790,11 @@ where
                 }
                 if flag.load(Ordering::Relaxed) {
                     break;
+                }
+                if let Some(handle) = tls.as_ref() {
+                    for record in handle.take_records() {
+                        cache.absorb_tls(&record);
+                    }
                 }
                 if let Some(ring) = ring.as_mut() {
                     ring.drain(&mut cache);
@@ -1301,5 +1213,113 @@ mod tests {
         cache.window = cache.window.saturating_add(L7_KEEP_WINDOWS + 1);
         cache.retain();
         assert!(!cache.partial.contains_key(&k));
+    }
+
+    fn tls_record(key: &FlowKey, payload: &[u8]) -> crate::tls::TlsRecord {
+        use crate::tls::events::{Direction, Runtime, TlsEvent};
+        let mut bytes = [0u8; 40];
+        bytes[0..16].copy_from_slice(&key.saddr);
+        bytes[16..32].copy_from_slice(&key.daddr);
+        bytes[32..34].copy_from_slice(&key.sport.to_ne_bytes());
+        bytes[34..36].copy_from_slice(&key.dport.to_ne_bytes());
+        bytes[36..38].copy_from_slice(&key.family.to_ne_bytes());
+        bytes[38..40].copy_from_slice(&key.pad.to_ne_bytes());
+        let event = TlsEvent {
+            timestamp_ns: 1,
+            pid: 100,
+            tid: 100,
+            runtime: Runtime::OpenSsl,
+            direction: Direction::Outbound,
+            tls_object: 0x1000,
+            socket_cookie: 0x2000,
+            cgroup: 0,
+            fd: 3,
+            flags: 0,
+            captured_len: payload.len() as u32,
+            original_len: payload.len() as u32,
+            payload: payload.to_vec(),
+        };
+        let observation = crate::tls::l7::observe(&event);
+        crate::tls::TlsRecord {
+            event,
+            flow: Some(bytes),
+            observation,
+        }
+    }
+
+    #[test]
+    fn a_decrypted_tls_request_names_the_host_on_its_flow() {
+        let mut cache = L7Cache::default();
+        let k = key([10, 0, 0, 2], [10, 0, 0, 7], 43220, 443);
+        let record = tls_record(&k, b"GET /orders HTTP/1.1\r\nHost: api.example.com\r\n\r\n");
+        assert!(cache.absorb_tls(&record));
+        assert_eq!(cache.parsed, 1);
+        assert_eq!(cache.unparsed, 0);
+        assert!(cache.by_flow.contains_key(&k));
+
+        let mut flow = to_flow(
+            &k,
+            &FlowStats {
+                opens: 1,
+                role: ROLE_CLIENT,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        cache.apply(&k, &mut flow);
+        assert_eq!(flow.host, "api.example.com");
+        assert_eq!(flow.protocols, lidlesseye_core::servicemap::protocol::HTTP);
+    }
+
+    #[test]
+    fn a_tls_response_keeps_the_host_its_request_named() {
+        let mut cache = L7Cache::default();
+        let k = key([10, 0, 0, 2], [10, 0, 0, 7], 43221, 443);
+        cache.absorb_tls(&tls_record(
+            &k,
+            b"GET /orders HTTP/1.1\r\nHost: api.example.com\r\n\r\n",
+        ));
+        // The response carries no Host, only the protocol. It must not wipe
+        // the host the request already recorded.
+        let response = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
+        assert!(cache.absorb_tls(&tls_record(&k, response)));
+
+        let mut flow = to_flow(
+            &k,
+            &FlowStats {
+                opens: 1,
+                role: ROLE_CLIENT,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        cache.apply(&k, &mut flow);
+        assert_eq!(flow.host, "api.example.com");
+        assert_eq!(flow.protocols, lidlesseye_core::servicemap::protocol::HTTP);
+    }
+
+    #[test]
+    fn encrypted_tls_bytes_never_name_a_protocol() {
+        let mut cache = L7Cache::default();
+        let k = key([10, 0, 0, 2], [10, 0, 0, 7], 43222, 443);
+        // A TLS application-data record: 0x17 0x03 0x03 plus length.
+        let ciphertext = [0x17u8, 0x03, 0x03, 0x00, 0x10, 0xaa, 0xbb, 0xcc];
+        let record = tls_record(&k, &ciphertext);
+        assert!(record.observation.is_none());
+        assert!(!cache.absorb_tls(&record));
+        assert_eq!(cache.parsed, 0);
+        assert_eq!(cache.unparsed, 1);
+        assert!(!cache.by_flow.contains_key(&k));
+    }
+
+    #[test]
+    fn a_tls_record_without_a_flow_is_counted_not_guessed() {
+        let mut cache = L7Cache::default();
+        let k = key([10, 0, 0, 2], [10, 0, 0, 7], 43223, 443);
+        let mut record = tls_record(&k, b"GET /orders HTTP/1.1\r\nHost: api.example.com\r\n\r\n");
+        record.flow = None;
+        assert!(!cache.absorb_tls(&record));
+        assert_eq!(cache.unparsed, 1);
+        assert!(cache.by_flow.is_empty());
     }
 }

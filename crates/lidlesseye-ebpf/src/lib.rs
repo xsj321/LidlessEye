@@ -57,6 +57,12 @@ mod perf_map;
 pub mod procfs;
 #[cfg(target_os = "linux")]
 mod symbolizer;
+/// Unified TLS plaintext observability: runtime discovery, probe lifecycle and
+/// the event pipeline that feeds plaintext into the protocol parsers.
+///
+/// Platform independent on its own; the Linux eBPF plumbing is gated inside
+/// the module so the rest of the crate keeps building on other targets.
+pub mod tls;
 
 #[cfg(target_os = "linux")]
 pub use collector::{CollectorConfig, CollectorHandle, StatsSnapshot, StatsWatcher, start};
