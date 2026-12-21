@@ -263,7 +263,7 @@ cargo fmt --all --check
 - **在导入时符号化**：无法读取模块的帧会显示为 `[unknown]`；agent 需要 `hostPID` 和二进制文件的读权限。
 - **每个 agent 只能覆盖一个 PID namespace**：其他容器中的进程会被计为 `in another PID namespace`，不会被错误归属。
 - **单机存储**：一个存储卷对应一个服务端，没有集群或复制。
-- **uprobe 需要显式开启且范围有限**：TLS 明文捕获在 `LIDLESSEYE_SSL_UPROBE=1` 之后；原生堆分配分析在 `--alloc` 之后。分配器 uprobe **默认关闭**，因为它对节点上每个 glibc 进程的每次分配都要进内核：实测同一次 64 字节分配，挂上探针后是 79 µs，不挂是 2.6 µs。开着它，采样器自身就成了被测对象。开启后每个容器每种分配器只挂一个文件——glibc、musl、jemalloc、mimalloc 或 tcmalloc，取进程实际映射的那一个。
+- **uprobe 需要显式开启且范围有限**：TLS 明文捕获在 `LIDLESSEYE_TLS=1`（`LIDLESSEYE_SSL_UPROBE=1` 为别名）之后，覆盖 OpenSSL 兼容库、GnuTLS、NSS/NSPR、wolfSSL 与 mbedTLS；原生堆分配分析在 `--alloc` 之后。分配器 uprobe **默认关闭**，因为它对节点上每个 glibc 进程的每次分配都要进内核：实测同一次 64 字节分配，挂上探针后是 79 µs，不挂是 2.6 µs。开着它，采样器自身就成了被测对象。开启后每个容器每种分配器只挂一个文件——glibc、musl、jemalloc、mimalloc 或 tcmalloc，取进程实际映射的那一个。
 - **用户态调用栈需要 frame pointers**（`-C force-frame-pointers=yes` / `-fno-omit-frame-pointer`）。没有它们时耗时统计依然正确。
 - **内存分析看的是「分配」，不是「内存」**：`inuse_*` 只统计探针看到分配过、且还没释放的块，所以挂载之前分配的内存、`mmap` 出来的 arena、以及完全绕过 `malloc` 的分配器都不在范围内；也没有 RSS / PSS 序列可以拿来跟堆的水平量对照。
 

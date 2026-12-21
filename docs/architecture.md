@@ -614,13 +614,23 @@ plaintext the classifier cannot see — still gets labelled.
 Encrypted traffic needs the optional unified TLS subsystem (`LIDLESSEYE_TLS=1`
 on the agent; `LIDLESSEYE_SSL_UPROBE=1` is kept as an alias). The TLS manager
 scans `/proc` for processes that map or statically embed a TLS library,
-inspects the ELF images and attaches a validated probe profile per process.
-Each profile declares the symbols, the entry and exit programs, and how the
-return value and out-parameters bound the plaintext: OpenSSL is validated
-today (`SSL_write`, `SSL_write_ex`, `SSL_read`, `SSL_read_ex`, with
-`SSL_set_fd` / `SSL_free` for correlation); other runtimes are discovered and
-reported as unsupported until an adapter is validated. Probes detach when a
-process exits or a library is unloaded.
+inspects the ELF images and attaches a probe profile per process. Each profile
+declares the symbols, the entry and exit programs (plus the auxiliary
+descriptor-setter and free programs used for socket correlation), and how the
+return value and out-parameters bound the plaintext. Profiles cover the
+OpenSSL-compatible ABIs — OpenSSL, BoringSSL, LibreSSL and AWS-LC, with
+`SSL_write` / `SSL_read` and the `_ex` variants — and the classic C I/O pairs
+of GnuTLS (`gnutls_record_send` / `gnutls_record_recv`), NSS/NSPR (`PR_Write`
+/ `PR_Read`), wolfSSL (`wolfSSL_write` / `wolfSSL_read`) and mbedTLS
+(`mbedtls_ssl_write` / `mbedtls_ssl_read`). OpenSSL is the one exercised end
+to end so far; the others are modelled from their documented public ABIs and
+any mismatch is reported in `attach_errors`. Go's crypto/tls and Rustls keep
+their plaintext inside the runtime and have no C I/O symbols, so they are
+discovered and reported as unsupported. Filesystem correlation uses the
+runtime's descriptor setter and free hook where one exists (the OpenSSL
+family, GnuTLS and wolfSSL); NSS and mbedTLS attach their transport through
+callbacks, so their events carry `fd == -1` and stay uncorrelated. Probes
+detach when a process exits or a library is unloaded.
 
 Plaintext events share one ABI (`tls.bpf.c`: timestamp, PID/TID, runtime,
 direction, TLS object, socket cookie, FD, lengths, flags and payload) and are

@@ -131,21 +131,37 @@ The chart sets `LIDLESSEYE_SSL_UPROBE=1`, which is an alias for the unified
 TLS subsystem (`LIDLESSEYE_TLS=1`). The agent scans `/proc` for processes that
 map a TLS library or carry one statically, inspects the ELF images (SONAME,
 Build ID, symbols, version definitions) and attaches the validated probe
-profile only to the images that export the full API the profile needs —
-`SSL_write`, `SSL_write_ex`, `SSL_read`, `SSL_read_ex` and the `SSL_set_fd` /
-`SSL_free` correlation symbols for OpenSSL today. Probes are attached per
-process (`OneProcess`) with entry and exit points, so partial reads and writes
-are bounded by the actual return value, and are detached when the process exits
-or the library is unloaded. Events are correlated to TCP flows through
-`/proc/<pid>/fd` and `/proc/<pid>/net/tcp{,6}` and fed to the same protocol
-parser as plaintext traffic; TLS ciphertext is never parsed as application
-data.
+profile only to the images that export the full API the profile needs.
+Profiles exist for:
+
+- **OpenSSL-compatible**: OpenSSL, BoringSSL and AWS-LC (`SSL_write`,
+  `SSL_write_ex`, `SSL_read`, `SSL_read_ex`), LibreSSL (`SSL_write`,
+  `SSL_read`); `SSL_set_fd` / `SSL_free` provide socket correlation.
+- **GnuTLS**: `gnutls_record_send` / `gnutls_record_recv`;
+  `gnutls_transport_set_int` / `gnutls_deinit` provide best-effort
+  correlation when the optional symbol is exported.
+- **NSS/NSPR**: `PR_Write` / `PR_Read`.
+- **wolfSSL**: `wolfSSL_write` / `wolfSSL_read`; `wolfSSL_set_fd` /
+  `wolfSSL_free` provide socket correlation.
+- **mbedTLS**: `mbedtls_ssl_write` / `mbedtls_ssl_read`.
+
+Only OpenSSL has been exercised end to end so far; the other adapters follow
+the documented public ABIs and any failed attach is reported as an error.
+NSS and mbedTLS take their transport through callbacks, not a descriptor
+setter, so their events carry `fd == -1` and are not merged into a TCP flow.
+Probes are attached per process (`OneProcess`) with entry and exit points, so
+partial reads and writes are bounded by the actual return value, and are
+detached when the process exits or the library is unloaded. Events are
+correlated to TCP flows through `/proc/<pid>/fd` and `/proc/<pid>/net/tcp{,6}`
+and fed to the same protocol parser as plaintext traffic; TLS ciphertext is
+never parsed as application data. At most 24 probe links are attached to one
+process.
 
 Discovery reports BoringSSL, LibreSSL, Go TLS, Rustls, GnuTLS, NSS, wolfSSL,
-mbedTLS and AWS-LC processes as detected runtimes, but only runtimes with a
-validated adapter are attached; the rest stay reported as unsupported instead
-of being probed on a guess. It is off by default because every TLS call then
-pays a user-memory read and a protocol check. Further controls:
+mbedTLS and AWS-LC processes as detected runtimes; Go TLS and Rustls have no
+probe profile and stay reported as unsupported instead of being probed on a
+guess. It is off by default because every TLS call then pays a user-memory
+read and a protocol check. Further controls:
 `LIDLESSEYE_TLS_MAX_PAYLOAD` (1–2048 bytes, default 2048) and
 `LIDLESSEYE_TLS_SAMPLE_RATE` (0–1, default 1.0). Credentials, cookies and SQL
 parameters are redacted before parsing and plaintext payloads are not persisted.

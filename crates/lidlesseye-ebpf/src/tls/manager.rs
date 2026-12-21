@@ -319,7 +319,7 @@ mod platform {
                 let key = (detected.runtime, image.path.clone());
                 let scoped = (report.key, detected.runtime, image.path.clone());
                 if self.attached_images.contains(&scoped) {
-                    budget = budget.saturating_sub(profile.points.len() * 2);
+                    budget = budget.saturating_sub(profile.probe_count());
                     attached_here.push(key);
                     continue;
                 }
@@ -376,37 +376,52 @@ mod platform {
         ) -> Result<usize, String> {
             let target = image.attach_path.as_path();
             let mut links: Vec<(UProbeLinkId, String)> = Vec::new();
+            // One `(symbol, program)` pair per link: entry and return probes
+            // for every I/O point, then the entry-only auxiliary probes used
+            // for correlation (for example `SSL_set_fd` / `SSL_free`). An
+            // optional auxiliary probe is skipped when the image does not
+            // export its symbol.
+            let mut planned: Vec<(String, String)> = Vec::new();
             for point in &profile.points {
-                for program_name in [point.entry_program(profile), point.exit_program(profile)] {
-                    let Some(raw) = self.ebpf.program_mut(&program_name) else {
+                planned.push((point.symbol.clone(), point.entry_program(profile)));
+                planned.push((point.symbol.clone(), point.exit_program(profile)));
+            }
+            for auxiliary in &profile.auxiliary {
+                if !auxiliary.required
+                    && !image
+                        .symbols
+                        .iter()
+                        .any(|exported| exported == &auxiliary.symbol)
+                {
+                    continue;
+                }
+                planned.push((auxiliary.symbol.clone(), auxiliary.program.clone()));
+            }
+            for (symbol, program_name) in planned {
+                let Some(raw) = self.ebpf.program_mut(&program_name) else {
+                    self.detach_links(links);
+                    return Err(format!("program `{program_name}` missing from tls.bpf.o"));
+                };
+                let probe: &mut UProbe = match raw.try_into() {
+                    Ok(probe) => probe,
+                    Err(err) => {
                         self.detach_links(links);
-                        return Err(format!("program `{program_name}` missing from tls.bpf.o"));
-                    };
-                    let probe: &mut UProbe = match raw.try_into() {
-                        Ok(probe) => probe,
-                        Err(err) => {
-                            self.detach_links(links);
-                            return Err(format!("program `{program_name}` is not a uprobe: {err}"));
-                        }
-                    };
-                    match probe.load() {
-                        Ok(()) => {}
-                        Err(ProgramError::AlreadyLoaded) => {}
-                        Err(err) => {
-                            self.detach_links(links);
-                            return Err(format!("could not load `{program_name}`: {err}"));
-                        }
+                        return Err(format!("program `{program_name}` is not a uprobe: {err}"));
                     }
-                    match probe.attach(
-                        [point.symbol.as_str()],
-                        target,
-                        UProbeScope::OneProcess(pid),
-                    ) {
-                        Ok(link) => links.push((link, program_name)),
-                        Err(err) => {
-                            self.detach_links(links);
-                            return Err(format!("could not attach `{program_name}`: {err}"));
-                        }
+                };
+                match probe.load() {
+                    Ok(()) => {}
+                    Err(ProgramError::AlreadyLoaded) => {}
+                    Err(err) => {
+                        self.detach_links(links);
+                        return Err(format!("could not load `{program_name}`: {err}"));
+                    }
+                }
+                match probe.attach([symbol.as_str()], target, UProbeScope::OneProcess(pid)) {
+                    Ok(link) => links.push((link, program_name)),
+                    Err(err) => {
+                        self.detach_links(links);
+                        return Err(format!("could not attach `{program_name}`: {err}"));
                     }
                 }
             }

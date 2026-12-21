@@ -72,6 +72,13 @@ static long (*const bpf_ringbuf_output)(void *ringbuf, void *data, __u64 size,
 /* Keep in sync with `tls/events.rs`: HEADER is 64 bytes, payload starts there. */
 #define TLS_SAMPLE 2048
 #define TLS_RUNTIME_OPENSSL 1U
+#define TLS_RUNTIME_BORINGSSL 2U
+#define TLS_RUNTIME_LIBRESSL 3U
+#define TLS_RUNTIME_GNUTLS 6U
+#define TLS_RUNTIME_NSS 7U
+#define TLS_RUNTIME_WOLFSSL 8U
+#define TLS_RUNTIME_MBEDTLS 9U
+#define TLS_RUNTIME_AWSLC 10U
 #define TLS_DIR_OUTBOUND 0U
 #define TLS_DIR_INBOUND 1U
 #define TLS_F_TRUNCATED 1U
@@ -158,11 +165,22 @@ struct pending_io {
     __u32 kind;
     __u32 pid;
     __u32 tid;
+    __u32 runtime;
+    __u32 pad;
 };
 
 struct tls_rate_key {
     __u64 cgroup;
     __u64 ssl;
+};
+
+/* A handle pointer is only unique inside one process: two processes may map
+ * different runtimes at the same virtual address. The key therefore carries
+ * the owning process id next to the pointer. */
+struct tls_fd_key {
+    __u64 ptr;
+    __u32 pid;
+    __u32 pad;
 };
 
 struct {
@@ -179,13 +197,14 @@ struct {
     __type(value, __u64);
 } tls_rate SEC(".maps");
 
-/* SSL object -> application file descriptor, learned from SSL_set_fd and
- * dropped on SSL_free. A value of -1 means the transport was attached with
- * SSL_set_bio or the object has not been seen yet. */
+/* TLS object -> application file descriptor, learned from the runtime's
+ * descriptor setter (`SSL_set_fd`, `wolfSSL_set_fd`, ...) and dropped when the
+ * object is freed. An object whose transport was attached through callbacks
+ * or BIOs is not in the map and is emitted with `fd == -1`. */
 struct {
     __uint(type, BPF_MAP_TYPE_LRU_HASH);
     __uint(max_entries, 16384);
-    __type(key, __u64);
+    __type(key, struct tls_fd_key);
     __type(value, __s32);
 } tls_fd SEC(".maps");
 
@@ -216,7 +235,7 @@ struct {
 } tls_counters SEC(".maps");
 
 /* ---- common capture path ---------------------------------------------- */
-static __always_inline int tls_begin(struct pt_regs *ctx, __u32 kind) {
+static __always_inline int tls_begin(struct pt_regs *ctx, __u32 kind, __u32 runtime) {
     if ((kind & 2U) == 0U) {
         if (!tls_capture_outbound) {
             return 0;
@@ -250,11 +269,12 @@ static __always_inline int tls_begin(struct pt_regs *ctx, __u32 kind) {
     pending.kind = kind;
     pending.pid = (__u32)(key >> 32);
     pending.tid = (__u32)key;
+    pending.runtime = runtime;
     bpf_map_update_elem((void *)&tls_pending, &key, &pending, BPF_ANY);
     return 0;
 }
 
-static __always_inline int tls_finish(struct pt_regs *ctx, __u32 kind) {
+static __always_inline int tls_finish(struct pt_regs *ctx, __u32 kind, __u32 runtime) {
     __u64 key = bpf_get_current_pid_tgid();
     struct pending_io *slot = bpf_map_lookup_elem((void *)&tls_pending, &key);
     if (!slot) {
@@ -262,7 +282,7 @@ static __always_inline int tls_finish(struct pt_regs *ctx, __u32 kind) {
     }
     struct pending_io pending = *slot;
     bpf_map_delete_elem((void *)&tls_pending, &key);
-    if (pending.kind != kind) {
+    if (pending.kind != kind || pending.runtime != runtime) {
         return 0;
     }
 
@@ -334,13 +354,16 @@ static __always_inline int tls_finish(struct pt_regs *ctx, __u32 kind) {
     ev->timestamp_ns = bpf_ktime_get_ns();
     ev->pid = pending.pid;
     ev->tid = pending.tid;
-    ev->runtime = TLS_RUNTIME_OPENSSL;
+    ev->runtime = runtime;
     ev->direction = (kind & 2U) ? TLS_DIR_INBOUND : TLS_DIR_OUTBOUND;
     ev->tls_object = pending.ssl;
     ev->socket_cookie = 0;
     ev->cgroup = pending.cgroup;
     __s32 fd = -1;
-    __s32 *fdp = bpf_map_lookup_elem((void *)&tls_fd, &pending.ssl);
+    struct tls_fd_key fd_key = {};
+    fd_key.ptr = pending.ssl;
+    fd_key.pid = pending.pid;
+    __s32 *fdp = bpf_map_lookup_elem((void *)&tls_fd, &fd_key);
     if (fdp) {
         fd = *fdp;
     }
@@ -368,68 +391,161 @@ static __always_inline int tls_finish(struct pt_regs *ctx, __u32 kind) {
 /* ---- OpenSSL adapter --------------------------------------------------- */
 SEC("uprobe.multi/SSL_write")
 int tls_openssl_write_enter(struct pt_regs *ctx) {
-    return tls_begin(ctx, TLS_IO_OUT_PLAIN);
+    return tls_begin(ctx, TLS_IO_OUT_PLAIN, TLS_RUNTIME_OPENSSL);
 }
 
 SEC("uretprobe.multi/SSL_write")
 int tls_openssl_write_exit(struct pt_regs *ctx) {
-    return tls_finish(ctx, TLS_IO_OUT_PLAIN);
+    return tls_finish(ctx, TLS_IO_OUT_PLAIN, TLS_RUNTIME_OPENSSL);
 }
 
 SEC("uprobe.multi/SSL_write_ex")
 int tls_openssl_write_ex_enter(struct pt_regs *ctx) {
-    return tls_begin(ctx, TLS_IO_OUT_EX);
+    return tls_begin(ctx, TLS_IO_OUT_EX, TLS_RUNTIME_OPENSSL);
 }
 
 SEC("uretprobe.multi/SSL_write_ex")
 int tls_openssl_write_ex_exit(struct pt_regs *ctx) {
-    return tls_finish(ctx, TLS_IO_OUT_EX);
+    return tls_finish(ctx, TLS_IO_OUT_EX, TLS_RUNTIME_OPENSSL);
 }
 
 SEC("uprobe.multi/SSL_read")
 int tls_openssl_read_enter(struct pt_regs *ctx) {
-    return tls_begin(ctx, TLS_IO_IN_PLAIN);
+    return tls_begin(ctx, TLS_IO_IN_PLAIN, TLS_RUNTIME_OPENSSL);
 }
 
 SEC("uretprobe.multi/SSL_read")
 int tls_openssl_read_exit(struct pt_regs *ctx) {
-    return tls_finish(ctx, TLS_IO_IN_PLAIN);
+    return tls_finish(ctx, TLS_IO_IN_PLAIN, TLS_RUNTIME_OPENSSL);
 }
 
 SEC("uprobe.multi/SSL_read_ex")
 int tls_openssl_read_ex_enter(struct pt_regs *ctx) {
-    return tls_begin(ctx, TLS_IO_IN_EX);
+    return tls_begin(ctx, TLS_IO_IN_EX, TLS_RUNTIME_OPENSSL);
 }
 
 SEC("uretprobe.multi/SSL_read_ex")
 int tls_openssl_read_ex_exit(struct pt_regs *ctx) {
-    return tls_finish(ctx, TLS_IO_IN_EX);
+    return tls_finish(ctx, TLS_IO_IN_EX, TLS_RUNTIME_OPENSSL);
 }
 
-/* `SSL_set_fd(SSL *ssl, int fd)` attaches the application's socket to the SSL
- * object; remembering it here is what lets user space resolve the TLS object
- * to a TCP five-tuple. */
-SEC("uprobe.multi/SSL_set_fd")
-int tls_openssl_set_fd(struct pt_regs *ctx) {
-    __u64 ssl = PARM1(ctx);
-    __u64 fd = PARM2(ctx);
-    if (ssl == 0) {
-        return 0;
-    }
-    __s32 value = (__s32)(__u32)fd;
-    bpf_map_update_elem((void *)&tls_fd, &ssl, &value, BPF_ANY);
-    return 0;
-}
+/* ---- shared adapter builders ------------------------------------------ */
+/* Every adapter below follows the same register shape for plaintext I/O:
+ * argument 1 is the TLS object, argument 2 is the plaintext buffer and
+ * argument 3 is the requested byte count. The `_ex` APIs also have an
+ * out-parameter in argument 4. Adapters differ only in symbol names, the
+ * runtime id written to the event, and which descriptor setters exist. */
 
-/* `SSL_free(SSL *ssl)` ends the object's lifetime; drop its descriptor mapping
- * so a recycled address cannot inherit a stale socket. */
-SEC("uprobe.multi/SSL_free")
-int tls_openssl_free(struct pt_regs *ctx) {
-    __u64 ssl = PARM1(ctx);
-    if (ssl != 0) {
-        bpf_map_delete_elem((void *)&tls_fd, &ssl);
+/* Classic pair: `write(handle, buf, len)` / `read(handle, buf, len)` where the
+ * return value is the transferred byte count. */
+#define TLS_DEFINE_PLAIN(prefix, runtime, write_symbol, read_symbol)              \
+    SEC("uprobe.multi/" write_symbol)                                             \
+    int tls_##prefix##_write_enter(struct pt_regs *ctx) {                         \
+        return tls_begin(ctx, TLS_IO_OUT_PLAIN, runtime);                         \
+    }                                                                             \
+    SEC("uretprobe.multi/" write_symbol)                                          \
+    int tls_##prefix##_write_exit(struct pt_regs *ctx) {                          \
+        return tls_finish(ctx, TLS_IO_OUT_PLAIN, runtime);                        \
+    }                                                                             \
+    SEC("uprobe.multi/" read_symbol)                                              \
+    int tls_##prefix##_read_enter(struct pt_regs *ctx) {                          \
+        return tls_begin(ctx, TLS_IO_IN_PLAIN, runtime);                          \
+    }                                                                             \
+    SEC("uretprobe.multi/" read_symbol)                                           \
+    int tls_##prefix##_read_exit(struct pt_regs *ctx) {                           \
+        return tls_finish(ctx, TLS_IO_IN_PLAIN, runtime);                         \
     }
-    return 0;
-}
+
+/* OpenSSL 1.1 `_ex` pair: returns 1 on success and stores the transferred
+ * count in the `size_t *` fourth argument. */
+#define TLS_DEFINE_EX(prefix, runtime)                                            \
+    SEC("uprobe.multi/SSL_write_ex")                                              \
+    int tls_##prefix##_write_ex_enter(struct pt_regs *ctx) {                      \
+        return tls_begin(ctx, TLS_IO_OUT_EX, runtime);                            \
+    }                                                                             \
+    SEC("uretprobe.multi/SSL_write_ex")                                           \
+    int tls_##prefix##_write_ex_exit(struct pt_regs *ctx) {                       \
+        return tls_finish(ctx, TLS_IO_OUT_EX, runtime);                           \
+    }                                                                             \
+    SEC("uprobe.multi/SSL_read_ex")                                               \
+    int tls_##prefix##_read_ex_enter(struct pt_regs *ctx) {                       \
+        return tls_begin(ctx, TLS_IO_IN_EX, runtime);                             \
+    }                                                                             \
+    SEC("uretprobe.multi/SSL_read_ex")                                            \
+    int tls_##prefix##_read_ex_exit(struct pt_regs *ctx) {                        \
+        return tls_finish(ctx, TLS_IO_IN_EX, runtime);                            \
+    }
+
+/* `set_fd(TLS *, int fd)` records the application socket for one handle of
+ * the calling process, so user space can resolve the TLS object to a TCP
+ * five-tuple. */
+#define TLS_DEFINE_SET_FD(prefix, symbol)                                         \
+    SEC("uprobe.multi/" symbol)                                                   \
+    int tls_##prefix##_set_fd(struct pt_regs *ctx) {                              \
+        __u64 ssl = PARM1(ctx);                                                   \
+        __u64 fd = PARM2(ctx);                                                    \
+        if (ssl == 0) {                                                           \
+            return 0;                                                             \
+        }                                                                         \
+        __s32 value = (__s32)(__u32)fd;                                           \
+        struct tls_fd_key key = {};                                               \
+        key.ptr = ssl;                                                            \
+        key.pid = (__u32)(bpf_get_current_pid_tgid() >> 32);                      \
+        bpf_map_update_elem((void *)&tls_fd, &key, &value, BPF_ANY);              \
+        return 0;                                                                 \
+    }
+
+/* `free(TLS *)` ends the object's lifetime; drop its descriptor mapping so a
+ * recycled address cannot inherit a stale socket. */
+#define TLS_DEFINE_FREE(prefix, symbol)                                           \
+    SEC("uprobe.multi/" symbol)                                                   \
+    int tls_##prefix##_free(struct pt_regs *ctx) {                                \
+        __u64 ssl = PARM1(ctx);                                                   \
+        if (ssl != 0) {                                                           \
+            struct tls_fd_key key = {};                                           \
+            key.ptr = ssl;                                                        \
+            key.pid = (__u32)(bpf_get_current_pid_tgid() >> 32);                  \
+            bpf_map_delete_elem((void *)&tls_fd, &key);                           \
+        }                                                                         \
+        return 0;                                                                 \
+    }
+
+/* OpenSSL-compatible ABIs (OpenSSL, BoringSSL, LibreSSL, AWS-LC) all expose
+ * `SSL_set_fd` / `SSL_free` with the same signatures. */
+#define TLS_DEFINE_SSL_AUX(prefix)                                                \
+    TLS_DEFINE_SET_FD(prefix, "SSL_set_fd")                                       \
+    TLS_DEFINE_FREE(prefix, "SSL_free")
+
+TLS_DEFINE_SSL_AUX(openssl)
+
+/* ---- BoringSSL adapter ------------------------------------------------- */
+TLS_DEFINE_PLAIN(boring, TLS_RUNTIME_BORINGSSL, "SSL_write", "SSL_read")
+TLS_DEFINE_EX(boring, TLS_RUNTIME_BORINGSSL)
+TLS_DEFINE_SSL_AUX(boring)
+
+/* ---- LibreSSL adapter -------------------------------------------------- */
+TLS_DEFINE_PLAIN(libressl, TLS_RUNTIME_LIBRESSL, "SSL_write", "SSL_read")
+TLS_DEFINE_SSL_AUX(libressl)
+
+/* ---- AWS-LC adapter ---------------------------------------------------- */
+TLS_DEFINE_PLAIN(awslc, TLS_RUNTIME_AWSLC, "SSL_write", "SSL_read")
+TLS_DEFINE_EX(awslc, TLS_RUNTIME_AWSLC)
+TLS_DEFINE_SSL_AUX(awslc)
+
+/* ---- GnuTLS adapter ---------------------------------------------------- */
+TLS_DEFINE_PLAIN(gnutls, TLS_RUNTIME_GNUTLS, "gnutls_record_send", "gnutls_record_recv")
+TLS_DEFINE_SET_FD(gnutls, "gnutls_transport_set_int")
+TLS_DEFINE_FREE(gnutls, "gnutls_deinit")
+
+/* ---- NSS / NSPR adapter ------------------------------------------------ */
+TLS_DEFINE_PLAIN(nss, TLS_RUNTIME_NSS, "PR_Write", "PR_Read")
+
+/* ---- wolfSSL adapter --------------------------------------------------- */
+TLS_DEFINE_PLAIN(wolfssl, TLS_RUNTIME_WOLFSSL, "wolfSSL_write", "wolfSSL_read")
+TLS_DEFINE_SET_FD(wolfssl, "wolfSSL_set_fd")
+TLS_DEFINE_FREE(wolfssl, "wolfSSL_free")
+
+/* ---- mbedTLS adapter --------------------------------------------------- */
+TLS_DEFINE_PLAIN(mbedtls, TLS_RUNTIME_MBEDTLS, "mbedtls_ssl_write", "mbedtls_ssl_read")
 
 char LICENSE[] SEC("license") = "GPL";
