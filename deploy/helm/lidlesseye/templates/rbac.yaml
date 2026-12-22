@@ -33,6 +33,12 @@ rules:
   - apiGroups: [""]
     resources: ["services"]
     verbs: ["list"]
+  # A CronJob's pods are owned by a Job, not by the CronJob itself. Listing
+  # Jobs is what lets the agent name the run after its CronJob instead of
+  # minting a new map node for every scheduled run.
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: ["list"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding

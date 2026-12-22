@@ -24,11 +24,13 @@ import {
   EDGE_DASH,
   EDGE_STYLE,
   KIND,
+  expandCronJobPods,
   nodeLabel,
   searchNodes,
   visibleEdges,
   visibleMap,
 } from "@/lib/servicemap-graph";
+import { useSettings } from "@/lib/settings";
 import { dashboardStore } from "@/lib/store";
 import type { ServiceMapNode } from "@/lib/types";
 import { useDashboard } from "@/lib/use-dashboard";
@@ -100,6 +102,7 @@ function StatusGlyphLegend({ tone }: { tone: "ok" | "warn" | "muted" }) {
 export function ServiceMapView() {
   const state = useDashboard();
   const t = useT();
+  const settings = useSettings();
   const map = state.serviceMap;
   // The store owns the open node so the SQL view can hand one over when it
   // jumps here. The selection used to be local; cross-view links need a target.
@@ -120,13 +123,17 @@ export function ServiceMapView() {
   const searchInput = useRef<HTMLInputElement | null>(null);
   const [center, setCenter] = useState<{ id: string; nonce: number } | null>(null);
 
-  const graph = useMemo(() => visibleMap(map?.nodes ?? [], map?.edges ?? []), [map]);
+  // CronJob runs are folded into their CronJob unless the reader opted out.
+  // The split happens before anything else looks at the map, so search, the
+  // legend and the node panel all agree on which cards exist.
+  const displayed = useMemo(
+    () => expandCronJobPods(map?.nodes ?? [], map?.edges ?? [], settings.expandCronJobPods),
+    [map, settings.expandCronJobPods],
+  );
+  const graph = useMemo(() => visibleMap(displayed.nodes, displayed.edges), [displayed]);
   // The panel needs the unmerged rows: merging parallel edges for the map
   // keeps one pod's UID and would credit its traffic to the wrong replica.
-  const graphEdges = useMemo(
-    () => visibleEdges(map?.nodes ?? [], map?.edges ?? []),
-    [map],
-  );
+  const graphEdges = useMemo(() => visibleEdges(displayed.nodes, displayed.edges), [displayed]);
   const matches = useMemo(() => searchNodes(graph.nodes, query), [graph.nodes, query]);
   const highlight = useMemo(
     () => (searchOpen && query ? new Set(matches.map((node) => node.id)) : undefined),
@@ -193,8 +200,8 @@ export function ServiceMapView() {
   }, []);
 
   const byId = useMemo(
-    () => new Map<string, ServiceMapNode>((map?.nodes ?? []).map((node) => [node.id, node])),
-    [map],
+    () => new Map<string, ServiceMapNode>(displayed.nodes.map((node) => [node.id, node])),
+    [displayed],
   );
 
   // A refresh can drop the node the panel is showing (the window moved, the

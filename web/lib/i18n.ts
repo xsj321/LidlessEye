@@ -126,6 +126,7 @@ const ZH: Record<string, string> = {
     "开启自动刷新后，当前视图的刷新频率。",
   "Show connections/s and mean RTT on each edge.": "在每条连线上显示每秒连接数与平均 RTT。",
   "Edge labels": "连线标签",
+  "Expand CronJob pods": "展开 CronJob 的 Pod",
   "Label zoom threshold": "标签显示缩放阈值",
   "Labels appear once the map is zoomed past this point.": "地图缩放到此程度后显示标签。",
   Charts: "图表",

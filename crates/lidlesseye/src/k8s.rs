@@ -133,6 +133,18 @@ impl ClusterApi {
         let token = std::fs::read_to_string(&self.token)
             .map_err(|err| Error::Http(format!("reading {}: {err}", self.token.display())))?;
         let token = token.trim().to_string();
+        // A CronJob's pods are owned by a per-run Job, so the pod list alone
+        // names the run (`report-28934567`), not the CronJob that scheduled it.
+        // The Job's own owner reference carries the CronJob name. A cluster
+        // where Jobs cannot be listed keeps the old behaviour: pods stay
+        // grouped by Job run instead of failing the whole pod refresh.
+        let cronjobs = match self.fetch_cronjob_owners(&token).await {
+            Ok(cronjobs) => cronjobs,
+            Err(err) => {
+                debug!(error = %err, "cannot resolve CronJob owners; pods keep their Job-run names");
+                HashMap::new()
+            }
+        };
 
         let mut pods = HashMap::new();
         let mut cont: Option<String> = None;
@@ -166,7 +178,7 @@ impl ClusterApi {
                 .map_err(|err| Error::Http(format!("parsing the pod list: {err}")))?;
             for item in list.items {
                 if let Some((uid, meta)) = item.into_meta() {
-                    pods.insert(uid, meta);
+                    pods.insert(uid, with_cronjob(meta, &cronjobs));
                 }
             }
             cont = list
@@ -178,6 +190,65 @@ impl ClusterApi {
             }
         }
         Ok(pods)
+    }
+
+    /// CronJobs that own each Job, keyed by `(namespace, job name)`.
+    ///
+    /// Only Jobs with a `CronJob` owner reference are returned. This is the
+    /// lookup that turns a CronJob run's pod into the CronJob workload node;
+    /// a standalone Job has no entry and stays a Job.
+    async fn fetch_cronjob_owners(&self, token: &str) -> Result<HashMap<(String, String), String>> {
+        let mut out = HashMap::new();
+        let mut cont: Option<String> = None;
+        for _ in 0..MAX_PAGES {
+            let mut query: Vec<(&str, String)> = vec![("limit", "500".to_string())];
+            if let Some(token) = &cont {
+                query.push(("continue", token.clone()));
+            }
+            let response = self
+                .client
+                .get(format!("{}/apis/batch/v1/jobs", self.base))
+                .bearer_auth(token)
+                .query(&query)
+                .send()
+                .await
+                .map_err(|err| Error::Http(format!("listing jobs: {err}")))?;
+            let status = response.status();
+            if !status.is_success() {
+                let body = response.text().await.unwrap_or_default();
+                let body: String = body.trim().chars().take(400).collect();
+                return Err(Error::Http(format!("listing jobs: HTTP {status}: {body}")));
+            }
+            let list: JobList = response
+                .json()
+                .await
+                .map_err(|err| Error::Http(format!("parsing the job list: {err}")))?;
+            for item in list.items {
+                let namespace = item.metadata.namespace;
+                let name = item.metadata.name;
+                if namespace.is_empty() || name.is_empty() {
+                    continue;
+                }
+                let cronjob = item
+                    .metadata
+                    .owner_references
+                    .iter()
+                    .find(|owner| owner.kind == "CronJob")
+                    .map(|owner| owner.name.trim().to_string())
+                    .filter(|owner| !owner.is_empty());
+                if let Some(cronjob) = cronjob {
+                    out.insert((namespace, name), cronjob);
+                }
+            }
+            cont = list
+                .metadata
+                .continue_token
+                .filter(|token| !token.is_empty());
+            if cont.is_none() {
+                break;
+            }
+        }
+        Ok(out)
     }
 
     /// Every Service and the addresses it answers on.
@@ -505,6 +576,24 @@ impl ClusterApi {
     }
 }
 
+/// Name a CronJob's pod after the CronJob instead of its per-run Job.
+///
+/// A pod owned by a Job carries the Job's name (`report-28934567`), and the
+/// Job's own `CronJob` owner reference gives the schedule's name
+/// (`report`). Pods of a standalone Job, or without a Job owner, are returned
+/// unchanged.
+fn with_cronjob(meta: PodMeta, cronjobs: &HashMap<(String, String), String>) -> PodMeta {
+    if meta.workload_kind.as_deref() != Some("Job") {
+        return meta;
+    }
+    let cronjob = meta
+        .workload
+        .as_ref()
+        .and_then(|job| cronjobs.get(&(meta.namespace.clone(), job.clone())))
+        .cloned();
+    meta.with_cronjob(cronjob.as_deref())
+}
+
 /// What happened to a workload's allocator shim this tick.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ShimOutcome {
@@ -809,6 +898,21 @@ struct PodItem {
     spec: PodSpec,
 }
 
+/// A `batch/v1` Job list page: only the metadata is needed to find the
+/// CronJob each Job belongs to.
+#[derive(Debug, Default, Deserialize)]
+struct JobList {
+    #[serde(default)]
+    items: Vec<JobItem>,
+    #[serde(default)]
+    metadata: ListMeta,
+}
+
+#[derive(Debug, Deserialize)]
+struct JobItem {
+    metadata: ObjectMeta,
+}
+
 /// Only the declared container ports: they are what tells two host-network pods
 /// sharing a node address apart on the service map.
 #[derive(Debug, Default, Deserialize)]
@@ -1043,6 +1147,64 @@ mod tests {
         let json = r#"{"items": [{"metadata": {"name": "no-uid"}}], "metadata": {}}"#;
         let list: PodList = serde_json::from_str(json).expect("valid pod list");
         assert!(list.items.into_iter().next().unwrap().into_meta().is_none());
+    }
+
+    /// A CronJob pod's owner reference points at the per-run Job. The service
+    /// map should show one `report` node, not a new `report-28934567` node on
+    /// every schedule, so the pod is renamed after the Job's CronJob owner.
+    #[test]
+    fn a_cronjob_pod_is_named_after_the_cronjob() {
+        let json = list_json("{}", r#"[{"kind": "Job", "name": "report-28934567"}]"#);
+        let list: PodList = serde_json::from_str(&json).expect("valid pod list");
+        let (_, pod) = list.items.into_iter().next().unwrap().into_meta().unwrap();
+        assert_eq!(pod.workload_kind.as_deref(), Some("Job"));
+        assert_eq!(pod.workload.as_deref(), Some("report-28934567"));
+
+        let jobs: JobList = serde_json::from_str(
+            r#"{
+                "items": [
+                    {"metadata": {"name": "report-28934567", "namespace": "payments",
+                                  "ownerReferences": [{"kind": "CronJob", "name": "nightly-report"}]}},
+                    {"metadata": {"name": "cleanup-28934567", "namespace": "payments",
+                                  "ownerReferences": [{"kind": "CronJob", "name": "cleanup"}]}},
+                    {"metadata": {"name": "one-off", "namespace": "payments",
+                                  "ownerReferences": [{"kind": "Job", "name": "unrelated"}]}}
+                ],
+                "metadata": {}
+            }"#,
+        )
+        .expect("valid job list");
+        let mut owners = HashMap::new();
+        for item in jobs.items {
+            if let Some(owner) = item
+                .metadata
+                .owner_references
+                .iter()
+                .find(|owner| owner.kind == "CronJob")
+            {
+                owners.insert(
+                    (item.metadata.namespace.clone(), item.metadata.name.clone()),
+                    owner.name.clone(),
+                );
+            }
+        }
+
+        let renamed = with_cronjob(pod.clone(), &owners);
+        assert_eq!(renamed.workload.as_deref(), Some("nightly-report"));
+        assert_eq!(renamed.workload_kind.as_deref(), Some("CronJob"));
+
+        // A standalone Job has no CronJob owner and keeps its Job name.
+        let standalone = list_json("{}", r#"[{"kind": "Job", "name": "one-off"}]"#);
+        let list: PodList = serde_json::from_str(&standalone).expect("valid pod list");
+        let (_, job_pod) = list.items.into_iter().next().unwrap().into_meta().unwrap();
+        let kept = with_cronjob(job_pod, &owners);
+        assert_eq!(kept.workload.as_deref(), Some("one-off"));
+        assert_eq!(kept.workload_kind.as_deref(), Some("Job"));
+        // The CronJob map for another namespace does not rename this pod.
+        assert_eq!(
+            with_cronjob(pod, &HashMap::new()).workload.as_deref(),
+            Some("report-28934567")
+        );
     }
 
     #[test]

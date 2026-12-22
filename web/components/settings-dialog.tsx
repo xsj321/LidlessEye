@@ -290,6 +290,14 @@ export function SettingsDialog({ collapsed = false }: { collapsed?: boolean }) {
               aria-label={t("Edge labels")}
             />
           </Row>
+          <Row label={t("Expand CronJob pods")}>
+            <Switch
+              id="settings-expand-cronjob-pods"
+              checked={settings.expandCronJobPods}
+              onCheckedChange={(checked) => update({ expandCronJobPods: checked })}
+              aria-label={t("Expand CronJob pods")}
+            />
+          </Row>
           <Row label={t("Label zoom threshold")}>
             <div className="flex w-36 items-center gap-2">
               <input

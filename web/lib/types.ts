@@ -115,6 +115,8 @@ export interface ServiceMapNode {
   id: string;
   namespace?: string;
   workload?: string;
+  /** Kubernetes kind of the owning workload (`Deployment`, `CronJob`, ...). */
+  workload_kind?: string;
   service?: string;
   kind?: NodeKind;
   rx_bytes?: number;

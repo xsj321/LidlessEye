@@ -150,6 +150,102 @@ export function visibleMap(nodes: ServiceMapNode[], edges: ServiceMapEdge[]) {
   return { nodes: nodes.filter((node) => linked.has(node.id)), edges: links };
 }
 
+/** Prefix that marks a synthetic per-pod node built from a CronJob's replicas. */
+const POD_NODE_SEP = "#pod/";
+
+/**
+ * Split CronJob nodes into one card per pod.
+ *
+ * A CronJob fires a new Job — and so a new pod — on every run. Left alone the
+ * map fills with those short-lived pods and the workload the reader cares
+ * about disappears among them; the default is therefore to fold every run
+ * into the CronJob node, which is what the agent already reports. When the
+ * reader asks to see the pods, each instance in `instances` becomes its own
+ * node and every edge that carries a pod UID is re-pointed at it. An edge
+ * without attribution keeps the CronJob node alive, so no traffic is lost.
+ *
+ * Node counters cover all replicas at once; they are left on the aggregate
+ * node rather than divided among pods, because per-pod numbers would be a
+ * guess. The synthetic pods carry identity and readiness only.
+ */
+export function expandCronJobPods(
+  nodes: ServiceMapNode[],
+  edges: ServiceMapEdge[],
+  expand: boolean,
+): { nodes: ServiceMapNode[]; edges: ServiceMapEdge[] } {
+  if (!expand) return { nodes, edges };
+  const cronjobs = new Map<string, ServiceMapNode>();
+  /** `${cronjob id}\u0000${pod uid}` → synthetic node id. */
+  const pods = new Map<string, string>();
+  const out: ServiceMapNode[] = [];
+  for (const node of nodes) {
+    const instances = (node.instances ?? []).filter((instance) => instance.uid);
+    if (node.kind !== "workload" || node.workload_kind !== "CronJob" || instances.length === 0) {
+      out.push(node);
+      continue;
+    }
+    cronjobs.set(node.id, node);
+    for (const instance of instances) {
+      const id = `${node.id}${POD_NODE_SEP}${instance.uid}`;
+      pods.set(`${node.id}\u0000${instance.uid}`, id);
+      out.push({
+        id,
+        namespace: node.namespace,
+        // The label is the pod name; the workload name stays available as the
+        // service so the card's tint and panel can still group it.
+        workload: instance.name || node.workload,
+        service: node.service,
+        workload_kind: "Pod",
+        kind: "workload",
+        pods: 1,
+        ready: instance.ready ? 1 : 0,
+        instances: [instance],
+        containers: node.containers,
+        runtime: node.runtime,
+        connections: 0,
+        rx_bytes: 0,
+        tx_bytes: 0,
+        retransmits: 0,
+        cpu_ns: 0,
+      });
+    }
+  }
+  if (cronjobs.size === 0) return { nodes, edges };
+  const unattributed = new Set<string>();
+  const remapped: ServiceMapEdge[] = [];
+  for (const edge of edges) {
+    let client = edge.client;
+    let server = edge.server;
+    let changed = false;
+    if (cronjobs.has(edge.client)) {
+      const pod = edge.client_pod && pods.get(`${edge.client}\u0000${edge.client_pod}`);
+      if (pod) {
+        client = pod;
+        changed = true;
+      } else {
+        unattributed.add(edge.client);
+      }
+    }
+    if (cronjobs.has(edge.server)) {
+      const pod = edge.server_pod && pods.get(`${edge.server}\u0000${edge.server_pod}`);
+      if (pod) {
+        server = pod;
+        changed = true;
+      } else {
+        unattributed.add(edge.server);
+      }
+    }
+    if (client === server) continue;
+    remapped.push(changed ? { ...edge, client, server } : edge);
+  }
+  // Keep the aggregate only where a flow could not be tied to one replica.
+  for (const id of unattributed) {
+    const node = cronjobs.get(id);
+    if (node) out.push(node);
+  }
+  return { nodes: out, edges: remapped };
+}
+
 /** Colours of a node by kind. The left bar and the card tint read from these.
  *
  * The tint is a mix of the card surface and the bar colour at ~8%: enough to

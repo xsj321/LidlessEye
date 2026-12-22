@@ -90,6 +90,14 @@ pub fn decode(raw: &[u8]) -> Option<Sample<'_>> {
 
 /// Extract what the payload says, if anything.
 pub fn parse(payload: &[u8]) -> Option<Detail> {
+    // A TLS record is ciphertext or a handshake, never an application
+    // message. Go and Rust clients do their own TLS, so their writes reach
+    // this parser directly without a TLS uprobe and without any plaintext.
+    // A record whose length bytes happen to line up with a MySQL packet (or a
+    // slice cut mid-record that starts with `Q`/`P`) must not become SQL.
+    if crate::tls::l7::looks_like_tls_record(payload) {
+        return None;
+    }
     if payload.len() < 8 {
         return None;
     }
@@ -625,6 +633,35 @@ mod tests {
     #[test]
     fn binary_noise_is_ignored() {
         assert!(parse(&[0x16, 0x03, 0x01, 0x02, 0x00, 0x01, 0x00, 0x01, 0xfc]).is_none());
+    }
+
+    #[test]
+    fn tls_application_data_is_not_mysql_sql() {
+        // A TLS 1.3 application-data record as written by Go's crypto/tls or
+        // rustls: type 0x17, version 0x0303, a two-byte length. The first
+        // ciphertext byte is 0x03 so the MySQL parser sees COM_QUERY and
+        // treats the following bytes as a statement unless the TLS header is
+        // rejected before any protocol parser runs.
+        let mut record = vec![0x17, 0x03, 0x03, 0x00, 0x16, 0x03];
+        record.extend_from_slice(b"SELECT * FROM orders WHERE id = 1");
+        assert!(parse(&record).is_none());
+    }
+
+    #[test]
+    fn tls_handshake_is_not_a_mysql_prepared_statement() {
+        // A TLS handshake record (0x16 = COM_STMT_PREPARE when read as a
+        // MySQL command byte) carries binary extensions, not a statement.
+        let mut record = vec![0x16, 0x03, 0x01, 0x00, 0x30, 0x16];
+        record.extend_from_slice(b"SELECT * FROM users WHERE token = 'abc'");
+        assert!(parse(&record).is_none());
+    }
+
+    #[test]
+    fn a_plaintext_postgres_query_still_parses() {
+        let query = b"Q\0\0\0\x18SELECT 1 WHERE true\0";
+        let detail = detail(query);
+        assert_eq!(detail.protocol, protocol::POSTGRES);
+        assert_eq!(detail.sql.as_deref(), Some("SELECT 1 WHERE true"));
     }
 
     #[test]

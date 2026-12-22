@@ -50,6 +50,8 @@ export interface Settings {
   autoRefreshMs: number;
   /** Draw rate/RTT pills on service-map edges. */
   edgeLabels: boolean;
+  /** Draw each pod of a CronJob as its own card on the main map. */
+  expandCronJobPods: boolean;
   /** Zoom level from which edge labels appear (0 = always, 1 = never). */
   labelZoom: number;
   /** Cap on frames requested from /flamegraph. */
@@ -67,6 +69,7 @@ export const DEFAULT_SETTINGS: Settings = {
   defaultRange: "1h",
   autoRefreshMs: 30_000,
   edgeLabels: true,
+  expandCronJobPods: false,
   // Labels are the third layer of information on an edge, after direction and
   // width. At the automatic fit of a wide map (around 0.72) there can be two
   // hundred of them, and they turn the drawing into a wall of pills: keep them
@@ -123,6 +126,10 @@ export function sanitiseSettings(raw: unknown): Settings {
     // free-form seconds input without the value being silently reset.
     autoRefreshMs: clampMs(value.autoRefreshMs),
     edgeLabels: typeof value.edgeLabels === "boolean" ? value.edgeLabels : DEFAULT_SETTINGS.edgeLabels,
+    expandCronJobPods:
+      typeof value.expandCronJobPods === "boolean"
+        ? value.expandCronJobPods
+        : DEFAULT_SETTINGS.expandCronJobPods,
     labelZoom: Number.isFinite(zoom)
       ? Math.min(1, Math.max(0, zoom))
       : DEFAULT_SETTINGS.labelZoom,

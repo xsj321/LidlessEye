@@ -296,6 +296,11 @@ pub struct ServiceNode {
     /// `app.kubernetes.io/name` or the workload name; what the UI shows.
     #[serde(default)]
     pub service: String,
+    /// Kubernetes kind of the owning workload (`Deployment`, `CronJob`, ...).
+    /// Lets the UI tell CronJob runs apart from long-lived workloads when the
+    /// reader asks to see the individual pods.
+    #[serde(default)]
+    pub workload_kind: String,
     #[serde(default)]
     pub kind: NodeKind,
     /// Node the observation came from. Empty for peers resolved by IP.
@@ -666,6 +671,9 @@ impl ServiceMapBatch {
                     if slot.workload.is_empty() {
                         slot.workload = node.workload;
                     }
+                    if slot.workload_kind.is_empty() {
+                        slot.workload_kind = node.workload_kind;
+                    }
                     // Container names are a gauge too, and every agent reads the
                     // same pod list: the longer list is the more complete
                     // observation, not something to append to.
@@ -744,6 +752,9 @@ pub struct MapNode {
     pub namespace: String,
     #[serde(default)]
     pub workload: String,
+    /// Kubernetes kind of the owning workload (`Deployment`, `CronJob`, ...).
+    #[serde(default)]
+    pub workload_kind: String,
     #[serde(default)]
     pub service: String,
     #[serde(default)]

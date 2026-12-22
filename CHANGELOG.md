@@ -1,3 +1,11 @@
+## [0.5.18] - 2026-12-22
+
+### Added
+- Service map: CronJob runs are folded into their CronJob. The Kubernetes agent resolves a pod's per-run Job to the CronJob named in the Job's `ownerReferences`, so a schedule produces one workload node instead of a new timestamped node on every run. Nodes carry `workload_kind` through `net_nodes` and the API, and the upstream/downstream neighbourhood view still lists the individual pods. A new dashboard setting, **Expand CronJob pods** (off by default), draws each pod as its own card on the main map when enabled.
+
+### Fixed
+- Plaintext protocol parsers no longer read TLS ciphertext as SQL or HTTP. Raw L7 samples that begin with a TLS record header are rejected before any protocol parser runs, and once a flow has been seen carrying TLS records its later raw writes are skipped as well, because a large record can be split across writes that start mid-record. PostgreSQL queries from Go's `crypto/tls` and Rust's `rustls` clients (stacks without a TLS uprobe) no longer show up as garbled SQL; those flows report no statement instead of a misread one.
+
 ## [0.5.17] - 2026-12-21
 
 ### Added
