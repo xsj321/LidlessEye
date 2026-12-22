@@ -509,6 +509,7 @@ explicit view or range picks up the start-up values.
 | Default range | `1h` | Relative range on a fresh load. |
 | Auto-refresh interval | 30 s | 10 s / 30 s / 1 min / 5 min; re-arms an active Auto timer immediately. |
 | Edge labels | on | The rate/RTT pills on service-map edges. |
+| Expand CronJob pods | off | Draw every pod of a CronJob as its own card on the service map. Off, the runs are folded into one CronJob node and the individual pods are still listed in the upstream/downstream view. |
 | Label zoom threshold | 85 % | Zoom level at which those pills appear. |
 | Flamegraph frame cap | 50 000 | `max_nodes` on `/flamegraph` and `/diff`, including the panel's embedded graph. |
 | Histogram buckets | 120 | 60 / 120 / 240 buckets in the time brush. |

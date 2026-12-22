@@ -4249,10 +4249,10 @@ impl Store {
                     if !batch.nodes.is_empty() {
                         let mut stmt = conn
                         .prepare(&format!(
-                            "INSERT INTO {nodes_t} (bucket_ns, node_id, namespace, workload, service, \
+                        "INSERT INTO {nodes_t} (bucket_ns, node_id, namespace, workload, service, \
                              kind, k8s_node, rx_bytes, tx_bytes, connections, retransmits, pods, ready, \
-                             instances, containers) \
-                             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
+                             instances, containers, workload_kind) \
+                             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
                              ON CONFLICT (bucket_ns, node_id) DO UPDATE SET \
                              namespace = excluded.namespace, workload = excluded.workload, \
                              service = excluded.service, kind = excluded.kind, \
@@ -4265,7 +4265,9 @@ impl Store {
                                  ELSE excluded.pods END, \
                              ready = CASE WHEN excluded.ready = 0 THEN {nodes_t}.ready \
                                  ELSE excluded.ready END, \
-                             instances = excluded.instances, containers = excluded.containers"
+                             instances = excluded.instances, containers = excluded.containers, \
+                             workload_kind = CASE WHEN excluded.workload_kind <> '' \
+                                 THEN excluded.workload_kind ELSE {nodes_t}.workload_kind END"
                         ))
                         .map_err(db_err)?;
                         for node in &batch.nodes {
@@ -4287,6 +4289,7 @@ impl Store {
                                     .unwrap_or_else(|_| "[]".into()),
                                 serde_json::to_string(&node.containers)
                                     .unwrap_or_else(|_| "[]".into()),
+                                node.workload_kind,
                             ])
                             .map_err(db_err)?;
                         }
@@ -4446,7 +4449,8 @@ impl Store {
                 "SELECT node_id, any_value(namespace), any_value(workload), any_value(service), \
                         any_value(kind), sum(rx_bytes), sum(tx_bytes), sum(connections), \
                         sum(retransmits), \
-                        arg_max(pods, (bucket_ns, pods)), arg_max(ready, (bucket_ns, pods)) \
+                        arg_max(pods, (bucket_ns, pods)), arg_max(ready, (bucket_ns, pods)), \
+                        COALESCE(any_value(workload_kind), '') \
                  FROM {span} WHERE bucket_ns >= ? AND bucket_ns < ? \
                  GROUP BY node_id \
                  ORDER BY sum(connections) + (sum(rx_bytes) + sum(tx_bytes)) / 1024 DESC LIMIT ?"
@@ -4466,6 +4470,7 @@ impl Store {
                 workload: row.get(2).map_err(db_err)?,
                 service: row.get(3).map_err(db_err)?,
                 kind: NodeKind::parse(&kind),
+                workload_kind: row.get(11).map_err(db_err)?,
                 rx_bytes: row.get::<_, i64>(5).unwrap_or(0).max(0) as u64,
                 tx_bytes: row.get::<_, i64>(6).unwrap_or(0).max(0) as u64,
                 connections: row.get::<_, i64>(7).unwrap_or(0).max(0) as u64,
@@ -5614,6 +5619,9 @@ fn create_schema(conn: &Connection) -> Result<()> {
             workload VARCHAR NOT NULL,
             service VARCHAR NOT NULL,
             kind VARCHAR NOT NULL,
+            /* Owning workload kind, e.g. Deployment or CronJob. Empty on rows
+             * written before it was recorded. */
+            workload_kind VARCHAR DEFAULT '' NOT NULL,
             k8s_node VARCHAR NOT NULL,
             rx_bytes BIGINT NOT NULL,
             tx_bytes BIGINT NOT NULL,
@@ -5822,6 +5830,7 @@ const NET_NODE_COLUMNS: &[(&str, &str)] = &[
     ("ready", "BIGINT DEFAULT 0 NOT NULL"),
     ("instances", "VARCHAR DEFAULT '[]' NOT NULL"),
     ("containers", "VARCHAR DEFAULT '[]' NOT NULL"),
+    ("workload_kind", "VARCHAR DEFAULT '' NOT NULL"),
 ];
 
 /// Drop the indexes that `create_indexes` owns so a migration can alter their
@@ -7295,6 +7304,40 @@ mod tests {
             .expect("the detail is readable");
         assert!(instances.is_empty());
         assert_eq!(containers, ["app", "istio-proxy"]);
+
+        drop(store);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The UI needs to know which map nodes are CronJobs so it can choose
+    /// between the folded CronJob card and one card per pod. The kind is a
+    /// label, not a counter: it has to survive the store like the workload
+    /// name does.
+    #[test]
+    fn a_workload_kind_round_trips_through_the_store() {
+        use crate::servicemap::ServiceNode;
+
+        let (store, dir) = temp_store("net-workload-kind");
+        let start = 1_700_000_000_000_000_000u64;
+        store
+            .append_servicemap(&ServiceMapBatch {
+                start_ns: start,
+                end_ns: start + 10_000_000_000,
+                nodes: vec![ServiceNode {
+                    workload_kind: "CronJob".into(),
+                    ..ServiceNode::new("shop/every-minute", NodeKind::Workload)
+                }],
+                ..Default::default()
+            })
+            .unwrap();
+
+        let map = crate::servicemap(&store, start, start + 10_000_000_000).unwrap();
+        let node = map
+            .nodes
+            .iter()
+            .find(|node| node.id == "shop/every-minute")
+            .expect("shop/every-minute is on the map");
+        assert_eq!(node.workload_kind, "CronJob");
 
         drop(store);
         std::fs::remove_dir_all(dir).unwrap();

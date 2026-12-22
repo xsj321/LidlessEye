@@ -282,6 +282,19 @@ struct L7Cache {
     /// starts mid-header and matches no request line. Reassembling by flow is
     /// what turns those pieces back into the one request the client wrote.
     partial: HashMap<FlowKey, PartialHead>,
+    /// Flows whose raw payloads were recognised as TLS records, with the
+    /// window they were last seen in.
+    ///
+    /// Go and Rust TLS stacks (crypto/tls, rustls, ...) run in user space and
+    /// are not attached by the TLS uprobe subsystem, so their writes reach
+    /// the payload parser as ciphertext. A record that starts at a record
+    /// boundary is rejected by `l7::parse` itself; this set also covers the
+    /// later writes of a connection, which may begin mid-record and by chance
+    /// start with `Q`/`P` + a plausible PostgreSQL length or a MySQL packet
+    /// header. Once a flow has spoken TLS, none of its raw sends are parsed
+    /// as plaintext again; decrypted records from the TLS manager still
+    /// arrive through `absorb_tls` and are not affected.
+    tls_flows: HashMap<FlowKey, u64>,
 }
 
 /// A request whose header block has not been seen in full yet.
@@ -397,6 +410,7 @@ impl L7Cache {
     fn retain(&mut self) {
         let floor = self.window.saturating_sub(L7_KEEP_WINDOWS);
         self.by_flow.retain(|_, entry| entry.window >= floor);
+        self.tls_flows.retain(|_, window| *window >= floor);
         // A half-seen request whose connection never sends the rest would
         // otherwise sit here for the life of the process.
         self.partial.retain(|_, entry| entry.window >= floor);
@@ -523,10 +537,26 @@ impl L7Cache {
             self.unparsed += 1;
             return;
         };
-        let parsed = l7::parse(sample.payload);
         match sample.flow {
             Some(bytes) => {
                 let key = FlowKey::from_ne_bytes(&bytes);
+                // Ciphertext must never reach the plaintext parsers. A sample
+                // that starts with a TLS record header marks the flow, and
+                // every later raw send on a marked flow is dropped: a Go or
+                // rustls client splits a large record across several writes,
+                // and the continuation starts mid-record where the header
+                // check cannot see it.
+                if crate::tls::l7::looks_like_tls_record(sample.payload) {
+                    self.tls_flows.insert(key, self.window);
+                    self.unparsed += 1;
+                    return;
+                }
+                if self.tls_flows.contains_key(&key) {
+                    self.tls_flows.insert(key, self.window);
+                    self.unparsed += 1;
+                    return;
+                }
+                let parsed = l7::parse(sample.payload);
                 // Reassembly runs even when `parse` returned None: the second
                 // piece of a split request starts mid-header, matches no
                 // request line, and is exactly the piece that carries a `Host:`
@@ -571,6 +601,7 @@ impl L7Cache {
                 }
             }
             None => {
+                let parsed = l7::parse(sample.payload);
                 // TLS detail is keyed by cgroup; it is one write, so there is
                 // nothing to stitch.
                 let Some(detail) = parsed else {
@@ -1321,5 +1352,69 @@ mod tests {
         assert!(!cache.absorb_tls(&record));
         assert_eq!(cache.unparsed, 1);
         assert!(cache.by_flow.is_empty());
+    }
+
+    /// The raw `l7_event` record the kernel perf ring writes: the flow key,
+    /// the cgroup, the payload length, then `flags` with `HAS_FLOW` set.
+    fn raw_l7(key: &FlowKey, payload: &[u8]) -> Vec<u8> {
+        let mut raw = Vec::with_capacity(56 + payload.len());
+        raw.extend_from_slice(&key.saddr);
+        raw.extend_from_slice(&key.daddr);
+        raw.extend_from_slice(&key.sport.to_ne_bytes());
+        raw.extend_from_slice(&key.dport.to_ne_bytes());
+        raw.extend_from_slice(&key.family.to_ne_bytes());
+        raw.extend_from_slice(&key.pad.to_ne_bytes());
+        raw.extend_from_slice(&0u64.to_ne_bytes());
+        raw.extend_from_slice(&(payload.len() as u32).to_ne_bytes());
+        raw.extend_from_slice(&l7::HAS_FLOW.to_ne_bytes());
+        raw.extend_from_slice(payload);
+        raw
+    }
+
+    #[test]
+    fn tls_ciphertext_from_go_or_rustls_never_becomes_sql() {
+        let mut cache = L7Cache::default();
+        let k = key([10, 0, 0, 2], [10, 0, 0, 7], 43224, 5432);
+
+        // First send on the connection: a TLS record header. Go's crypto/tls
+        // and rustls write this before any application data, and its payload
+        // happens to look like a MySQL COM_QUERY if parsed as plaintext.
+        let mut hello = vec![0x17, 0x03, 0x03, 0x00, 0x18, 0x03];
+        hello.extend_from_slice(b"SELECT * FROM customers WHERE id = 1");
+        cache.record(&raw_l7(&k, &hello), &[]);
+        assert!(cache.by_flow.is_empty());
+        assert!(cache.tls_flows.contains_key(&k));
+
+        // A later write starts in the middle of a ciphertext record. These
+        // bytes are not a TLS header, but they are a syntactically valid
+        // PostgreSQL Query that the stateless parser accepts on its own.
+        let mid_record = b"Q\0\0\0\x19SELECT * FROM orders\0";
+        assert!(l7::parse(mid_record).is_some());
+        cache.record(&raw_l7(&k, mid_record), &[]);
+        assert!(
+            cache.by_flow.is_empty(),
+            "ciphertext after a recognised TLS record must not be parsed as SQL"
+        );
+    }
+
+    #[test]
+    fn plaintext_postgres_sql_is_still_parsed_on_an_unmarked_flow() {
+        let mut cache = L7Cache::default();
+        let k = key([10, 0, 0, 2], [10, 0, 0, 7], 43225, 5432);
+        cache.record(&raw_l7(&k, b"Q\0\0\0\x19SELECT * FROM orders\0"), &[]);
+        let stamp = cache.by_flow.get(&k).expect("plaintext SQL is kept");
+        assert_eq!(stamp.detail.sql.as_deref(), Some("SELECT * FROM orders"));
+        assert!(!cache.tls_flows.contains_key(&k));
+    }
+
+    #[test]
+    fn a_tls_mark_expires_with_the_window() {
+        let mut cache = L7Cache::default();
+        let k = key([10, 0, 0, 2], [10, 0, 0, 7], 43226, 5432);
+        cache.record(&raw_l7(&k, &[0x16, 0x03, 0x03, 0x00, 0x20, 0x01]), &[]);
+        assert!(cache.tls_flows.contains_key(&k));
+        cache.window = cache.window.saturating_add(L7_KEEP_WINDOWS + 1);
+        cache.retain();
+        assert!(!cache.tls_flows.contains_key(&k));
     }
 }

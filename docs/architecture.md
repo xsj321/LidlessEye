@@ -611,6 +611,16 @@ A statement longer than the sample is marked with `…`. The agent also adds the
 protocol it recognises to the edge's bit set, which is how a TLS flow — whose
 plaintext the classifier cannot see — still gets labelled.
 
+Raw payload samples that begin with a TLS record header are never handed to the
+plaintext parsers, and once a flow has carried such a record its later raw
+writes are skipped as well. Go's `crypto/tls` and Rust's `rustls` send
+ciphertext straight through the kernel probes because no TLS uprobe is attached
+for those stacks; ciphertext that happened to line up with a PostgreSQL or
+MySQL frame used to surface as garbled SQL. Those flows now report no statement
+rather than a misread one. Plaintext recovered by the TLS uprobe subsystem
+(OpenSSL, BoringSSL, LibreSSL, AWS-LC, GnuTLS, NSS, wolfSSL, mbedTLS) arrives
+through its own decrypted-record path and still feeds the same parsers.
+
 Encrypted traffic needs the optional unified TLS subsystem (`LIDLESSEYE_TLS=1`
 on the agent; `LIDLESSEYE_SSL_UPROBE=1` is kept as an alias). The TLS manager
 scans `/proc` for processes that map or statically embed a TLS library,
@@ -717,6 +727,25 @@ the count itself breaking a same-bucket tie so two agents' rows resolve to one
 consistently — rather than the maximum, so a workload that scaled down does not
 keep reporting its peak; every column comes from the same row, so the count and
 the instance list always describe the same moment.
+
+### CronJob runs
+
+A CronJob starts one Job — and one pod — per run, so naming a pod after its
+direct owner would add a new timestamped workload node every time the schedule
+fires. The agent therefore resolves the Job's own `CronJob` `ownerReferences`
+entry and reports the pod under the CronJob's name and the `CronJob` kind;
+standalone Jobs and other workloads are left untouched. The resolved kind
+travels with the node (`workload_kind`) through the Parquet store and the API.
+
+The aggregate CronJob node still lists all of its pods in `instances`, and the
+upstream/downstream neighbourhood view splits those instances into individual
+pods. On the main map a CronJob stays one node; the dashboard's **Expand
+CronJob pods** setting (off by default) redraws each pod as its own card when
+the reader asks for it, re-pointing edges to the pod their endpoint UID names.
+Edges that cannot be attributed to one pod keep the aggregate CronJob node so
+no traffic is lost. Resolving Jobs to CronJobs needs `list` on `jobs`; the Helm
+chart's agent `ClusterRole` grants it, and without that permission the agent
+falls back to the per-run Job names.
 
 ### Instances
 

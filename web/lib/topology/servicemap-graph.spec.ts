@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 
 import type { ServiceMapEdge, ServiceMapNode } from "../types";
-import { mergeParallelEdges, visibleMap } from "../servicemap-graph";
+import { expandCronJobPods, mergeParallelEdges, visibleMap } from "../servicemap-graph";
 
 const node = (id: string, partial: Partial<ServiceMapNode> = {}): ServiceMapNode => ({
   id,
@@ -150,4 +150,96 @@ test("traffic without a resolved endpoint pair does not create a link", () => {
       pairEdge("a", "b", { connections: 20, client_container: "missing", server_container: "missing" }),
     ]).edges,
   ).toHaveLength(1);
+});
+
+test("CronJob pods stay folded into their CronJob by default", () => {
+  const nodes = [
+    node("shop/every-minute", {
+      workload: "every-minute",
+      workload_kind: "CronJob",
+      pods: 2,
+      ready: 2,
+      instances: [
+        { name: "every-minute-29001-a", uid: "u1", ready: true },
+        { name: "every-minute-29002-b", uid: "u2", ready: true },
+      ],
+    }),
+    node("shop/api"),
+  ];
+  const edges = [pairEdge("shop/every-minute", "shop/api", { connections: 3, client_pod: "u2" })];
+  const result = expandCronJobPods(nodes, edges, false);
+  expect(result.nodes).toEqual(nodes);
+  expect(result.edges).toEqual(edges);
+});
+
+test("expanding CronJobs draws each pod and re-points attributed edges", () => {
+  const cronjob = node("shop/every-minute", {
+    namespace: "shop",
+    workload: "every-minute",
+    service: "every-minute",
+    workload_kind: "CronJob",
+    pods: 2,
+    ready: 1,
+    connections: 7,
+    instances: [
+      { name: "every-minute-29001-a", uid: "u1", ready: true },
+      { name: "every-minute-29002-b", uid: "u2", ready: false },
+    ],
+    containers: ["app"],
+  });
+  const api = node("shop/api", { workload: "api", workload_kind: "Deployment" });
+  const db = node("shop/db", { workload: "db", workload_kind: "StatefulSet" });
+  const edges = [
+    pairEdge("shop/every-minute", "shop/api", {
+      connections: 3,
+      client_pod: "u1",
+      server_pod: "ub",
+    }),
+    pairEdge("shop/db", "shop/every-minute", {
+      connections: 2,
+      client_pod: "ud",
+      server_pod: "u2",
+    }),
+    // No pod attribution: the edge must stay on the CronJob aggregate.
+    pairEdge("shop/api", "shop/every-minute", { connections: 1 }),
+  ];
+  const result = expandCronJobPods([cronjob, api, db], edges, true);
+  const ids = result.nodes.map((item) => item.id);
+  expect(ids).toContain("shop/api");
+  expect(ids).toContain("shop/db");
+  expect(ids).toContain("shop/every-minute");
+  const pods = result.nodes.filter((item) => item.workload_kind === "Pod");
+  expect(pods.map((item) => item.workload)).toEqual(["every-minute-29001-a", "every-minute-29002-b"]);
+  expect(pods.map((item) => item.ready)).toEqual([1, 0]);
+  expect(pods[0].connections).toBe(0);
+  // Long-lived workloads are never split.
+  expect(result.nodes.some((item) => item.workload === "api" && item.id !== "shop/api")).toBe(false);
+
+  const clientPod = pods[0].id;
+  const serverPod = pods[1].id;
+  expect(result.edges).toContainEqual(
+    expect.objectContaining({ client: clientPod, server: "shop/api", connections: 3 }),
+  );
+  expect(result.edges).toContainEqual(
+    expect.objectContaining({ client: "shop/db", server: serverPod, connections: 2 }),
+  );
+  expect(result.edges).toContainEqual(
+    expect.objectContaining({ client: "shop/api", server: "shop/every-minute", connections: 1 }),
+  );
+});
+
+test("a fully attributed CronJob disappears once its pods are drawn", () => {
+  const cronjob = node("shop/every-minute", {
+    workload: "every-minute",
+    workload_kind: "CronJob",
+    instances: [{ name: "every-minute-29001-a", uid: "u1", ready: true }],
+  });
+  const api = node("shop/api");
+  const result = expandCronJobPods(
+    [cronjob, api],
+    [pairEdge("shop/every-minute", "shop/api", { connections: 4, client_pod: "u1" })],
+    true,
+  );
+  expect(result.nodes.map((item) => item.id)).not.toContain("shop/every-minute");
+  expect(result.edges[0].client).toBe(`${cronjob.id}#pod/u1`);
 });

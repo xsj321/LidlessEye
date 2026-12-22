@@ -1154,6 +1154,7 @@ fn pod_node(meta: &PodMeta) -> ServiceNode {
     );
     node.namespace = meta.namespace.clone();
     node.workload = meta.workload.clone().unwrap_or_default();
+    node.workload_kind = meta.workload_kind.clone().unwrap_or_default();
     node.service = meta.service_name().unwrap_or(&name).to_string();
     node.containers = meta
         .containers
@@ -1471,6 +1472,26 @@ mod tests {
             services: None,
             node: "test-node".to_string(),
         }
+    }
+
+    #[test]
+    fn a_cronjob_pod_carries_its_workload_kind_onto_the_map_node() {
+        let meta = PodMeta::new(
+            "uid-cron",
+            "shop",
+            "every-minute-29001-a",
+            &BTreeMap::new(),
+            Some(("CronJob", "every-minute")),
+            None,
+        );
+        let node = pod_node(&meta);
+        assert_eq!(node.workload, "every-minute");
+        assert_eq!(node.workload_kind, "CronJob");
+        assert_eq!(
+            node.id,
+            lidlesseye_core::servicemap::node_id("shop", "every-minute")
+        );
+        assert_eq!(node.service, "every-minute");
     }
 
     /// `(container name, ports)` pairs of one stand-in pod.

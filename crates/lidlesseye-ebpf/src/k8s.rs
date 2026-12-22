@@ -179,6 +179,26 @@ impl PodMeta {
         self
     }
 
+    /// Fold a CronJob's Job-run pod back into the CronJob that schedules it.
+    ///
+    /// A CronJob creates one Job per run, named `<cronjob>-<timestamp>`, and
+    /// each run's pods are owned by that Job. Left at that level every run
+    /// becomes its own workload card named after a timestamp, so a CronJob
+    /// that fires every minute fills the service map with one node per pod
+    /// run. Pass the CronJob that owns the pod's Job (resolved from the Job's
+    /// `ownerReferences`) to report one stable workload instead. Other
+    /// workloads, and a Job without a CronJob owner, are left untouched.
+    pub fn with_cronjob(mut self, cronjob: Option<&str>) -> Self {
+        let cronjob = cronjob.map(str::trim).filter(|name| !name.is_empty());
+        if self.workload_kind.as_deref() == Some("Job")
+            && let Some(name) = cronjob
+        {
+            self.workload = Some(name.to_string());
+            self.workload_kind = Some("CronJob".to_string());
+        }
+        self
+    }
+
     /// The container that owns `id`, if any.
     pub fn container_by_id(&self, id: &str) -> Option<&ContainerInfo> {
         self.containers
@@ -437,6 +457,63 @@ mod tests {
         );
         assert_eq!(meta.workload.as_deref(), Some("foo"));
         assert_eq!(meta.workload_kind.as_deref(), Some("ReplicaSet"));
+    }
+
+    #[test]
+    fn a_cronjob_run_collapses_into_its_cronjob() {
+        // A CronJob pod: owned by the Job `<cronjob>-<timestamp>`. Once the
+        // Job's own CronJob owner is known, the workload is the CronJob, not
+        // the per-run Job name.
+        let meta = PodMeta::new(
+            "uid",
+            "default",
+            "report-28934567-x7k2p",
+            &labels(&[]),
+            Some(("Job", "report-28934567")),
+            None,
+        );
+        assert_eq!(meta.workload_kind.as_deref(), Some("Job"));
+        let meta = meta.with_cronjob(Some("report"));
+        assert_eq!(meta.workload.as_deref(), Some("report"));
+        assert_eq!(meta.workload_kind.as_deref(), Some("CronJob"));
+    }
+
+    #[test]
+    fn a_plain_job_and_other_workloads_are_not_rewritten() {
+        let job = PodMeta::new(
+            "uid",
+            "default",
+            "migrate-abcde",
+            &labels(&[]),
+            Some(("Job", "migrate")),
+            None,
+        )
+        .with_cronjob(None);
+        assert_eq!(job.workload.as_deref(), Some("migrate"));
+        assert_eq!(job.workload_kind.as_deref(), Some("Job"));
+        // A CronJob name is ignored for a Deployment pod, and an empty name is
+        // no owner at all.
+        let deployment = PodMeta::new(
+            "uid",
+            "default",
+            "api-7d9f8b6c4-abcde",
+            &labels(&[("pod-template-hash", "7d9f8b6c4")]),
+            Some(("ReplicaSet", "api-7d9f8b6c4")),
+            Some("7d9f8b6c4"),
+        )
+        .with_cronjob(Some("report"));
+        assert_eq!(deployment.workload.as_deref(), Some("api"));
+        assert_eq!(deployment.workload_kind.as_deref(), Some("Deployment"));
+        let blank = PodMeta::new(
+            "uid",
+            "default",
+            "report-28934567-x7k2p",
+            &labels(&[]),
+            Some(("Job", "report-28934567")),
+            None,
+        )
+        .with_cronjob(Some("  "));
+        assert_eq!(blank.workload_kind.as_deref(), Some("Job"));
     }
 
     #[test]
