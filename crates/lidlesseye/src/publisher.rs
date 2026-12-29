@@ -173,8 +173,12 @@ fn note_drop(dropped: &AtomicU64, last_warn: &AtomicU64, what: &str) {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    let previous = last_warn.swap(now, Ordering::Relaxed);
-    if now.saturating_sub(previous) >= 60 {
+    if last_warn
+        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |previous| {
+            (now.saturating_sub(previous) >= 60).then_some(now)
+        })
+        .is_ok()
+    {
         tracing::warn!(
             count,
             "{} queue full, dropping new data until the uploader catches up",

@@ -427,6 +427,12 @@ impl CollectorHandle {
         self.shutdown();
     }
 
+    /// Stop the collector and return the counters after any active flush ends.
+    pub fn stop_and_stats(mut self) -> StatsSnapshot {
+        self.shutdown();
+        self.stats()
+    }
+
     /// A `'static` view of the counters, for a task that reports while the
     /// collector keeps running.
     pub fn watcher(&self) -> StatsWatcher {

@@ -69,9 +69,8 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
 
 # Runtime stage.
 #
-# Debian bookworm: the same distro the binary is built on. Nothing else is
-# needed at run time — the allocator reader was removed with the userspace
-# eBPF runtime, so there is no libelf/libstdc++/glibc-2.38 dependency left.
+# Debian bookworm: the same distro the binary is built on. Compose uses curl
+# to probe the HTTP server before starting the agent.
 FROM debian:bookworm-slim
 
 ARG APT_MIRROR=deb.debian.org
@@ -83,7 +82,7 @@ LABEL org.opencontainers.image.title="LidlessEye" \
 RUN sed -i "s|deb.debian.org|${APT_MIRROR}|g" /etc/apt/sources.list.d/debian.sources \
     && apt-get update \
     && apt-get install -y --no-install-recommends \
-        ca-certificates tini libelf1 \
+        ca-certificates curl tini libelf1 \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --from=builder /usr/local/bin/lidlesseye /usr/local/bin/lidlesseye

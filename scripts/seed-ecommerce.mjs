@@ -530,7 +530,8 @@ if (!DRY_RUN && !NO_VERIFY) {
   const deep = await getJson(`/api/v1/flamegraph?${q}`);
   const names = deep.names?.length || 0;
   const maxLevel = Math.max(-1, ...(deep.levels || []));
-  console.log(`${names > 20 && maxLevel >= 8 ? "ok  " : "FAIL"} deep stacks: ${names} frame names, max depth level ${maxLevel}`);
+  const deepEnough = names > 20 && maxLevel >= 8;
+  console.log(`${deepEnough ? "ok  " : "FAIL"} deep stacks: ${names} frame names, max depth level ${maxLevel}`);
 
   // Every UI-scale bucket must carry traffic. Use the segment's own end as
   // `until`: historical segments end days before `now`, and comparing them
@@ -539,11 +540,11 @@ if (!DRY_RUN && !NO_VERIFY) {
   const histogram = await getJson(
     `/api/v1/servicemap/histogram?from=${Math.round(firstNs)}ns&until=${Math.round(segmentEndNs)}ns&buckets=${buckets}`,
   );
-  const nonZero = (histogram.connections || []).filter((v) => v > 0).length;
+  const nonZero = (histogram.points || []).filter((v) => v > 0).length;
   const dense = nonZero === buckets;
   console.log(`${dense ? "ok  " : "FAIL"} histogram: ${nonZero}/${buckets} non-empty buckets`);
 
-  if (ok !== slices.length || !dense) {
+  if (ok !== slices.length || !deepEnough || !dense) {
     console.error(`\nverification failed: ${ok}/${slices.length} slices queryable`);
     process.exitCode = 1;
   } else {

@@ -9,6 +9,7 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
+use reqwest::header::{AUTHORIZATION, HeaderName, HeaderValue};
 use reqwest::{Client, StatusCode, Url};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -74,9 +75,10 @@ pub(crate) fn envelope(
 pub(crate) struct LidlessEyeClient {
     http: Client,
     base_url: String,
-    token: Option<String>,
+    authorization: Option<HeaderValue>,
     tenant: String,
-    tenant_header: String,
+    tenant_header: HeaderName,
+    tenant_value: HeaderValue,
 }
 
 impl LidlessEyeClient {
@@ -88,19 +90,35 @@ impl LidlessEyeClient {
         tenant_header: &str,
         timeout: Duration,
     ) -> Result<Self, String> {
-        let parsed = Url::parse(base_url)
-            .map_err(|err| format!("invalid --base-url `{base_url}`: {err}"))?;
+        let parsed = Url::parse(base_url).map_err(|err| format!("invalid --base-url: {err}"))?;
         if !matches!(parsed.scheme(), "http" | "https") {
-            return Err(format!(
-                "invalid --base-url `{base_url}`: expected http:// or https://"
-            ));
+            return Err("invalid --base-url: expected http:// or https://".into());
+        }
+        if !parsed.username().is_empty()
+            || parsed.password().is_some()
+            || parsed.query().is_some()
+            || parsed.fragment().is_some()
+        {
+            return Err("--base-url must omit credentials, query parameters and fragments".into());
         }
         if tenant.trim().is_empty() {
             return Err("--tenant must not be empty".to_string());
         }
-        if tenant_header.trim().is_empty() {
-            return Err("--tenant-header must not be empty".to_string());
+        let tenant_header = HeaderName::from_bytes(tenant_header.as_bytes())
+            .map_err(|err| format!("invalid --tenant-header: {err}"))?;
+        if tenant_header == AUTHORIZATION {
+            return Err("--tenant-header cannot be Authorization".into());
         }
+        let tenant_value =
+            HeaderValue::from_str(tenant).map_err(|err| format!("invalid --tenant: {err}"))?;
+        let authorization = token
+            .map(|token| {
+                let mut header = HeaderValue::from_str(&format!("Bearer {token}"))
+                    .map_err(|err| format!("invalid --token: {err}"))?;
+                header.set_sensitive(true);
+                Ok::<_, String>(header)
+            })
+            .transpose()?;
         let http = Client::builder()
             .timeout(timeout)
             .user_agent(concat!("lidlesseye-mcp/", env!("CARGO_PKG_VERSION")))
@@ -108,10 +126,11 @@ impl LidlessEyeClient {
             .map_err(|err| format!("cannot build HTTP client: {err}"))?;
         Ok(Self {
             http,
-            base_url: base_url.trim_end_matches('/').to_string(),
-            token,
+            base_url: parsed.as_str().trim_end_matches('/').to_string(),
+            authorization,
             tenant: tenant.to_string(),
-            tenant_header: tenant_header.to_string(),
+            tenant_header,
+            tenant_value,
         })
     }
 
@@ -141,9 +160,9 @@ impl LidlessEyeClient {
             .http
             .get(url)
             .query(params)
-            .header(&self.tenant_header, &self.tenant);
-        if let Some(token) = &self.token {
-            request = request.bearer_auth(token);
+            .header(&self.tenant_header, &self.tenant_value);
+        if let Some(authorization) = &self.authorization {
+            request = request.header(AUTHORIZATION, authorization);
         }
         let response = request.send().await.map_err(|err| {
             format!(
@@ -156,7 +175,7 @@ impl LidlessEyeClient {
             format!("LidlessEye returned {status} but its body could not be read: {err}")
         })?;
         if !status.is_success() {
-            return Err(describe_http_error(status, &body, &self.tenant));
+            return Err(describe_http_error(status, &body));
         }
         serde_json::from_str(&body).map_err(|err| {
             format!(
@@ -168,7 +187,7 @@ impl LidlessEyeClient {
 }
 
 /// Turn a server error into feedback the model can act on.
-fn describe_http_error(status: StatusCode, body: &str, tenant: &str) -> String {
+fn describe_http_error(status: StatusCode, body: &str) -> String {
     let detail = serde_json::from_str::<Value>(body)
         .ok()
         .and_then(|value| {
@@ -196,7 +215,6 @@ fn describe_http_error(status: StatusCode, body: &str, tenant: &str) -> String {
         }
         _ => "Inspect the server logs at the same timestamp for details.",
     };
-    let _ = tenant;
     format!("LidlessEye API returned HTTP {status}: {detail}. {suggestion}")
 }
 

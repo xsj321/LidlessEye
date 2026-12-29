@@ -162,14 +162,16 @@ pub fn parse_time_ns(input: &str, now_ns: u64) -> Result<u64, ApiError> {
                 "timestamps before 1970 are not supported",
             ));
         }
-        return Ok(nanos as u64);
+        return u64::try_from(nanos)
+            .map_err(|_| ApiError::bad_request("timestamp is outside the supported range"));
     }
 
     // Numeric value, optionally with an explicit unit.
-    let (number, unit) = match value.find(|c: char| c.is_ascii_alphabetic()) {
+    let (number, unit) = match value.find(|c: char| c.is_ascii_alphabetic() || c == 'µ') {
         Some(idx) => (&value[..idx], &value[idx..]),
         None => (value, ""),
     };
+    let integer = number.parse::<u64>().ok();
     let number: f64 = number
         .parse()
         .map_err(|_| ApiError::bad_request(format!("invalid timestamp `{input}`")))?;
@@ -179,32 +181,33 @@ pub fn parse_time_ns(input: &str, now_ns: u64) -> Result<u64, ApiError> {
         ));
     }
     let multiplier = match unit {
-        "ns" => 1.0,
-        "us" | "µs" => 1_000.0,
-        "ms" => 1_000_000.0,
-        "s" | "" => {
-            if unit.is_empty() {
-                // Guess from magnitude: seconds, milliseconds, microseconds.
-                if number >= 1e17 {
-                    1.0
-                } else if number >= 1e14 {
-                    1_000.0
-                } else if number >= 1e11 {
-                    1_000_000.0
-                } else {
-                    1_000_000_000.0
-                }
-            } else {
-                1_000_000_000.0
-            }
-        }
+        "ns" => 1,
+        "us" | "µs" => 1_000,
+        "ms" => 1_000_000,
+        "s" => 1_000_000_000,
+        // Guess the unit from the magnitude when no suffix was supplied.
+        "" => match integer.unwrap_or(number as u64) {
+            100_000_000_000_000_000.. => 1,
+            100_000_000_000_000.. => 1_000,
+            100_000_000_000.. => 1_000_000,
+            _ => 1_000_000_000,
+        },
         other => {
             return Err(ApiError::bad_request(format!(
                 "unsupported time unit `{other}`"
             )));
         }
     };
-    Ok((number * multiplier) as u64)
+    let out_of_range = || ApiError::bad_request("timestamp is outside the supported range");
+    // Epoch nanoseconds already exceed the exact-integer range of f64.
+    if let Some(integer) = integer {
+        return integer.checked_mul(multiplier).ok_or_else(out_of_range);
+    }
+    let nanos = number * multiplier as f64;
+    if !nanos.is_finite() || nanos >= u64::MAX as f64 {
+        return Err(out_of_range());
+    }
+    Ok(nanos as u64)
 }
 
 /// Percent-encode everything outside the unreserved set. Query values here come
@@ -247,6 +250,21 @@ mod tests {
             parse_time_ns("1700000000000ms", NOW).unwrap(),
             1_700_000_000_000_000_000
         );
+    }
+
+    #[test]
+    fn integer_timestamps_keep_nanosecond_precision() {
+        assert_eq!(
+            parse_time_ns("1700000000000000001ns", NOW).unwrap(),
+            NOW + 1
+        );
+        assert_eq!(parse_time_ns("1700000000000000001", NOW).unwrap(), NOW + 1);
+        assert_eq!(
+            parse_time_ns("1700000000000001µs", NOW).unwrap(),
+            NOW + 1_000
+        );
+        assert!(parse_time_ns("18446744073709551616ns", NOW).is_err());
+        assert!(parse_time_ns("18446744073709552us", NOW).is_err());
     }
 
     #[test]

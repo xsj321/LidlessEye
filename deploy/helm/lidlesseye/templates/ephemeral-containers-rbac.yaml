@@ -1,7 +1,10 @@
+{{- $shim := .Values.agent.allocatorShim | default dict }}
+{{- if and .Values.agent.enabled $shim.createRBAC }}
+{{- $name := printf "%s-ephemeral-containers" (include "lidlesseye.fullname" . | trunc 42 | trimSuffix "-") }}
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
-  name: lidlesseye-ephemeral-containers
+  name: {{ $name }}
 rules:
   - apiGroups: [""]
     resources: ["pods"]
@@ -16,15 +19,13 @@ rules:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
-  name: lidlesseye-ephemeral-containers
+  name: {{ $name }}
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
-  name: lidlesseye-ephemeral-containers
+  name: {{ $name }}
 subjects:
   - kind: ServiceAccount
-    name: le-disk-lidlesseye
-    namespace: disk
-  - kind: ServiceAccount
-    name: lidlesseye
-    namespace: lidlesseye
+    name: {{ include "lidlesseye.serviceAccountName" . }}
+    namespace: {{ .Release.Namespace }}
+{{- end }}

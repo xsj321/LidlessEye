@@ -2867,6 +2867,11 @@ impl Store {
         // a cloned handle to the same DuckDB database resolves the dictionary
         // for each batch without buffering the stream.
         let dict_conn = conn.try_clone().map_err(db_err)?;
+        if self.cfg.storage_mode.canonical() == StorageMode::S3 {
+            // The clone can read the local cache immediately, but it also
+            // needs its own S3 settings for dictionary files on cache misses.
+            parquet::configure_s3(&dict_conn, self.cfg.s3.as_ref().expect("validated above"))?;
+        }
         let mut total_rows = 0usize;
         let mut truncated = false;
         let mut label_cache: HashMap<String, BTreeMap<String, String>> = HashMap::new();
@@ -5342,8 +5347,8 @@ impl Store {
             let mut cursor = visible_start;
             while cursor < end {
                 let slot = ((cursor - from_ns) / step) as usize;
-                let slot_end = from_ns + (slot as u64 + 1) * step;
-                let segment_end = end.min(slot_end);
+                let remaining_in_slot = step - (cursor - from_ns) % step;
+                let segment_end = end.min(cursor.saturating_add(remaining_in_slot));
                 let overlap = segment_end - cursor;
                 let mut share = if segment_end == end {
                     visible_value - assigned

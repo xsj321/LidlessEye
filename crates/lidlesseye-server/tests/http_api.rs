@@ -746,6 +746,7 @@ async fn tenant_ids_are_validated() {
         entries,
         vec![
             "active.lease".to_string(),
+            "active.lock".to_string(),
             "profiling-directives.json".to_string(),
             "tenants".to_string(),
         ],

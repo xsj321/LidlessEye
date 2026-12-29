@@ -24,3 +24,4 @@ object = { workspace = true }
 aya = { workspace = true }
 blazesym = { workspace = true }
 libc = { workspace = true }
+memchr = "2.8"

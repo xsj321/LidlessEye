@@ -62,7 +62,7 @@ for (const [label, hours] of [["1h", 1], ["6h", 6], ["24h", 24], ["30d", DAYS * 
   const hist = await get(
     `/api/v1/servicemap/histogram?from=${from}ns&until=${Math.round(now)}ns&buckets=${BUCKETS}`,
   );
-  const values = hist.connections || [];
+  const values = hist.points || [];
   const nonZero = values.filter((v) => v > 0).length;
   const full = nonZero === BUCKETS;
   console.log(`${full ? "ok  " : "FAIL"} histogram ${label}: ${nonZero}/${BUCKETS} non-empty buckets`);

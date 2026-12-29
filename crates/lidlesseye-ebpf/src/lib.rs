@@ -184,6 +184,10 @@ pub struct CollectorHandle;
 impl CollectorHandle {
     pub fn stop(self) {}
 
+    pub fn stop_and_stats(self) -> StatsSnapshot {
+        self.stats()
+    }
+
     pub fn stats(&self) -> StatsSnapshot {
         StatsSnapshot::default()
     }

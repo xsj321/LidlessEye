@@ -896,26 +896,27 @@ impl NativeState {
         for write in pending {
             let ids: HashSet<u64> = write.removed_ids.iter().copied().collect();
             let mut removed = Vec::new();
-            let mut matched = false;
-            if let Some(entries) = catalog.tables.get_mut(write.table) {
-                let before = entries.len();
-                entries.retain(|entry| {
-                    if ids.contains(&entry.id) {
-                        removed.push(entry.clone());
-                        false
-                    } else {
-                        true
-                    }
-                });
-                if entries.len() < before {
-                    entries.push(write.new_entry.clone());
-                    matched = true;
-                }
-            }
-            if !matched {
+            let Some(entries) = catalog.tables.get_mut(write.table) else {
+                self.discard_new_file(&write.new_entry);
+                continue;
+            };
+            let matched = entries
+                .iter()
+                .filter(|entry| ids.contains(&entry.id))
+                .count();
+            if matched != ids.len() || matched == 0 {
                 self.discard_new_file(&write.new_entry);
                 continue;
             }
+            entries.retain(|entry| {
+                if ids.contains(&entry.id) {
+                    removed.push(entry.clone());
+                    false
+                } else {
+                    true
+                }
+            });
+            entries.push(write.new_entry.clone());
             stats.push(CompactionStat {
                 removed: removed.len(),
                 group_bytes: write.group_bytes,
@@ -987,7 +988,18 @@ impl NativeState {
         // query spans, and a full manifest rewrite must not stall them. The
         // caller holds `publish_lock`, so there is only one writer here.
         let save_started = Instant::now();
-        candidate.save(&self.manifest)?;
+        if let Err(err) = candidate.save(&self.manifest) {
+            if self.mode != StorageMode::S3 {
+                return Err(err);
+            }
+            // The remote catalog already references these files. Reporting a
+            // failed commit now can make the caller delete published objects.
+            tracing::warn!(
+                error = %err,
+                path = %self.manifest.display(),
+                "published remote manifest but could not refresh its local copy"
+            );
+        }
         let save_ms = save_started.elapsed().as_millis() as u64;
         let lock_started = Instant::now();
         let mut catalog = self.catalog.lock();
@@ -1666,16 +1678,62 @@ pub(crate) fn clear_staging(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
-/// DuckDB's httpfs reports a non-existent remote file as "No files found".
-/// Only that exact class of failure means the manifest was never published;
-/// permission, connectivity and corrupt-object errors must be propagated.
+/// DuckDB reports an absent manifest either as an empty file match or as
+/// HTTP 404 while checking the object. Other failures block publication.
 fn is_missing_object_error(err: &Error) -> bool {
-    err.to_string().contains("No files found")
+    matches!(err, Error::Db(message) if message.contains("No files found")
+        || (message.contains("HTTP HEAD error checking") && message.contains("(HTTP 404 ")))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compaction_does_not_restore_a_pruned_source_file() {
+        let root =
+            std::env::temp_dir().join(format!("lidlesseye-compact-{}", uuid::Uuid::new_v4()));
+        let state = NativeState::open(
+            &root,
+            root.join("parquet"),
+            StorageMode::Disk,
+            String::new(),
+            None,
+        )
+        .unwrap();
+        let entry = |id| FileEntry {
+            id,
+            path: format!("parquet/samples/{id}.parquet"),
+            min_ns: 0,
+            max_ns: 5,
+            min_id: 0,
+            max_id: u64::MAX,
+            rows: 1,
+            bytes: 1,
+            batch_count: 0,
+            total_value: 0,
+            logical_bytes: 0,
+        };
+        state.commit("samples", entry(2)).unwrap();
+        let merged = entry(3);
+        let merged_path = root.join(&merged.path);
+        std::fs::write(&merged_path, b"merged").unwrap();
+        let published = state
+            .publish_compaction(
+                None,
+                vec![CompactionPending {
+                    table: "samples",
+                    removed_ids: vec![1, 2],
+                    group_bytes: 2,
+                    new_entry: merged,
+                }],
+            )
+            .unwrap();
+        assert!(published.is_empty());
+        assert_eq!(state.all_files()[0].1.id, 2);
+        assert!(!merged_path.exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn legacy_dictionary_time_bounds_come_from_the_hour_path() {
@@ -1771,6 +1829,12 @@ mod tests {
                 .into(),
         );
         assert!(is_missing_object_error(&missing));
+        let not_found = Error::Db(
+            "reading the S3 storage manifest: HTTP Error: HTTP HEAD error checking \
+             's3://bucket/manifest.parquet' (HTTP 404 Not Found)"
+                .into(),
+        );
+        assert!(is_missing_object_error(&not_found));
 
         let denied = Error::Db(
             "reading the S3 storage manifest: HTTP Error: HTTP GET error (HTTP 403 Forbidden)"

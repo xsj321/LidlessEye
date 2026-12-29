@@ -26,6 +26,7 @@ use lidlesseye_core::{
     TimeSeries, TimeSeriesOptions, TopResult, now_ns,
 };
 
+use crate::dedupe::Claim;
 use crate::error::ApiError;
 use crate::params::Params;
 use crate::{AppState, Caller, HealthResponse, StatsResponse, VERSION};
@@ -108,18 +109,26 @@ pub async fn ingest(
     // A replayed batch must not be counted twice: the agent's spool re-sends
     // anything it did not get a 2xx for, and a reply lost on the way back is
     // indistinguishable from a failed request.
-    if let Some(batch) = headers
+    let batch = headers
         .get("x-lidlesseye-batch")
         .and_then(|value| value.to_str().ok())
-        .filter(|value| !value.is_empty())
-        && state.inner.dedupe.seen(batch)
-    {
-        return Ok((
-            StatusCode::OK,
-            Json(json!({ "duplicate": true, "batch": batch, "accepted": 0 })),
-        )
-            .into_response());
-    }
+        .filter(|value| !value.is_empty());
+    let claim = match batch.map(|id| state.inner.dedupe.claim(&caller.tenant, id)) {
+        Some(Claim::Duplicate) => {
+            return Ok((
+                StatusCode::OK,
+                Json(json!({ "duplicate": true, "batch": batch, "accepted": 0 })),
+            )
+                .into_response());
+        }
+        Some(Claim::Pending) => {
+            return Err(ApiError::unavailable(
+                "this batch is already being committed",
+            ));
+        }
+        Some(Claim::Acquired(claim)) => Some(claim),
+        None => None,
+    };
     state
         .metrics()
         .ingest_requests
@@ -159,7 +168,8 @@ pub async fn ingest(
                 start_ns: None,
                 end_ns: None,
             };
-            lidlesseye_core::decode_pprof(&body, &opts).map_err(bad_payload)?
+            lidlesseye_core::pprof::decode_with_limit(&body, &opts, state.config().max_body_bytes)
+                .map_err(ApiError::from)?
         }
         "folded" => {
             let service_name = params
@@ -254,16 +264,21 @@ pub async fn ingest(
 
     let count = reports.len();
     let samples: usize = reports.iter().map(|r| r.stacks.len()).sum();
-    let outcome = state.ingest_many(&caller.tenant, reports).await?;
-    // Only now is the batch really in: a failure above leaves the id unclaimed,
-    // so the agent's spool can still deliver it later.
-    if let Some(batch) = headers
-        .get("x-lidlesseye-batch")
-        .and_then(|value| value.to_str().ok())
-        .filter(|value| !value.is_empty())
-    {
-        state.inner.dedupe.remember(batch);
-    }
+    let outcome = if let Some(claim) = claim {
+        // A client disconnect can cancel the handler while the blocking write
+        // is still running. Keep the claim alive until the write finishes.
+        let state = state.clone();
+        let tenant = caller.tenant.clone();
+        tokio::spawn(async move {
+            let outcome = state.ingest_many(&tenant, reports).await?;
+            claim.commit();
+            Ok::<_, ApiError>(outcome)
+        })
+        .await
+        .map_err(|err| ApiError::internal(format!("ingest task failed: {err}")))??
+    } else {
+        state.ingest_many(&caller.tenant, reports).await?
+    };
     state
         .metrics()
         .ingest_bytes

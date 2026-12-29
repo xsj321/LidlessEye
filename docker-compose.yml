@@ -25,7 +25,7 @@ services:
     volumes:
       - lidlesseye-data:/var/lib/lidlesseye
     healthcheck:
-      test: ["CMD", "/usr/local/bin/lidlesseye", "info"]
+      test: ["CMD", "curl", "--fail", "--silent", "--show-error", "http://127.0.0.1:4040/api/v1/health"]
       interval: 30s
       timeout: 5s
       retries: 3
@@ -34,7 +34,8 @@ services:
   agent:
     image: lidlesseye:dev
     depends_on:
-      - server
+      server:
+        condition: service_healthy
     command:
       - collect
       - --server=http://server:4040

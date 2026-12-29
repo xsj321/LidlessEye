@@ -105,7 +105,7 @@ const ZH: Record<string, string> = {
   "Show chart": "显示图表",
   "Hide chart": "隐藏图表",
   "Time range": "时间范围",
-  Requests: "连接数",
+  Connections: "连接数",
   "A · Baseline": "A · 基线",
   "B · Comparison": "B · 对比",
   Swap: "交换",

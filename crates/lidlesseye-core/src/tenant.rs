@@ -53,7 +53,7 @@ fn open_lock(dir: &Path) -> Arc<Mutex<()>> {
 /// Ordered and hashable so it can key maps; the inner string is always valid
 /// as a single path component.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(transparent)]
+#[serde(try_from = "String")]
 pub struct TenantId(String);
 
 impl TenantId {
@@ -118,6 +118,14 @@ impl std::str::FromStr for TenantId {
 
     fn from_str(s: &str) -> Result<Self> {
         TenantId::parse(s)
+    }
+}
+
+impl TryFrom<String> for TenantId {
+    type Error = Error;
+
+    fn try_from(value: String) -> Result<Self> {
+        Self::parse(&value)
     }
 }
 
@@ -231,12 +239,23 @@ impl TenantStore {
         if let Some(store) = self.stores.read().get(tenant) {
             return Ok(store.clone());
         }
-        let existing = self.tenant_ids().len();
-        if existing >= self.max_tenants && !self.tenant_dir(tenant).is_dir() {
-            return Err(Error::LimitExceeded {
-                tenant: tenant.to_string(),
-                reason: format!("the server already hosts {existing} tenants"),
-            });
+        let dir = self.tenant_dir(tenant);
+        if !dir.is_dir() {
+            // The count and directory creation must share a lock across
+            // simultaneous requests for different tenants.
+            let root = std::fs::canonicalize(&self.root)?;
+            let lock = open_lock(&root);
+            let _creation_guard = lock.lock();
+            if !dir.is_dir() {
+                let existing = self.tenant_ids().len();
+                if existing >= self.max_tenants {
+                    return Err(Error::LimitExceeded {
+                        tenant: tenant.to_string(),
+                        reason: format!("the server already hosts {existing} tenants"),
+                    });
+                }
+                std::fs::create_dir(&dir)?;
+            }
         }
         let limits = self.limits(tenant);
         // The S3 prefix is namespaced per tenant so archives never mix. The
@@ -247,7 +266,7 @@ impl TenantStore {
             ..base.clone()
         });
         let cfg = StoreConfig {
-            root: self.tenant_dir(tenant),
+            root: dir.clone(),
             retention_ns: limits.retention_ns,
             max_disk_bytes: limits.max_disk_bytes,
             // A process-wide budget, not a per-tenant one: DuckDB's thread
@@ -268,8 +287,6 @@ impl TenantStore {
         // initializations must not overlap — even though each registry has its
         // own in-memory lock. Canonicalizing makes `a/tenants/x` and
         // `a/../a/tenants/x` share one lock.
-        let dir = cfg.root.clone();
-        std::fs::create_dir_all(&dir)?;
         let canonical = std::fs::canonicalize(&dir).unwrap_or_else(|_| dir.clone());
         let mutex = open_lock(&canonical);
         let _open_guard = mutex.lock();
@@ -602,6 +619,14 @@ mod tests {
         assert!(TenantId::parse(&"a".repeat(MAX_TENANT_LEN + 1)).is_err());
     }
 
+    #[test]
+    fn tenant_ids_are_validated_when_deserialized() {
+        let id: TenantId = serde_json::from_str("\"Acme\"").unwrap();
+        assert_eq!(id.as_str(), "acme");
+        assert_eq!(serde_json::to_string(&id).unwrap(), "\"acme\"");
+        assert!(serde_json::from_str::<TenantId>("\"a/b\"").is_err());
+    }
+
     /// Ids differing only by case must land in the same tenant, because that
     /// is what the filesystem does. Keeping them separate in memory would mean
     /// two tenants sharing one directory on Windows and macOS.
@@ -790,5 +815,29 @@ mod tests {
             .unwrap_err();
         assert!(matches!(err, Error::LimitExceeded { .. }), "{err:?}");
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn simultaneous_first_writes_share_the_tenant_cap() {
+        let dir = temp_dir("concurrent-cap");
+        let registry =
+            TenantStore::open_with_limits(&dir, StoreConfig::new(&dir), BTreeMap::new(), 1)
+                .unwrap();
+        let start = std::sync::Barrier::new(2);
+        let results = std::thread::scope(|scope| {
+            let open = |name| {
+                start.wait();
+                registry.open_tenant(&TenantId::parse(name).unwrap())
+            };
+            let first = scope.spawn(move || open("one"));
+            [open("two"), first.join().unwrap()]
+        });
+        assert_eq!(results.iter().filter(|result| result.is_ok()).count(), 1);
+        assert!(
+            results
+                .iter()
+                .any(|result| matches!(result, Err(Error::LimitExceeded { .. })))
+        );
+        assert_eq!(registry.tenant_ids().len(), 1);
     }
 }

@@ -9,7 +9,7 @@
 //! Supported operators: `=` (equality), `!=` (inequality), `=~` / `!~`
 //! (glob matching with `*` and `?`). Glob matching is used instead of full
 //! regexes on purpose: it covers the label matching people actually write and
-//! keeps the query path allocation-free.
+//! keeps the matching rules simple.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -146,7 +146,14 @@ impl fmt::Display for Selector {
             if i > 0 {
                 f.write_str(", ")?;
             }
-            write!(f, "{}{}\"{}\"", m.label, m.op.as_str(), m.value)?;
+            write!(f, "{}{}\"", m.label, m.op.as_str())?;
+            for character in m.value.chars() {
+                if matches!(character, '"' | '\\') {
+                    f.write_str("\\")?;
+                }
+                write!(f, "{character}")?;
+            }
+            f.write_str("\"")?;
         }
         f.write_str("}")
     }
@@ -157,7 +164,7 @@ fn split_matchers(body: &str) -> Vec<String> {
     let mut parts = Vec::new();
     let mut current = String::new();
     let mut quote: Option<char> = None;
-    let mut chars = body.chars().peekable();
+    let mut chars = body.chars();
     while let Some(c) = chars.next() {
         match quote {
             Some(q) => {
@@ -175,8 +182,7 @@ fn split_matchers(body: &str) -> Vec<String> {
                     quote = Some(c);
                     current.push(c);
                 } else if c == ',' {
-                    parts.push(current.clone());
-                    current.clear();
+                    parts.push(std::mem::take(&mut current));
                 } else {
                     current.push(c);
                 }
@@ -237,32 +243,22 @@ fn parse_matcher(input: &str) -> Result<Matcher> {
 }
 
 fn unquote(input: &str) -> Option<String> {
-    let input = input.trim();
-    if input.len() >= 2 {
-        let first = input.chars().next()?;
-        let last = input.chars().last()?;
-        if (first == '"' || first == '\'') && first == last {
-            let inner = &input[first.len_utf8()..input.len() - last.len_utf8()];
-            let mut out = String::with_capacity(inner.len());
-            let mut escaped = false;
-            for c in inner.chars() {
-                if escaped {
-                    out.push(c);
-                    escaped = false;
-                } else if c == '\\' {
-                    escaped = true;
-                } else {
-                    out.push(c);
-                }
+    let mut chars = input.chars();
+    let quote = chars.next()?;
+    if !matches!(quote, '"' | '\'') {
+        return Some(input.to_string());
+    }
+    let mut value = String::new();
+    while let Some(character) = chars.next() {
+        match character {
+            '\\' => value.push(chars.next()?),
+            character if character == quote => {
+                return chars.as_str().is_empty().then_some(value);
             }
-            return Some(out);
+            character => value.push(character),
         }
     }
-    if input.is_empty() {
-        None
-    } else {
-        Some(input.to_string())
-    }
+    None
 }
 
 /// `*` matches any sequence of characters, `?` matches exactly one.
@@ -359,5 +355,14 @@ mod tests {
         assert!(Selector::parse("{service_name=\"x\"").is_err());
         assert!(Selector::parse(r#"{"x"=1}"#).is_ok());
         assert!(Selector::parse(r#"{=1}"#).is_err());
+        assert!(Selector::parse("service_name=\"x").is_err());
+        assert!(Selector::parse("service_name=\"x\\\"").is_err());
+        assert!(Selector::parse("service_name=\"x\"junk").is_err());
+    }
+
+    #[test]
+    fn quoted_values_round_trip() {
+        let selector = Selector::service("api,\"test\"\\");
+        assert_eq!(Selector::parse(&selector.to_string()).unwrap(), selector);
     }
 }

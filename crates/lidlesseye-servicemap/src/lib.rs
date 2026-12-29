@@ -687,31 +687,30 @@ impl ServiceMapBatch {
                 }
             }
         }
-        let mut edge_index: HashMap<(String, String, String, String, String), usize> = self
-            .edges
-            .iter()
-            .enumerate()
-            .map(|(i, e)| {
-                (
-                    (
-                        e.client.clone(),
-                        e.server.clone(),
-                        e.protocol.clone(),
-                        e.client_container.clone(),
-                        e.server_container.clone(),
-                    ),
-                    i,
-                )
-            })
-            .collect();
-        for edge in other.edges {
-            let key = (
+        let edge_key = |edge: &ServiceEdge| {
+            (
                 edge.client.clone(),
                 edge.server.clone(),
                 edge.protocol.clone(),
                 edge.client_container.clone(),
                 edge.server_container.clone(),
-            );
+                edge.client_pod.clone(),
+                edge.server_pod.clone(),
+                if edge.server == EXTERNAL_ID {
+                    host_node_name(&edge.host)
+                } else {
+                    String::new()
+                },
+            )
+        };
+        let mut edge_index: HashMap<_, _> = self
+            .edges
+            .iter()
+            .enumerate()
+            .map(|(i, edge)| (edge_key(edge), i))
+            .collect();
+        for edge in other.edges {
+            let key = edge_key(&edge);
             match edge_index.get(&key) {
                 Some(&i) => {
                     self.edges[i].connections += edge.connections;
@@ -1202,7 +1201,10 @@ pub fn servicemap_histogram<S: ServiceMapStore>(
     metric: NetMetric,
 ) -> Result<MapHistogram, S::Error> {
     let buckets = buckets.max(1);
-    let step_ns = ((until_ns.saturating_sub(from_ns)) / buckets as u64).max(1);
+    let step_ns = until_ns
+        .saturating_sub(from_ns)
+        .div_ceil(buckets as u64)
+        .max(1);
     Ok(MapHistogram {
         from_ns,
         until_ns,
@@ -1454,6 +1456,31 @@ mod tests {
         assert_eq!(batch.edges[0].connections, 5);
         assert_eq!(batch.edges[1].client_container, "istio-proxy");
         assert_eq!(batch.edges[1].connections, 7);
+    }
+
+    #[test]
+    fn merging_keeps_distinct_pods_and_external_hosts() {
+        let edge = |pod: &str, host: &str| ServiceEdge {
+            client: "shop/api".into(),
+            server: EXTERNAL_ID.into(),
+            client_container: "app".into(),
+            client_pod: pod.into(),
+            host: host.into(),
+            connections: 1,
+            ..Default::default()
+        };
+        let mut batch = ServiceMapBatch {
+            edges: vec![edge("pod-a", "db.example"), edge("pod-b", "db.example")],
+            ..Default::default()
+        };
+        batch.merge(ServiceMapBatch {
+            edges: vec![edge("pod-a", "DB.EXAMPLE"), edge("pod-a", "cache.example")],
+            ..Default::default()
+        });
+        assert_eq!(batch.edges.len(), 3);
+        assert_eq!(batch.edges[0].connections, 2);
+        assert_eq!(batch.edges[1].client_pod, "pod-b");
+        assert_eq!(batch.edges[2].host, "cache.example");
     }
 
     /// Container names are a gauge like the replica counts, and every agent

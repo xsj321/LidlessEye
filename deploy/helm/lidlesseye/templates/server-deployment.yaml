@@ -100,6 +100,14 @@ spec:
                   name: {{ include "lidlesseye.s3SecretName" . }}
                   key: secret-key
             {{- end }}
+            - name: LIDLESSEYE_POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: LIDLESSEYE_POD_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.podIP
             {{- if .Values.server.profiling.enabled }}
             - name: LIDLESSEYE_NODE_NAME
               valueFrom:

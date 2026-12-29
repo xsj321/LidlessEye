@@ -27,7 +27,7 @@ import { cn } from "@/lib/utils";
 
 /** The map's brush plots one of three counters the agent already records. */
 const MAP_METRICS: ReadonlyArray<{ value: MapMetric; label: string; noun: string }> = [
-  { value: "connections", label: "Requests", noun: "connections" },
+  { value: "connections", label: "Connections", noun: "connections" },
   { value: "bytes", label: "Bytes", noun: "bytes" },
   { value: "retransmits", label: "Retransmits", noun: "retransmits" },
 ];
@@ -478,7 +478,7 @@ export function TimeBar() {
                 label={t(
                   state.view === "servicemap"
                     ? (MAP_METRICS.find((metric) => metric.value === state.mapMetric)?.label ??
-                        "Requests")
+                        "Connections")
                     : "Time range",
                 )}
                 noun={t(

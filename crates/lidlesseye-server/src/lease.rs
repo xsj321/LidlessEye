@@ -17,6 +17,7 @@
 //! the file at all treats itself as a standby. Serving stale-reads is
 //! recoverable; two writers are not.
 
+use std::fs::OpenOptions;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
@@ -119,7 +120,7 @@ impl Lease {
     /// always active, which keeps the default deployment a single writer
     /// without the lease file doing anything surprising.
     pub fn is_active(&self) -> bool {
-        self.active.load(Ordering::Relaxed)
+        self.active.load(Ordering::Acquire)
     }
 
     pub fn fence(&self) -> u64 {
@@ -141,6 +142,31 @@ impl Lease {
             return false;
         }
         let _guard = self.io.lock();
+        let was = self.active.load(Ordering::Acquire);
+        // Lock a stable file: the lease record itself is replaced by rename.
+        let lock = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(self.path.with_extension("lock"));
+        let lock = match lock {
+            Ok(lock) => lock,
+            Err(error) => {
+                tracing::warn!(%error, "lease: cannot open the writer lock");
+                self.active.store(false, Ordering::Release);
+                return was;
+            }
+        };
+        match lock.try_lock() {
+            Ok(()) => {}
+            Err(std::fs::TryLockError::WouldBlock) => return false,
+            Err(std::fs::TryLockError::Error(error)) => {
+                tracing::warn!(%error, "lease: cannot lock the writer lease");
+                self.active.store(false, Ordering::Release);
+                return was;
+            }
+        }
         let now = now_ns();
         let current = read(&self.path);
         let mine = current.as_ref().is_some_and(|r| r.holder == self.holder);
@@ -155,14 +181,14 @@ impl Lease {
                 self.fence.store(record.fence, Ordering::Relaxed);
                 *self.addr_of.lock() = record.addr.clone();
             }
-            let was = self.active.swap(false, Ordering::Relaxed);
+            self.active.store(false, Ordering::Release);
             return was;
         }
         // Free, expired, unreadable or already mine: take or keep it. The fence
         // only moves when the holder changes hands, so a steady holder keeps a
         // stable token and a takeover is visible to everyone.
         let fence = if mine {
-            self.fence.load(Ordering::Relaxed)
+            current.as_ref().map(|r| r.fence).unwrap_or(1)
         } else {
             current.map(|r| r.fence).unwrap_or(0) + 1
         };
@@ -172,16 +198,16 @@ impl Lease {
             expires_ns: now + TTL_NS,
             addr: self.addr.clone(),
         };
-        *self.addr_of.lock() = self.addr.clone();
-        let was = self.active.swap(true, Ordering::Relaxed);
-        self.fence.store(fence, Ordering::Relaxed);
         if let Err(err) = write(&self.path, &record) {
             // Losing the ability to prove ownership mid-flight is a reason to
             // stop writing, not to keep going on hope.
             tracing::warn!(error = %err, path = %self.path.display(), "lease: cannot write the lease file; standing down");
-            self.active.store(false, Ordering::Relaxed);
+            self.active.store(false, Ordering::Release);
             return was;
         }
+        *self.addr_of.lock() = self.addr.clone();
+        self.fence.store(fence, Ordering::Relaxed);
+        self.active.store(true, Ordering::Release);
         !was
     }
 }
@@ -197,4 +223,28 @@ fn write(path: &Path, record: &LeaseRecord) -> std::io::Result<()> {
     let tmp = path.with_extension(format!("tmp{}", std::process::id()));
     std::fs::write(&tmp, serde_json::to_vec(record)?)?;
     std::fs::rename(&tmp, path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_replica_keeps_its_fence_until_another_replica_takes_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = Lease::open(dir.path(), "first");
+        let second = Lease::open(dir.path(), "second");
+        assert!(first.tick());
+        assert!(!second.tick());
+        assert!(first.is_active());
+        assert!(!second.is_active());
+
+        let mut record = read(first.path()).unwrap();
+        record.expires_ns = 1;
+        write(first.path(), &record).unwrap();
+        assert!(second.tick());
+        assert_eq!(second.fence(), 2);
+        assert!(first.tick());
+        assert!(!first.is_active());
+    }
 }

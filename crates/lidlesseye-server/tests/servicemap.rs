@@ -43,6 +43,30 @@ fn batch(start: u64, checkout_connections: u64) -> Value {
 }
 
 #[tokio::test]
+async fn histogram_keeps_the_end_of_a_window_with_uneven_buckets() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = router(dir.path()).await;
+    let start = lidlesseye_core::now_ns() - 60_000_000_000;
+    let (status, body) = call(
+        &app,
+        "POST",
+        "/api/v1/servicemap/ingest",
+        Some(json!({ "batches": [batch(start, 7)] })),
+        &[],
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let path = format!(
+        "/api/v1/servicemap/histogram?from={start}ns&until={}ns&buckets=3",
+        start + 10_000_000_000
+    );
+    let (status, body) = call(&app, "GET", &path, None, &[]).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["step_ns"], 3_333_333_334u64);
+    assert_eq!(body["points"], json!([2, 2, 3]));
+}
+
+#[tokio::test]
 async fn service_map_round_trips_and_sums_windows() {
     let dir = tempfile::tempdir().unwrap();
     let app = router(dir.path()).await;

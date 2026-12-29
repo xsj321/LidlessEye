@@ -19,7 +19,6 @@ const nextConfig = {
   // HTML entry point and no directory index to resolve.
   trailingSlash: false,
   reactStrictMode: true,
-  eslint: { ignoreDuringBuilds: true },
   ...(isDev
     ? {
         // Next 16 blocks dev assets/HMR for origins other than the hostname the

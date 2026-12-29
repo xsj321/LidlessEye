@@ -69,6 +69,7 @@ impl From<CoreError> for ApiError {
             | CoreError::InvalidRange { .. }
             | CoreError::InvalidTenant(_)
             | CoreError::Malformed(_) => StatusCode::BAD_REQUEST,
+            CoreError::PayloadTooLarge(_) => StatusCode::PAYLOAD_TOO_LARGE,
             // A limit is a temporary state the caller can fix by dropping data
             // or asking an operator to raise it: 429, not 500.
             CoreError::LimitExceeded { .. } => StatusCode::TOO_MANY_REQUESTS,

@@ -1,24 +1,16 @@
-//! Replay protection for ingest batches.
-//!
-//! A batch can arrive twice. The agent's spool re-sends anything it did not get
-//! a `2xx` for, and a reply lost on the way back looks exactly like a failure;
-//! a proxy retry has the same shape. Counting those rows twice inflates every
-//! total downstream, and the error is invisible because both deliveries look
-//! successful. A batch that arrives again with the same id is acknowledged and
-//! ignored instead.
+//! Replay protection for profile ingest batches.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
+use lidlesseye_core::TenantId;
 use parking_lot::Mutex;
 
-/// How many batch ids are remembered. A five-minute window per batch means this
-/// covers several days of ordinary ingestion, and the ids are tiny.
 const CAPACITY: usize = 8192;
+const TTL: Duration = Duration::from_secs(30 * 60);
 
-/// How long an id is remembered. Long enough to outlive any retry budget, short
-/// enough that a recycled id from a restarted agent does not swallow a batch.
-const TTL_NS: u64 = 30 * 60 * 1_000_000_000;
+type BatchKey = (TenantId, String);
 
 #[derive(Debug, Default)]
 pub struct Dedupe {
@@ -27,8 +19,20 @@ pub struct Dedupe {
 
 #[derive(Debug, Default)]
 struct Seen {
-    at: BTreeMap<String, u64>,
-    order: VecDeque<String>,
+    at: BTreeMap<BatchKey, Instant>,
+    order: VecDeque<BatchKey>,
+    pending: BTreeSet<BatchKey>,
+}
+
+pub enum Claim {
+    Duplicate,
+    Pending,
+    Acquired(BatchClaim),
+}
+
+pub struct BatchClaim {
+    dedupe: Arc<Dedupe>,
+    key: BatchKey,
 }
 
 impl Dedupe {
@@ -36,52 +40,52 @@ impl Dedupe {
         Arc::new(Self::default())
     }
 
-    /// Has this batch id already been accepted?
-    pub fn seen(&self, id: &str) -> bool {
-        let now = lidlesseye_core::now_ns();
+    pub fn claim(self: &Arc<Self>, tenant: &TenantId, id: &str) -> Claim {
+        let key = (tenant.clone(), id.to_owned());
         let mut seen = self.seen.lock();
-        Self::evict(&mut seen, now);
-        seen.at
-            .get(id)
-            .is_some_and(|at| now.saturating_sub(*at) <= TTL_NS)
-    }
-
-    /// Record a batch id as accepted.
-    ///
-    /// This happens only after the batch is stored. Marking it before parsing
-    /// would blackhole a batch that failed on a fixable error, and the agent
-    /// could then never deliver it again under the same id.
-    pub fn remember(&self, id: &str) {
-        let now = lidlesseye_core::now_ns();
-        let mut seen = self.seen.lock();
-        if seen.at.contains_key(id) {
-            return;
+        seen.evict(Instant::now());
+        if seen.at.contains_key(&key) {
+            return Claim::Duplicate;
         }
-        seen.at.insert(id.to_string(), now);
-        seen.order.push_back(id.to_string());
-        // Evict after inserting: evicting before it lets the map sit one entry
-        // over capacity for as long as it is only fed by `remember`.
-        Self::evict(&mut seen, now);
+        if !seen.pending.insert(key.clone()) {
+            return Claim::Pending;
+        }
+        Claim::Acquired(BatchClaim {
+            dedupe: self.clone(),
+            key,
+        })
     }
+}
 
-    fn evict(seen: &mut Seen, now: u64) {
-        while let Some(front) = seen.order.front() {
-            let expired = seen
+impl Seen {
+    fn evict(&mut self, now: Instant) {
+        while let Some(front) = self.order.front() {
+            let expired = self
                 .at
                 .get(front)
-                .is_none_or(|at| now.saturating_sub(*at) > TTL_NS);
-            if !expired && seen.order.len() <= CAPACITY {
+                .is_none_or(|at| now.duration_since(*at) > TTL);
+            if !expired && self.order.len() <= CAPACITY {
                 break;
             }
-            let key = seen.order.pop_front().unwrap_or_default();
-            seen.at.remove(&key);
+            self.at.remove(front);
+            self.order.pop_front();
         }
     }
+}
 
-    /// Number of remembered ids, for tests and diagnostics.
-    #[allow(dead_code)]
-    pub fn len(&self) -> usize {
-        self.seen.lock().at.len()
+impl BatchClaim {
+    pub fn commit(self) {
+        let mut seen = self.dedupe.seen.lock();
+        let now = Instant::now();
+        seen.at.insert(self.key.clone(), now);
+        seen.order.push_back(self.key.clone());
+        seen.evict(now);
+    }
+}
+
+impl Drop for BatchClaim {
+    fn drop(&mut self) {
+        self.dedupe.seen.lock().pending.remove(&self.key);
     }
 }
 
@@ -90,22 +94,32 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_same_id_is_a_replay_only_once() {
-        let dedupe = Dedupe::default();
-        assert!(!dedupe.seen("a"));
-        dedupe.remember("a");
-        assert!(dedupe.seen("a"));
-        assert!(!dedupe.seen("b"));
+    fn claims_are_tenant_scoped_and_only_commits_deduplicate() {
+        let dedupe = Dedupe::new();
+        let tenant = TenantId::default_tenant();
+        let Claim::Acquired(claim) = dedupe.claim(&tenant, "a") else {
+            panic!("new batch must acquire a claim");
+        };
+        assert!(matches!(dedupe.claim(&tenant, "a"), Claim::Pending));
+
+        let other = TenantId::parse("other").unwrap();
+        claim.commit();
+        assert!(matches!(dedupe.claim(&tenant, "a"), Claim::Duplicate));
+        assert!(matches!(dedupe.claim(&other, "a"), Claim::Acquired(_)));
+        assert!(matches!(dedupe.claim(&other, "a"), Claim::Acquired(_)));
     }
 
     #[test]
     fn the_oldest_ids_are_forgotten() {
-        let dedupe = Dedupe::default();
+        let dedupe = Dedupe::new();
+        let tenant = TenantId::default_tenant();
         for index in 0..(CAPACITY + 10) {
-            dedupe.remember(&format!("id-{index}"));
+            let Claim::Acquired(claim) = dedupe.claim(&tenant, &format!("id-{index}")) else {
+                panic!("new batch must acquire a claim");
+            };
+            claim.commit();
         }
-        assert!(dedupe.len() <= CAPACITY);
-        // The first one has been evicted, so it is a fresh batch again.
-        assert!(!dedupe.seen("id-0"));
+        assert!(dedupe.seen.lock().at.len() <= CAPACITY);
+        assert!(matches!(dedupe.claim(&tenant, "id-0"), Claim::Acquired(_)));
     }
 }

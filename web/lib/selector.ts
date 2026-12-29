@@ -34,13 +34,13 @@ export function composeSelector(filters: LabelFilter[] | undefined): string {
 /** Parse a selector back into rows; whatever does not fit becomes a raw row. */
 export function parseSelector(text: string | null | undefined): LabelFilter[] {
   const input = String(text ?? "").trim();
-  if (!input) return [];
+  if (!input || input === "*") return [];
   const filters: LabelFilter[] = [];
   let rest = input;
   if (rest.startsWith("{") && rest.endsWith("}")) rest = rest.slice(1, -1);
   for (const part of splitTopLevel(rest)) {
     const matcher = /^([^\s=!~]+)\s*(=|!=|=~|!~)\s*"((?:[^"\\]|\\.)*)"$/.exec(part.trim());
-    if (matcher) {
+    if (matcher && matcher[3].length > 0) {
       filters.push({
         label: matcher[1],
         op: matcher[2],
@@ -55,23 +55,23 @@ export function parseSelector(text: string | null | undefined): LabelFilter[] {
   return filters;
 }
 
-/** Split on commas that sit outside double quotes (the server's rule). */
+/** Split on commas that sit outside either style of quoted value. */
 function splitTopLevel(text: string): string[] {
   const parts: string[] = [];
   let current = "";
-  let quoted = false;
+  let quote: string | null = null;
   for (let i = 0; i < text.length; i += 1) {
     const c = text[i];
-    if (quoted) {
+    if (quote !== null) {
       current += c;
       if (c === "\\") {
         i += 1;
         current += text[i] ?? "";
-      } else if (c === '"') {
-        quoted = false;
+      } else if (c === quote) {
+        quote = null;
       }
-    } else if (c === '"') {
-      quoted = true;
+    } else if (c === '"' || c === "'") {
+      quote = c;
       current += c;
     } else if (c === ",") {
       parts.push(current);
@@ -89,5 +89,5 @@ function escapeValue(value: string): string {
 }
 
 function unescapeValue(value: string): string {
-  return String(value).replace(/\\(.)/g, "$1");
+  return String(value).replace(/\\(.)/gs, "$1");
 }

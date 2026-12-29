@@ -1499,6 +1499,7 @@ dependencies = [
  "blazesym",
  "libc",
  "lidlesseye-core",
+ "memchr",
  "num_cpus",
  "object 0.41.1",
  "parking_lot",

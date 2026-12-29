@@ -208,6 +208,11 @@ agent:
   # protocol check.
   sslUprobe: false
 
+  # Legacy allocator shim permission. Enable only for a release whose agent
+  # actively uses the ephemeral-container shim against workloads.
+  allocatorShim:
+    createRBAC: false
+
   # The agent must see the host PID namespace to symbolize stacks, and needs
   # privileges to load BPF programs. These are the defaults that work; override
   # only if you know what you are doing.

@@ -33,6 +33,9 @@ pub enum Error {
     #[error("malformed profile payload: {0}")]
     Malformed(String),
 
+    #[error("profile payload exceeds the {0} byte limit")]
+    PayloadTooLarge(usize),
+
     #[error("time range is invalid: from={from} until={until}")]
     InvalidRange { from: u64, until: u64 },
 

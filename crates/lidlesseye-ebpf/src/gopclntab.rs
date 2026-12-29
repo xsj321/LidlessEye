@@ -152,19 +152,19 @@ impl GoTable {
     /// validation pass over the surrounding bytes rules out the false positives
     /// that a scan through `.text` would otherwise produce.
     pub(crate) fn scan(data: &[u8], text_hint: u64) -> Option<Self> {
-        let mut offset = 0usize;
-        while let Some(found) = find_magic(&data[offset..]) {
-            let start = offset.checked_add(found)?;
-            if let Some(table) = GoTable::parse(&data[start..], text_hint) {
-                // A real table names its first function with an identifier; a
-                // random 4-byte match does not.
-                if table.first_name_is_plausible() {
-                    return Some(table);
-                }
+        // Scan all magic variants together. Restarting three searches after
+        // each match repeatedly traverses the file when a variant is absent.
+        for marker in memchr::memmem::find_iter(data, b"\xff\xff\xff\0\0") {
+            let Some(start) = marker.checked_sub(1) else {
+                continue;
+            };
+            if !matches!(data.get(marker + 5..marker + 7), Some([1 | 2 | 4, 4 | 8])) {
+                continue;
             }
-            offset = start.checked_add(4)?;
-            if offset >= data.len() {
-                break;
+            if let Some(table) = GoTable::parse(&data[start..], text_hint)
+                && table.first_name_is_plausible()
+            {
+                return Some(table);
             }
         }
         None
@@ -220,19 +220,6 @@ impl GoTable {
                     && !name.starts_with(' ')
             })
     }
-}
-
-/// Offset of the next Go table magic, if any.
-fn find_magic(data: &[u8]) -> Option<usize> {
-    const MAGICS: [[u8; 4]; 3] = [
-        MAGIC_GO120.to_le_bytes(),
-        MAGIC_GO118.to_le_bytes(),
-        MAGIC_GO116.to_le_bytes(),
-    ];
-    MAGICS
-        .iter()
-        .filter_map(|magic| data.windows(4).position(|window| window == magic))
-        .min()
 }
 
 fn u32_at(blob: &[u8], off: usize) -> Option<u32> {
@@ -412,9 +399,9 @@ mod tests {
     fn scan_finds_a_table_behind_a_removed_section_header() {
         // A packer leaves the table in place with no section pointing at it.
         let table_bytes = synthetic();
-        let offset = 256;
-        let mut data = vec![0u8; offset + table_bytes.len()];
-        data[offset..].copy_from_slice(&table_bytes);
+        let mut data = MAGIC_GO120.to_le_bytes().repeat(4096);
+        data.push(0); // The table need not be aligned in the scanned bytes.
+        data.extend_from_slice(&table_bytes);
         let table = GoTable::scan(&data, 0x401000).expect("scan finds the table");
         assert_eq!(table.lookup(0x401010), Some("main.a"));
     }

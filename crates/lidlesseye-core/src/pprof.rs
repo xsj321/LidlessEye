@@ -46,11 +46,25 @@ const DEFAULT_WINDOW_NS: u64 = 10_000_000_000;
 /// some just upload a gzip file; accepting both avoids a class of support
 /// tickets.
 pub fn maybe_gunzip(data: &[u8]) -> Result<Cow<'_, [u8]>> {
+    gunzip_with_limit(data, usize::MAX)
+}
+
+fn gunzip_with_limit(data: &[u8], max_bytes: usize) -> Result<Cow<'_, [u8]>> {
+    use std::io::Read;
+
+    if data.len() > max_bytes {
+        return Err(Error::PayloadTooLarge(max_bytes));
+    }
     if data.len() >= 2 && data[0] == 0x1f && data[1] == 0x8b {
-        let mut decoder = flate2::read::GzDecoder::new(data);
+        let decoder = flate2::read::MultiGzDecoder::new(data);
         let mut out = Vec::new();
-        std::io::Read::read_to_end(&mut decoder, &mut out)
+        decoder
+            .take((max_bytes as u64).saturating_add(1))
+            .read_to_end(&mut out)
             .map_err(|err| Error::Malformed(format!("gzip: {err}")))?;
+        if out.len() > max_bytes {
+            return Err(Error::PayloadTooLarge(max_bytes));
+        }
         return Ok(Cow::Owned(out));
     }
     Ok(Cow::Borrowed(data))
@@ -58,7 +72,16 @@ pub fn maybe_gunzip(data: &[u8]) -> Result<Cow<'_, [u8]>> {
 
 /// Decode a pprof profile into one report per distinct label set.
 pub fn decode(data: &[u8], opts: &PprofOptions) -> Result<Vec<Report>> {
-    let payload = maybe_gunzip(data)?;
+    decode_with_limit(data, opts, usize::MAX)
+}
+
+/// Decode a profile with a byte limit applied before and after decompression.
+pub fn decode_with_limit(
+    data: &[u8],
+    opts: &PprofOptions,
+    max_bytes: usize,
+) -> Result<Vec<Report>> {
+    let payload = gunzip_with_limit(data, max_bytes)?;
     let raw = RawProfile::parse(&payload)?;
     raw.into_reports(opts)
 }
@@ -95,6 +118,9 @@ impl<'a> Reader<'a> {
                 .get(self.pos)
                 .ok_or_else(|| Error::Malformed("truncated varint".into()))?;
             self.pos += 1;
+            if shift == 63 && byte > 1 {
+                return Err(Error::Malformed("varint is longer than 64 bits".into()));
+            }
             result |= ((byte & 0x7f) as u64) << shift;
             if byte & 0x80 == 0 {
                 return Ok(result);
@@ -260,24 +286,45 @@ impl RawProfile {
             Some(explicit) => explicit.clone(),
             None => self.derive_profile_type(),
         };
+        // Go CPU profiles declare a sample count before the CPU duration.
+        // The stored CPU unit is nanoseconds, so prefer that value when both
+        // columns are available.
+        let value_index = if profile_type == crate::model::ProfileType::CPU {
+            self.sample_types
+                .iter()
+                .position(|&(name, unit)| {
+                    self.string(unit) == "nanoseconds"
+                        && normalize_profile_type(self.string(name))
+                            == crate::model::ProfileType::CPU
+                })
+                .unwrap_or(0)
+        } else {
+            0
+        };
 
         let now = crate::time::now_ns();
-        let end_ns = if self.duration_nanos > 0 {
-            let start = if self.time_nanos > 0 {
-                self.time_nanos as u64
-            } else {
-                now.saturating_sub(self.duration_nanos as u64)
-            };
-            start.saturating_add(self.duration_nanos as u64)
-        } else {
-            opts.end_ns.unwrap_or(now)
-        };
-        let start_ns = if self.duration_nanos > 0 {
-            end_ns.saturating_sub(self.duration_nanos as u64)
+        let start = if self.time_nanos > 0 {
+            Some(self.time_nanos as u64)
         } else {
             opts.start_ns
-                .unwrap_or_else(|| end_ns.saturating_sub(DEFAULT_WINDOW_NS))
         };
+        let duration = u64::try_from(self.duration_nanos)
+            .ok()
+            .filter(|&duration| duration > 0);
+        let end_ns = start
+            .zip(duration)
+            .map(|(start, duration)| start.saturating_add(duration))
+            .or(opts.end_ns)
+            .or_else(|| start.map(|start| start.saturating_add(DEFAULT_WINDOW_NS)))
+            .unwrap_or(now);
+        let start_ns =
+            start.unwrap_or_else(|| end_ns.saturating_sub(duration.unwrap_or(DEFAULT_WINDOW_NS)));
+        if start_ns >= end_ns {
+            return Err(Error::InvalidRange {
+                from: start_ns,
+                until: end_ns,
+            });
+        }
 
         // Resolve labels first: if the profile uses too many distinct label
         // sets we drop them wholesale rather than explode into thousands of
@@ -298,6 +345,9 @@ impl RawProfile {
                 labels.insert(name.to_string(), value);
             }
             label_sets.entry(labels).or_default().push(i);
+            if label_sets.len() > MAX_LABEL_SETS {
+                break;
+            }
         }
         let keep_sample_labels = !label_sets.is_empty() && label_sets.len() <= MAX_LABEL_SETS;
         if !keep_sample_labels {
@@ -320,7 +370,7 @@ impl RawProfile {
             let mut any = false;
             for index in indices {
                 let sample = &self.samples[index];
-                let value = sample.values.first().copied().unwrap_or(0);
+                let value = sample.values.get(value_index).copied().unwrap_or(0);
                 if value <= 0 {
                     continue;
                 }
@@ -657,6 +707,31 @@ mod tests {
     }
 
     #[test]
+    fn cpu_profiles_store_duration_when_sample_counts_come_first() {
+        let profile = RawProfile {
+            string_table: ["", "samples", "count", "cpu", "nanoseconds"]
+                .map(str::to_owned)
+                .into(),
+            sample_types: vec![(1, 2), (3, 4)],
+            samples: vec![RawSample {
+                locations: vec![1],
+                values: vec![3, 30_000_000],
+                ..Default::default()
+            }],
+            locations: HashMap::from([(1, RawLocation::default())]),
+            ..Default::default()
+        };
+        let reports = profile
+            .into_reports(&PprofOptions {
+                service_name: Some("api".into()),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(reports[0].profile_type.as_str(), "cpu");
+        assert_eq!(reports[0].total_value(), 30_000_000);
+    }
+
+    #[test]
     fn rejects_truncated_payloads() {
         let mut e = Encoder::new();
         e.tag(2, WIRE_LEN);
@@ -681,6 +756,48 @@ mod tests {
         let compressed = encoder.finish().unwrap();
         assert_eq!(maybe_gunzip(&compressed).unwrap().as_ref(), b"hello");
         assert_eq!(maybe_gunzip(b"plain").unwrap().as_ref(), b"plain");
+    }
+
+    #[test]
+    fn limits_decompressed_profiles() {
+        use std::io::Write;
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        encoder.write_all(&[0; 4096]).unwrap();
+        let compressed = encoder.finish().unwrap();
+        assert!(compressed.len() < 1024);
+        assert!(matches!(
+            gunzip_with_limit(&compressed, 1024),
+            Err(Error::PayloadTooLarge(1024))
+        ));
+        assert_eq!(gunzip_with_limit(&compressed, 4096).unwrap().len(), 4096);
+    }
+
+    #[test]
+    fn keeps_the_available_profile_window_fields() {
+        let reports = |time_nanos, duration_nanos, start_ns, end_ns| {
+            RawProfile {
+                time_nanos,
+                duration_nanos,
+                samples: vec![RawSample {
+                    locations: vec![1],
+                    values: vec![1],
+                    ..Default::default()
+                }],
+                locations: HashMap::from([(1, RawLocation::default())]),
+                ..Default::default()
+            }
+            .into_reports(&PprofOptions {
+                service_name: Some("api".into()),
+                start_ns,
+                end_ns,
+                ..Default::default()
+            })
+            .unwrap()
+        };
+        let report = &reports(100, 0, None, Some(175))[0];
+        assert_eq!((report.start_ns, report.end_ns), (100, 175));
+        let report = &reports(0, 50, Some(100), None)[0];
+        assert_eq!((report.start_ns, report.end_ns), (100, 150));
     }
 
     #[test]

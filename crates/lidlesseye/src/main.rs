@@ -741,8 +741,7 @@ async fn collect(args: CollectArgs) -> anyhow::Result<()> {
             tokio::signal::ctrl_c().await?;
         }
     }
-    let stats = handle.stats();
-    handle.stop();
+    let stats = handle.stop_and_stats();
     #[cfg(target_os = "linux")]
     if let Some(netmap) = &mut netmap {
         netmap.stop();
