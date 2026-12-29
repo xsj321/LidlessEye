@@ -120,7 +120,12 @@ impl ProbeProfile {
     /// Number of BPF links a fully attached profile owns: two links (entry
     /// and return) per probe point, one link per auxiliary probe.
     pub fn probe_count(&self) -> usize {
-        self.points.len() * 2 + self.auxiliary.len()
+        let links_per_point = if matches!(self.runtime, Runtime::Rustls | Runtime::GoTls) {
+            1
+        } else {
+            2
+        };
+        self.points.len() * links_per_point + self.auxiliary.len()
     }
 }
 
@@ -136,6 +141,34 @@ pub fn profiles() -> Vec<ProbeProfile> {
     all.extend(crate::tls::adapters::nss::profiles());
     all.extend(crate::tls::adapters::wolfssl::profiles());
     all.extend(crate::tls::adapters::mbedtls::profiles());
+    // The Rustls symbol is resolved from each executable's Rust mangling
+    // during discovery. Its entry probe samples the input slice.
+    all.push(ProbeProfile {
+        id: "rustls-writer-entry-v1".into(),
+        runtime: Runtime::Rustls,
+        program_prefix: "rustls",
+        arch: "x86_64".into(),
+        points: vec![ProbePoint {
+            symbol: "rustls-writer-symbol".into(),
+            inbound: false,
+            out_parameter: false,
+        }],
+        auxiliary: vec![],
+        known_build_ids: vec![],
+    });
+    all.push(ProbeProfile {
+        id: "gotls-write-entry-amd64-v1".into(),
+        runtime: Runtime::GoTls,
+        program_prefix: "gotls",
+        arch: "x86_64".into(),
+        points: vec![ProbePoint {
+            symbol: "crypto/tls.(*Conn).Write".into(),
+            inbound: false,
+            out_parameter: false,
+        }],
+        auxiliary: vec![],
+        known_build_ids: vec![],
+    });
     all
 }
 
@@ -182,6 +215,7 @@ mod tests {
             Runtime::Nss,
             Runtime::WolfSsl,
             Runtime::MbedTls,
+            Runtime::Rustls,
         ] {
             assert!(
                 !for_runtime(runtime).is_empty(),
@@ -192,7 +226,7 @@ mod tests {
 
     #[test]
     fn runtimes_without_a_probe_engine_stay_unattached() {
-        for runtime in [Runtime::GoTls, Runtime::Rustls, Runtime::Other(99)] {
+        for runtime in [Runtime::Other(99)] {
             assert!(
                 for_runtime(runtime).is_empty(),
                 "{runtime:?} must not be attachable without a validated profile"
@@ -205,7 +239,11 @@ mod tests {
         let mut seen = std::collections::HashSet::new();
         for profile in profiles() {
             for point in &profile.points {
-                for name in [point.entry_program(&profile), point.exit_program(&profile)] {
+                let mut names = vec![point.entry_program(&profile)];
+                if !matches!(profile.runtime, Runtime::Rustls | Runtime::GoTls) {
+                    names.push(point.exit_program(&profile));
+                }
+                for name in names {
                     assert!(seen.insert(name.clone()), "duplicate program name {name}");
                 }
             }
@@ -233,7 +271,11 @@ mod tests {
             .collect();
         for profile in profiles() {
             for point in &profile.points {
-                for name in [point.entry_program(&profile), point.exit_program(&profile)] {
+                let mut names = vec![point.entry_program(&profile)];
+                if !matches!(profile.runtime, Runtime::Rustls | Runtime::GoTls) {
+                    names.push(point.exit_program(&profile));
+                }
+                for name in names {
                     assert!(
                         programs.contains(&name),
                         "profile {} names `{name}`, which tls.bpf.o does not define",

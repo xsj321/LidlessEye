@@ -64,6 +64,9 @@ static __u64 (*const bpf_ktime_get_ns)(void) = (void *)5;
 static __u32 (*const bpf_get_prandom_u32)(void) = (void *)7;
 static __u64 (*const bpf_get_current_pid_tgid)(void) = (void *)14;
 static __u64 (*const bpf_get_current_cgroup_id)(void) = (void *)80;
+struct ns_pid_tgid { __u32 pid; __u32 tgid; };
+static long (*const bpf_get_ns_current_pid_tgid)(__u64 dev, __u64 ino,
+    struct ns_pid_tgid *ids, __u32 size) = (void *)120;
 static long (*const bpf_probe_read_user)(void *dst, __u32 size, const void *src) = (void *)112;
 static long (*const bpf_ringbuf_output)(void *ringbuf, void *data, __u64 size,
                                         __u64 flags) = (void *)130;
@@ -74,6 +77,8 @@ static long (*const bpf_ringbuf_output)(void *ringbuf, void *data, __u64 size,
 #define TLS_RUNTIME_OPENSSL 1U
 #define TLS_RUNTIME_BORINGSSL 2U
 #define TLS_RUNTIME_LIBRESSL 3U
+#define TLS_RUNTIME_GOTLS 4U
+#define TLS_RUNTIME_RUSTLS 5U
 #define TLS_RUNTIME_GNUTLS 6U
 #define TLS_RUNTIME_NSS 7U
 #define TLS_RUNTIME_WOLFSSL 8U
@@ -154,6 +159,8 @@ const volatile __u32 tls_sample_percent = 100;
 const volatile __u32 tls_max_payload = TLS_SAMPLE;
 const volatile __u32 tls_capture_outbound = 1;
 const volatile __u32 tls_capture_inbound = 1;
+const volatile __u64 tls_pidns_dev = 0;
+const volatile __u64 tls_pidns_ino = 0;
 
 /* ---- maps ------------------------------------------------------------- */
 struct pending_io {
@@ -247,6 +254,14 @@ static __always_inline int tls_begin(struct pt_regs *ctx, __u32 kind, __u32 runt
     __u64 ssl = PARM1(ctx);
     __u64 buf = PARM2(ctx);
     __u64 num = PARM3(ctx);
+#if defined(LIDLESSEYE_ARCH_X86_64)
+    /* Go ABIInternal: receiver AX, slice pointer BX, length CX. */
+    if (runtime == TLS_RUNTIME_GOTLS) {
+        ssl = ctx->ax;
+        buf = ctx->bx;
+        num = ctx->cx;
+    }
+#endif
     if (ssl == 0 || buf == 0 || num == 0) {
         return 0;
     }
@@ -269,6 +284,13 @@ static __always_inline int tls_begin(struct pt_regs *ctx, __u32 kind, __u32 runt
     pending.kind = kind;
     pending.pid = (__u32)(key >> 32);
     pending.tid = (__u32)key;
+    if (tls_pidns_ino) {
+        struct ns_pid_tgid ids = {};
+        if (bpf_get_ns_current_pid_tgid(tls_pidns_dev, tls_pidns_ino, &ids, sizeof(ids)) != 0)
+            return 0;
+        pending.pid = ids.tgid;
+        pending.tid = ids.pid;
+    }
     pending.runtime = runtime;
     bpf_map_update_elem((void *)&tls_pending, &key, &pending, BPF_ANY);
     return 0;
@@ -288,7 +310,11 @@ static __always_inline int tls_finish(struct pt_regs *ctx, __u32 kind, __u32 run
 
     __s64 ret = (__s64)RETVAL(ctx);
     __u64 actual = 0;
-    if (kind & 1U) {
+    if (runtime == TLS_RUNTIME_RUSTLS || runtime == TLS_RUNTIME_GOTLS) {
+        /* Sample the input slice before encryption. Rust Result return
+         * layouts are unstable, so this entry probe does not decode them. */
+        actual = pending.requested;
+    } else if (kind & 1U) {
         /* `_ex` APIs: 1 means success, the byte count is in the out-parameter. */
         if ((__s32)ret != 1) {
             return 0;
@@ -362,7 +388,8 @@ static __always_inline int tls_finish(struct pt_regs *ctx, __u32 kind, __u32 run
     __s32 fd = -1;
     struct tls_fd_key fd_key = {};
     fd_key.ptr = pending.ssl;
-    fd_key.pid = pending.pid;
+    /* Descriptor maps use the initial-namespace PID, like the setters. */
+    fd_key.pid = (__u32)(key >> 32);
     __s32 *fdp = bpf_map_lookup_elem((void *)&tls_fd, &fd_key);
     if (fdp) {
         fd = *fdp;
@@ -386,6 +413,19 @@ static __always_inline int tls_finish(struct pt_regs *ctx, __u32 kind, __u32 run
         }
     }
     return 0;
+}
+
+/* Native rustls Writer::write, x86_64 Rust ABI. */
+SEC("uprobe.multi/rustls_writer")
+int tls_rustls_write_enter(struct pt_regs *ctx) {
+    tls_begin(ctx, TLS_IO_OUT_PLAIN, TLS_RUNTIME_RUSTLS);
+    return tls_finish(ctx, TLS_IO_OUT_PLAIN, TLS_RUNTIME_RUSTLS);
+}
+
+SEC("uprobe.multi/gotls_writer")
+int tls_gotls_write_enter(struct pt_regs *ctx) {
+    tls_begin(ctx, TLS_IO_OUT_PLAIN, TLS_RUNTIME_GOTLS);
+    return tls_finish(ctx, TLS_IO_OUT_PLAIN, TLS_RUNTIME_GOTLS);
 }
 
 /* ---- OpenSSL adapter --------------------------------------------------- */

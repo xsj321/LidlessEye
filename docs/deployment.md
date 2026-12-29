@@ -161,9 +161,10 @@ never parsed as application data. At most 24 probe links are attached to one
 process.
 
 Discovery reports BoringSSL, LibreSSL, Go TLS, Rustls, GnuTLS, NSS, wolfSSL,
-mbedTLS and AWS-LC processes as detected runtimes; Go TLS and Rustls have no
-probe profile and stay reported as unsupported instead of being probed on a
-guess. It is off by default because every TLS call then pays a user-memory
+mbedTLS and AWS-LC processes as detected runtimes. On x86_64, native rustls
+and Go TLS outbound writes can be sampled when the `Writer::write` or
+`crypto/tls.(*Conn).Write` symbol is available and executed. Flow association requires exactly one connected TCP socket in
+the process. Stripped and inlined builds may yield no events. It is off by default because every TLS call then pays a user-memory
 read and a protocol check. Further controls:
 `LIDLESSEYE_TLS_MAX_PAYLOAD` (1–2048 bytes, default 2048) and
 `LIDLESSEYE_TLS_SAMPLE_RATE` (0–1, default 1.0). Credentials, cookies and SQL

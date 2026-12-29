@@ -373,6 +373,10 @@ export const EdgeLayer = memo(function EdgeLayer({
   });
 
   const hot = hoveredEdge ? drawn.find((entry) => entry.key === hoveredEdge) : undefined;
+  const hotProtocol = hot?.protocol || "TCP";
+  const hotKind = hot ? `${kinds?.get(hot.edge.client) ?? "workload"} → ${kinds?.get(hot.edge.server) ?? "workload"}` : "";
+  const hotBadgeWidth = Math.max(60, hotProtocol.length * 8 + 20);
+  const hotLabelWidth = Math.max(hotBadgeWidth, hotKind.length * 6 + 20, (hot?.width ?? 0) + 16);
 
   return (
     <svg
@@ -533,22 +537,39 @@ export const EdgeLayer = memo(function EdgeLayer({
           pointer is on is exactly the line the reader wants complete. */}
       {hot ? (
         <g
-          transform={`translate(${hot.path.mid.x},${hot.path.mid.y - 16})`}
+          transform={`translate(${hot.path.mid.x},${hot.path.mid.y - 30})`}
           style={{ pointerEvents: "none" }}
         >
           <rect
-            x={-hot.width / 2}
-            y={-LABEL.height / 2}
-            width={hot.width}
-            height={LABEL.height}
-            rx={3}
+            x={-hotLabelWidth / 2}
+            y={-27}
+            width={hotLabelWidth}
+            height={54}
+            rx={6}
             fill="#101722"
             stroke={LINE.emphasis}
             strokeWidth={0.9}
           />
+          <rect x={-hotBadgeWidth / 2} y={-23} width={hotBadgeWidth} height={20}
+            rx={4} fill="#24568a" stroke="#81baff" />
           <text
             x={0}
-            y={0.5}
+            y={-13}
+            textAnchor="middle"
+            dominantBaseline="middle"
+            fontSize={12}
+            fontWeight={700}
+            fill="#ffffff"
+          >
+            {hotProtocol.toUpperCase()}
+          </text>
+          <text x={0} y={3} textAnchor="middle" dominantBaseline="middle"
+            fontSize={10} fill="#b9cbe2">
+            {hotKind}
+          </text>
+          <text
+            x={0}
+            y={17}
             textAnchor="middle"
             dominantBaseline="middle"
             fontSize={LABEL.font}

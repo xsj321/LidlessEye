@@ -269,9 +269,18 @@ mod platform {
 
     impl Manager {
         fn load(config: &TlsConfig) -> Result<Self, TlsStartError> {
+            use std::os::unix::fs::MetadataExt;
             let tunables = config.kernel_tunables();
             let mut loader = EbpfLoader::new();
+            // BPF's current pid is in the initial namespace. Discovery and
+            // /proc use the agent's namespace, which can differ on Kubernetes.
+            let pidns = std::fs::metadata("/proc/self/ns/pid")
+                .map_err(|err| TlsStartError::Object(format!("reading PID namespace: {err}")))?;
+            let pidns_dev = pidns.dev();
+            let pidns_ino = pidns.ino();
             loader
+                .override_global("tls_pidns_dev", &pidns_dev, false)
+                .override_global("tls_pidns_ino", &pidns_ino, false)
                 .override_global("tls_min_gap_ns", &tunables.min_gap_ns, false)
                 .override_global("tls_sample_percent", &tunables.sample_percent, false)
                 .override_global("tls_max_payload", &tunables.max_payload, false)
@@ -384,7 +393,9 @@ mod platform {
             let mut planned: Vec<(String, String)> = Vec::new();
             for point in &profile.points {
                 planned.push((point.symbol.clone(), point.entry_program(profile)));
-                planned.push((point.symbol.clone(), point.exit_program(profile)));
+                if !matches!(profile.runtime, Runtime::Rustls | Runtime::GoTls) {
+                    planned.push((point.symbol.clone(), point.exit_program(profile)));
+                }
             }
             for auxiliary in &profile.auxiliary {
                 if !auxiliary.required
@@ -524,7 +535,10 @@ mod platform {
                         // runtime that could not learn a descriptor (or a
                         // non-TCP socket) leaves `flow` as `None` instead of
                         // guessing a peer.
-                        let flow = if event.fd >= 0 {
+                        let flow = if matches!(event.runtime, Runtime::Rustls | Runtime::GoTls) {
+                            crate::tls::correlation::unique_tcp_flow(event.pid)
+                                .map(|identity| identity.flow_key())
+                        } else if event.fd >= 0 {
                             crate::tls::correlation::resolve(event.pid, event.fd)
                                 .map(|identity| identity.flow_key())
                         } else {

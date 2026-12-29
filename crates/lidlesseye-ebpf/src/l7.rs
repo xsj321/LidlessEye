@@ -6,10 +6,9 @@
 //! statement happens here, which is why adding a protocol costs a function
 //! rather than a slice of the verifier's instruction budget.
 //!
-//! Three formats are understood today: an HTTP/1.x `Host:` header, a MySQL
-//! `COM_QUERY` / `COM_STMT_PREPARE` packet, and a PostgreSQL simple query or
-//! `Parse` message. HTTP/2 keeps its headers in a compressed HPACK block that
-//! cannot be read without connection state, so it contributes nothing here.
+//! HTTP/1.x, the HTTP/2 preface, MySQL and PostgreSQL statements, and
+//! signatures for several other application protocols are recognised here.
+//! HTTP/2 header decoding requires connection state and is not performed here.
 
 use lidlesseye_core::servicemap::protocol;
 
@@ -111,9 +110,23 @@ pub fn parse(payload: &[u8]) -> Option<Detail> {
     // A response carries no Host, but recognising it is what names the
     // protocol of a server-side flow: the kernel no longer classifies, and an
     // accepted socket only ever sends responses.
-    if payload.starts_with(b"HTTP/1.") || is_http2_preface(payload) {
+    if is_http2_preface(payload) {
+        return Some(Detail {
+            protocol: protocol::HTTP2,
+            host: None,
+            sql: None,
+        });
+    }
+    if payload.starts_with(b"HTTP/1.") {
         return Some(Detail {
             protocol: protocol::HTTP,
+            host: None,
+            sql: None,
+        });
+    }
+    if let Some(protocol) = other_protocol(payload) {
+        return Some(Detail {
+            protocol,
             host: None,
             sql: None,
         });
@@ -140,6 +153,121 @@ pub fn parse(payload: &[u8]) -> Option<Detail> {
         host: None,
         sql: Some(matched.sql),
     })
+}
+
+/// Recognise complete protocol signatures in application plaintext, including
+/// TLS samples that never reach the kernel's socket-level classifier.
+fn other_protocol(p: &[u8]) -> Option<u32> {
+    // RESP arrays must begin with a bulk string containing a command.
+    if p.starts_with(b"*") {
+        let mut lines = p.split(|&b| b == b'\n');
+        let count = lines.next()?.strip_prefix(b"*")?.strip_suffix(b"\r")?;
+        let count = std::str::from_utf8(count).ok()?.parse::<usize>().ok()?;
+        let size = lines.next()?.strip_prefix(b"$")?.strip_suffix(b"\r")?;
+        let size = std::str::from_utf8(size).ok()?.parse::<usize>().ok()?;
+        let command = lines.next()?.strip_suffix(b"\r")?;
+        if count > 0
+            && (1..=32).contains(&size)
+            && command.len() == size
+            && command
+                .iter()
+                .all(|b| b.is_ascii_alphanumeric() || *b == b'_')
+        {
+            return Some(protocol::REDIS);
+        }
+    }
+    // The text protocol's command line ends with CRLF.
+    if let Some(end) = p.windows(2).position(|w| w == b"\r\n") {
+        let verb = p[..end].split(|&b| b == b' ').next()?;
+        const VERBS: &[&[u8]] = &[
+            b"get", b"gets", b"set", b"add", b"replace", b"append", b"prepend", b"cas", b"delete",
+            b"incr", b"decr", b"stats", b"version",
+        ];
+        if VERBS.contains(&verb) {
+            return Some(protocol::MEMCACHED);
+        }
+    }
+    if p.len() >= 9 && matches!(p[0], 4 | 5) && p[1] & !0x0f == 0 {
+        let size = u32::from_be_bytes(p[5..9].try_into().ok()?) as usize;
+        if size > 0
+            && size <= 256 * 1024 * 1024
+            && matches!(p[4], 1 | 2 | 3 | 5 | 7 | 9 | 10 | 11 | 13 | 15)
+        {
+            return Some(protocol::CASSANDRA);
+        }
+    }
+    if p.len() >= 21 {
+        let size = u32::from_le_bytes(p[..4].try_into().ok()?) as usize;
+        let opcode = u32::from_le_bytes(p[12..16].try_into().ok()?);
+        if size >= 21 && size <= 48 * 1024 * 1024 && opcode == 2013 && p[20] <= 1 {
+            return Some(protocol::MONGODB);
+        }
+    }
+    // ClickHouse native Hello starts with packet type zero and the client name.
+    if p.len() >= 12 && p[0] == 0 {
+        let name_len = usize::from(p[1]);
+        if (1..=64).contains(&name_len)
+            && p.len() >= 2 + name_len
+            && p[2..2 + name_len].starts_with(b"ClickHouse")
+        {
+            return Some(protocol::CLICKHOUSE);
+        }
+    }
+    if p.len() >= 14 {
+        let size = u32::from_be_bytes(p[..4].try_into().ok()?) as usize;
+        if size >= 10 && size <= 100 * 1024 * 1024 {
+            // Kafka request header: API key, version, correlation ID, client ID.
+            let api = u16::from_be_bytes([p[4], p[5]]);
+            let version = u16::from_be_bytes([p[6], p[7]]);
+            let client_len = usize::from(u16::from_be_bytes([p[12], p[13]]));
+            if api <= 67
+                && version <= 20
+                && (1..=128).contains(&client_len)
+                && p.len() >= 14 + client_len
+                && size >= 10 + client_len
+                && p[14..14 + client_len].iter().all(|b| b.is_ascii_graphic())
+            {
+                return Some(protocol::KAFKA);
+            }
+            // ZooKeeper request header: xid followed by a signed opcode.
+            let xid = i32::from_be_bytes(p[4..8].try_into().ok()?);
+            let opcode = i32::from_be_bytes(p[8..12].try_into().ok()?);
+            // Ordinary request headers overlap Kafka headers. Restrict this
+            // signature to distinctive ZooKeeper control messages.
+            if (matches!(xid, -1 | -2) || matches!(opcode, 100 | 101))
+                && matches!(opcode, 1..=21 | -11 | 100 | 101 | -1)
+                && size + 4 <= p.len()
+            {
+                return Some(protocol::ZOOKEEPER);
+            }
+        }
+    }
+    // DNS over TCP has a two-byte length followed by a DNS header and question.
+    if p.len() >= 19 {
+        let size = usize::from(u16::from_be_bytes([p[0], p[1]]));
+        let flags = u16::from_be_bytes([p[4], p[5]]);
+        let questions = u16::from_be_bytes([p[6], p[7]]);
+        if size >= 17 && size + 2 <= p.len() && flags & 0x780f == 0 && questions == 1 {
+            let mut pos = 14;
+            let mut labels = 0;
+            while pos < size + 2 && p[pos] != 0 && p[pos] <= 63 {
+                let len = usize::from(p[pos]);
+                if pos + 1 + len > size + 2 {
+                    break;
+                }
+                pos += 1 + len;
+                labels += 1;
+            }
+            if labels > 0 && pos + 5 <= size + 2 && p[pos] == 0 {
+                let qtype = u16::from_be_bytes([p[pos + 1], p[pos + 2]]);
+                let qclass = u16::from_be_bytes([p[pos + 3], p[pos + 4]]);
+                if qtype != 0 && qclass == 1 {
+                    return Some(protocol::DNS);
+                }
+            }
+        }
+    }
+    None
 }
 
 /// A request line is the only place the client's intent can be read; matching
@@ -345,14 +473,18 @@ fn postgres_parse_sql(body: &[u8], complete: bool, cut: bool) -> Option<String> 
     (!sql.is_empty()).then_some(sql)
 }
 
-/// Text protocols carry SQL, not arbitrary binary headers. NUL and non-text
-/// control bytes are framing/payload noise; high bytes are left alone because
-/// MySQL and PostgreSQL statements may use a non-UTF-8 client encoding.
+/// Only display SQL that can be decoded without replacing bytes. TLS ciphertext
+/// can accidentally match a database frame header, particularly when capture
+/// starts on an established connection. Lossy decoding turns that random data
+/// into misleading statements.
 fn looks_like_sql_text(bytes: &[u8]) -> bool {
-    !bytes.is_empty()
-        && !bytes
-            .iter()
-            .any(|&byte| byte == 0 || (byte < 0x20 && !matches!(byte, b'\t' | b'\n' | b'\r')))
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return false;
+    };
+    !text.is_empty()
+        && text
+            .chars()
+            .all(|c| c != '\u{fffd}' && (!c.is_control() || matches!(c, '\t' | '\n' | '\r')))
 }
 
 fn sql_text(bytes: &[u8], truncated: bool) -> String {
@@ -360,7 +492,10 @@ fn sql_text(bytes: &[u8], truncated: bool) -> String {
         .iter()
         .position(|&byte| byte == 0)
         .unwrap_or(bytes.len());
-    let mut text = String::from_utf8_lossy(trim_ascii(&bytes[..end])).into_owned();
+    // Callers validate UTF-8 before reaching this function.
+    let mut text = std::str::from_utf8(trim_ascii(&bytes[..end]))
+        .unwrap_or_default()
+        .to_owned();
     if text.is_empty() {
         // A statement that is empty once trimmed is not a statement. Marking
         // it truncated would print a lone ellipsis on the edge.
@@ -648,6 +783,25 @@ mod tests {
     }
 
     #[test]
+    fn binary_bodies_are_never_decoded_as_sql() {
+        // A mid-record ciphertext fragment can resemble a complete COM_QUERY.
+        let mut packet = vec![10, 0, 0, 0, 0x03];
+        packet.extend_from_slice(&[b'S', b'E', b'L', b'E', b'C', b'T', b' ', 0xff, 0xfe, 0x80]);
+        assert!(parse(&packet).is_none());
+        let mut pg = vec![b'Q', 0, 0, 0, 10];
+        pg.extend_from_slice(&[b'Q', b'X', 0xff, 0x80, 0]);
+        assert!(parse(&pg).is_none());
+    }
+
+    #[test]
+    fn utf8_sql_remains_readable() {
+        let sql = "SELECT '中文'";
+        let mut packet = vec![(sql.len() + 1) as u8, 0, 0, 0, 0x03];
+        packet.extend_from_slice(sql.as_bytes());
+        assert_eq!(parse(&packet).unwrap().sql.as_deref(), Some(sql));
+    }
+
+    #[test]
     fn tls_handshake_is_not_a_mysql_prepared_statement() {
         // A TLS handshake record (0x16 = COM_STMT_PREPARE when read as a
         // MySQL command byte) carries binary extensions, not a statement.
@@ -674,8 +828,42 @@ mod tests {
         payload.extend_from_slice(&[0x00, 0x00, 0x12, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00]);
         payload.extend_from_slice(&[0x00, 0x03, 0x00, 0x00, 0x00, 0x64, 0x00, 0x04, 0x00]);
         let detail = detail(&payload);
-        assert_eq!(detail.protocol, protocol::HTTP);
+        assert_eq!(detail.protocol, protocol::HTTP2);
         assert_eq!(detail.sql, None);
+    }
+
+    #[test]
+    fn plaintext_protocol_signatures() {
+        for (payload, expected) in [
+            (&b"*2\r\n$3\r\nGET\r\n$3\r\nkey\r\n"[..], protocol::REDIS),
+            (&b"get example\r\n"[..], protocol::MEMCACHED),
+            (&b"set example 0 0 1\r\nx\r\n"[..], protocol::MEMCACHED),
+            (&[4, 0, 0, 1, 7, 0, 0, 0, 1, 0][..], protocol::CASSANDRA),
+        ] {
+            assert_eq!(parse(payload).map(|d| d.protocol), Some(expected));
+        }
+        assert!(parse(b"*2\r\n$3\r\nGE\r\n").is_none());
+        let mut mongo = vec![0; 21];
+        mongo[..4].copy_from_slice(&21u32.to_le_bytes());
+        mongo[12..16].copy_from_slice(&2013u32.to_le_bytes());
+        assert_eq!(parse(&mongo).map(|d| d.protocol), Some(protocol::MONGODB));
+    }
+
+    #[test]
+    fn binary_protocol_headers() {
+        let clickhouse = b"\0\x11ClickHouse client\x01\x02";
+        assert_eq!(
+            parse(clickhouse).map(|d| d.protocol),
+            Some(protocol::CLICKHOUSE)
+        );
+        let kafka = b"\0\0\0\x0d\0\x03\0\x01\0\0\0\x01\0\x03abc";
+        assert_eq!(parse(kafka).map(|d| d.protocol), Some(protocol::KAFKA));
+        let zk = b"\0\0\0\x08\xff\xff\xff\xff\0\0\0\x0b";
+        assert!(parse(zk).is_none()); // Too short for the generic header reader.
+        let zk = b"\0\0\0\x0c\xff\xff\xff\xff\0\0\0\x0b\0\0\0\0";
+        assert_eq!(parse(zk).map(|d| d.protocol), Some(protocol::ZOOKEEPER));
+        let dns = b"\0\x15\x12\x34\x01\0\0\x01\0\0\0\0\0\0\x03abc\0\0\x01\0\x01";
+        assert_eq!(parse(dns).map(|d| d.protocol), Some(protocol::DNS));
     }
 
     #[test]

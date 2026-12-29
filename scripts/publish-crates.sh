@@ -78,7 +78,7 @@ fi
 # Cargo refuses to package a tree with uncommitted changes, and a crate on
 # crates.io cannot be unpublished: check before the first upload, not after the
 # third.
-if [[ $dry_run -eq 0 ]] && ! git diff --quiet; then
+if [[ $dry_run -eq 0 ]] && ! git diff HEAD --quiet; then
   echo "the working tree has uncommitted changes; commit them first" >&2
   exit 1
 fi

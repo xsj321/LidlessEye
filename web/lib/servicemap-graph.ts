@@ -153,6 +153,71 @@ export function visibleMap(nodes: ServiceMapNode[], edges: ServiceMapEdge[]) {
 /** Prefix that marks a synthetic per-pod node built from a CronJob's replicas. */
 const POD_NODE_SEP = "#pod/";
 
+/** Group CronJobs in the same namespace for the overview map. */
+export function groupCronJobs(
+  nodes: ServiceMapNode[],
+  edges: ServiceMapEdge[],
+  expanded: ReadonlySet<string>,
+): {
+  nodes: ServiceMapNode[];
+  edges: ServiceMapEdge[];
+  groups: Map<string, string[]>;
+  membership: Map<string, string>;
+} {
+  const namespaces = new Map<string, ServiceMapNode[]>();
+  for (const node of nodes) {
+    if (node.kind !== "workload" || node.workload_kind !== "CronJob") continue;
+    const namespace = node.namespace ?? "";
+    const members = namespaces.get(namespace);
+    if (members) members.push(node);
+    else namespaces.set(namespace, [node]);
+  }
+  const groups = new Map<string, string[]>();
+  const membership = new Map<string, string>();
+  const replacements = new Map<string, string>();
+  const aggregates: ServiceMapNode[] = [];
+  for (const [namespace, members] of namespaces) {
+    if (members.length < 2) continue;
+    const id = `#cronjobs/${encodeURIComponent(namespace)}`;
+    groups.set(id, members.map((node) => node.id));
+    for (const node of members) membership.set(node.id, id);
+    if (expanded.has(id)) continue;
+    const aggregate: ServiceMapNode = {
+      id, namespace, kind: "workload", workload_kind: "CronJob",
+      workload: `CronJobs (${members.length})`,
+      pods: 0, ready: 0, connections: 0, rx_bytes: 0, tx_bytes: 0,
+      retransmits: 0, cpu_ns: 0,
+    };
+    for (const node of members) {
+      replacements.set(node.id, id);
+      aggregate.pods! += node.pods ?? 0;
+      aggregate.ready! += node.ready ?? 0;
+      aggregate.connections! += node.connections ?? 0;
+      aggregate.rx_bytes! += node.rx_bytes ?? 0;
+      aggregate.tx_bytes! += node.tx_bytes ?? 0;
+      aggregate.retransmits! += node.retransmits ?? 0;
+      aggregate.cpu_ns! += node.cpu_ns ?? 0;
+    }
+    aggregates.push(aggregate);
+  }
+  if (!replacements.size) return { nodes, edges, groups, membership };
+  const remapped: ServiceMapEdge[] = [];
+  for (const edge of edges) {
+    const client = replacements.get(edge.client) ?? edge.client;
+    const server = replacements.get(edge.server) ?? edge.server;
+    if (client === server) continue;
+    remapped.push({
+      ...edge, client, server,
+      ...(client !== edge.client ? { client_container: "", client_pod: "" } : {}),
+      ...(server !== edge.server ? { server_container: "", server_pod: "" } : {}),
+    });
+  }
+  return {
+    nodes: [...nodes.filter((node) => !replacements.has(node.id)), ...aggregates],
+    edges: remapped, groups, membership,
+  };
+}
+
 /**
  * Split CronJob nodes into one card per pod.
  *

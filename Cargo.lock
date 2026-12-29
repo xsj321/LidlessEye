@@ -1455,7 +1455,7 @@ dependencies = [
 
 [[package]]
 name = "lidlesseye"
-version = "0.5.19"
+version = "0.5.20"
 dependencies = [
  "anyhow",
  "clap",
@@ -1474,7 +1474,7 @@ dependencies = [
 
 [[package]]
 name = "lidlesseye-core"
-version = "0.5.19"
+version = "0.5.20"
 dependencies = [
  "crc32fast",
  "duckdb",
@@ -1493,7 +1493,7 @@ dependencies = [
 
 [[package]]
 name = "lidlesseye-ebpf"
-version = "0.5.19"
+version = "0.5.20"
 dependencies = [
  "aya",
  "blazesym",
@@ -1503,6 +1503,7 @@ dependencies = [
  "num_cpus",
  "object 0.41.1",
  "parking_lot",
+ "rustc-demangle",
  "serde_json",
  "thiserror",
  "tracing",
@@ -1510,7 +1511,7 @@ dependencies = [
 
 [[package]]
 name = "lidlesseye-mcp"
-version = "0.5.19"
+version = "0.5.20"
 dependencies = [
  "anyhow",
  "clap",
@@ -1527,7 +1528,7 @@ dependencies = [
 
 [[package]]
 name = "lidlesseye-server"
-version = "0.5.19"
+version = "0.5.20"
 dependencies = [
  "axum",
  "bytes",
@@ -1552,7 +1553,7 @@ dependencies = [
 
 [[package]]
 name = "lidlesseye-servicemap"
-version = "0.5.19"
+version = "0.5.20"
 dependencies = [
  "serde",
 ]

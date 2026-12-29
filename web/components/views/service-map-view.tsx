@@ -25,6 +25,7 @@ import {
   EDGE_STYLE,
   KIND,
   expandCronJobPods,
+  groupCronJobs,
   nodeLabel,
   searchNodes,
   visibleEdges,
@@ -126,15 +127,26 @@ export function ServiceMapView() {
   // CronJob runs are folded into their CronJob unless the reader opted out.
   // The split happens before anything else looks at the map, so search, the
   // legend and the node panel all agree on which cards exist.
-  const displayed = useMemo(
+  const [expandedCronJobs, setExpandedCronJobs] = useState<ReadonlySet<string>>(() => new Set());
+  const original = useMemo(
     () => expandCronJobPods(map?.nodes ?? [], map?.edges ?? [], settings.expandCronJobPods),
     [map, settings.expandCronJobPods],
+  );
+  const activeOriginal = useMemo(
+    () => visibleMap(original.nodes, original.edges),
+    [original],
+  );
+  const displayed = useMemo(
+    () => settings.expandCronJobPods
+      ? { ...original, groups: new Map<string, string[]>(), membership: new Map<string, string>() }
+      : groupCronJobs(activeOriginal.nodes, original.edges, expandedCronJobs),
+    [original, activeOriginal, expandedCronJobs, settings.expandCronJobPods],
   );
   const graph = useMemo(() => visibleMap(displayed.nodes, displayed.edges), [displayed]);
   // The panel needs the unmerged rows: merging parallel edges for the map
   // keeps one pod's UID and would credit its traffic to the wrong replica.
-  const graphEdges = useMemo(() => visibleEdges(displayed.nodes, displayed.edges), [displayed]);
-  const matches = useMemo(() => searchNodes(graph.nodes, query), [graph.nodes, query]);
+  const graphEdges = useMemo(() => visibleEdges(original.nodes, original.edges), [original]);
+  const matches = useMemo(() => searchNodes(activeOriginal.nodes, query), [activeOriginal.nodes, query]);
   const highlight = useMemo(
     () => (searchOpen && query ? new Set(matches.map((node) => node.id)) : undefined),
     [searchOpen, query, matches],
@@ -148,6 +160,8 @@ export function ServiceMapView() {
   }, [matches.length]);
 
   const locate = useCallback((node: ServiceMapNode) => {
+    const group = displayed.membership.get(node.id);
+    if (group) setExpandedCronJobs((current) => new Set([...current, group]));
     setQuery(nodeLabel(node));
     setSearchOpen(false);
     setCursor(0);
@@ -155,7 +169,7 @@ export function ServiceMapView() {
     setFocus(false);
     dashboardStore.setMapNode(node.id);
     setCenter((previous) => ({ id: node.id, nonce: (previous?.nonce ?? 0) + 1 }));
-  }, []);
+  }, [displayed.membership]);
 
   // A result list that stays open after the reader has moved on covers the map
   // it was opened to explain. Any press outside the box dismisses it.
@@ -200,9 +214,17 @@ export function ServiceMapView() {
   }, []);
 
   const byId = useMemo(
-    () => new Map<string, ServiceMapNode>(displayed.nodes.map((node) => [node.id, node])),
-    [displayed],
+    () => new Map<string, ServiceMapNode>([...original.nodes, ...displayed.nodes].map((node) => [node.id, node])),
+    [original, displayed],
   );
+
+  // Cross-view links can target a CronJob currently inside a collapsed group.
+  useEffect(() => {
+    const group = selected ? displayed.membership.get(selected) : undefined;
+    if (group && !expandedCronJobs.has(group)) {
+      setExpandedCronJobs((current) => new Set([...current, group]));
+    }
+  }, [selected, displayed.membership, expandedCronJobs]);
 
   // A refresh can drop the node the panel is showing (the window moved, the
   // workload went away). Closing the panel is the honest reaction: the numbers
@@ -229,11 +251,17 @@ export function ServiceMapView() {
   }, [state.mapCenterNonce, selected, byId]);
 
   const onSelect = useCallback((id: string | null) => {
+    if (id && displayed.groups.has(id) && !expandedCronJobs.has(id)) {
+      setExpandedCronJobs((current) => new Set([...current, id]));
+      dashboardStore.setMapNode(null);
+      setFocus(false);
+      return;
+    }
     dashboardStore.setMapNode(id);
     // Focus is a lens on one node; without that node there is nothing to look
     // through, so clearing the selection also drops the lens.
     if (!id) setFocus(false);
-  }, []);
+  }, [displayed.groups, expandedCronJobs]);
 
   const onSelectRequired = useCallback((id: string) => {
     dashboardStore.setMapNode(id);
@@ -387,6 +415,12 @@ export function ServiceMapView() {
           {t("arrow = direction · width = traffic")}
         </span>
         {map.truncated ? <Badge variant="secondary">{t("clipped to 600 nodes")}</Badge> : null}
+        {expandedCronJobs.size > 0 ? (
+          <button type="button" className="rounded px-1 hover:text-foreground"
+            onClick={() => { setExpandedCronJobs(new Set()); close(); }}>
+            {t("Collapse CronJobs")}
+          </button>
+        ) : null}
         {/* Search: the only way to find one card among sixty without reading
             sixty cards. The list opens over the map, not over the legend. */}
         <div className="relative ml-auto w-[248px]" data-testid="map-search-wrap" data-map-search="">

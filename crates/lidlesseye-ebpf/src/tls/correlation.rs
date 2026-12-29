@@ -170,6 +170,42 @@ pub fn resolve(pid: u32, fd: i32) -> Option<SocketIdentity> {
     None
 }
 
+/// Native rustls has no socket descriptor. Correlate only when the process
+/// owns exactly one connected TCP socket. Multiple candidates remain
+/// uncorrelated, including when descriptors are shared or duplicated.
+pub fn unique_tcp_flow(pid: u32) -> Option<SocketIdentity> {
+    use std::collections::HashSet;
+    let mut inodes = HashSet::new();
+    for entry in std::fs::read_dir(format!("/proc/{pid}/fd")).ok()?.flatten() {
+        let link = std::fs::read_link(entry.path()).ok();
+        if let Some(inode) = link
+            .as_deref()
+            .and_then(|p| p.to_str())
+            .and_then(socket_inode_from_link)
+        {
+            inodes.insert(inode);
+        }
+    }
+    let mut found = None;
+    for (path, family) in [
+        (format!("/proc/{pid}/net/tcp"), AF_INET),
+        (format!("/proc/{pid}/net/tcp6"), AF_INET6),
+    ] {
+        let Ok(text) = std::fs::read_to_string(path) else {
+            continue;
+        };
+        for identity in parse_proc_net_tcp(&text, family) {
+            if inodes.contains(&identity.inode) && identity.remote.port() != 0 {
+                if found.is_some() {
+                    return None;
+                }
+                found = Some(identity);
+            }
+        }
+    }
+    found
+}
+
 /// The flow key of a TLS event, when its file descriptor can be resolved to a
 /// TCP connection.
 ///

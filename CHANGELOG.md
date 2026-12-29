@@ -1,3 +1,14 @@
+## [0.5.20] - 2026-12-29
+
+### Added
+- Capture outbound plaintext from native Go crypto/tls and Rust rustls on x86_64 when their writer symbols are available.
+- Highlight protocols and endpoint types when hovering over service-map connections.
+- Recognise additional plaintext protocol signatures for Redis, Memcached, MongoDB, Cassandra, Kafka, ZooKeeper, ClickHouse and DNS over TCP.
+
+### Fixed
+- Group CronJob runs under their owning CronJob on the service map.
+- Prevent the crates publishing workflow from failing when Next.js rewrites tracked TypeScript configuration during the dashboard build.
+
 ## [0.5.19] - 2026-12-29
 
 ### Fixed

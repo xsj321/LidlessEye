@@ -109,6 +109,14 @@ pub fn matching_profile(
             if !profile.supports_arch(arch) {
                 continue;
             }
+            if detected.runtime == Runtime::Rustls {
+                if let Some(symbol) = image.symbols.iter().find(|s| rustls_writer_symbol(s)) {
+                    let mut resolved = profile.clone();
+                    resolved.points[0].symbol = symbol.clone();
+                    return Some((resolved, image.clone()));
+                }
+                continue;
+            }
             let required = profile.required_symbols();
             if required
                 .iter()
@@ -119,6 +127,19 @@ pub fn matching_profile(
         }
     }
     None
+}
+
+/// Match the native rustls plaintext writer, excluding ciphertext transport
+/// methods and similarly named application types. Rust symbols must be present.
+fn rustls_writer_symbol(symbol: &str) -> bool {
+    if !symbol.contains("rustls") || !symbol.contains("Writer") {
+        return false;
+    }
+    let name = rustc_demangle::try_demangle(symbol)
+        .map(|s| format!("{s:#}"))
+        .unwrap_or_default();
+    name == "<rustls::conn::connection::Writer as std::io::Write>::write"
+        || name == "<rustls::conn::Writer as std::io::Write>::write"
 }
 
 /// Classify a mapped file name as one of the TLS runtimes this build knows.
@@ -201,12 +222,26 @@ pub fn classify_by_symbols(symbols: &[String]) -> Option<(Runtime, Confidence)> 
     if has("mbedtls_ssl_init") {
         return Some((Runtime::MbedTls, Confidence::High));
     }
+    if symbols.iter().any(|s| rustls_writer_symbol(s)) {
+        return Some((Runtime::Rustls, Confidence::High));
+    }
+    if has("crypto/tls.(*Conn).Write") {
+        return Some((Runtime::GoTls, Confidence::High));
+    }
     None
 }
 
 /// Scan every process visible in `/proc`.
 pub fn scan_processes(config: &DiscoveryConfig) -> Vec<ProcessReport> {
     let mut reports = Vec::new();
+    if let Some(pids) = &config.pids {
+        for &pid in pids {
+            if let Some(report) = inspect_process(pid, config) {
+                reports.push(report);
+            }
+        }
+        return reports;
+    }
     let Ok(entries) = std::fs::read_dir("/proc") else {
         return reports;
     };
@@ -685,8 +720,19 @@ mod tests {
         assert!(is_supported(Runtime::Nss));
         assert!(is_supported(Runtime::WolfSsl));
         assert!(is_supported(Runtime::MbedTls));
-        assert!(!is_supported(Runtime::Rustls));
-        assert!(!is_supported(Runtime::GoTls));
+        assert!(is_supported(Runtime::Rustls));
+        assert!(is_supported(Runtime::GoTls));
+    }
+
+    #[test]
+    fn native_rustls_writer_is_recognized_without_matching_transport() {
+        let symbol = "_RNvXs5_NtNtCs6IPB6t8lPaC_6rustls4conn10connectionNtB5_6WriterNtNtCs9k3SxhrAWiO_3std2io5Write5write";
+        assert!(rustls_writer_symbol(symbol));
+        assert!(!rustls_writer_symbol("rustls_connection_write_tls"));
+        assert_eq!(
+            classify_by_symbols(&[symbol.into()]),
+            Some((Runtime::Rustls, Confidence::High))
+        );
     }
 
     fn detected(runtime: Runtime, symbols: &[&str]) -> DetectedRuntime {

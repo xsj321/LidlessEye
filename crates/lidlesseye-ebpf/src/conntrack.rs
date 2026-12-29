@@ -200,6 +200,15 @@ struct FlowKey {
 unsafe impl aya::Pod for FlowKey {}
 
 impl FlowKey {
+    fn reversed(self) -> Self {
+        Self {
+            saddr: self.daddr,
+            daddr: self.saddr,
+            sport: self.dport,
+            dport: self.sport,
+            ..self
+        }
+    }
     /// Rebuild the key from the 40 raw bytes a ring-buffer sample carries.
     fn from_ne_bytes(bytes: &[u8; 40]) -> Self {
         let mut key = FlowKey::default();
@@ -547,7 +556,17 @@ impl L7Cache {
                 // and the continuation starts mid-record where the header
                 // check cannot see it.
                 if crate::tls::l7::looks_like_tls_record(sample.payload) {
+                    let newly_identified = !self.tls_flows.contains_key(&key);
                     self.tls_flows.insert(key, self.window);
+                    self.tls_flows.insert(key.reversed(), self.window);
+                    // Discard any earlier guesses made before the first TLS
+                    // record was observed on an already established socket.
+                    if newly_identified {
+                        self.partial.remove(&key);
+                        self.partial.remove(&key.reversed());
+                        self.by_flow.remove(&key);
+                        self.by_flow.remove(&key.reversed());
+                    }
                     self.unparsed += 1;
                     return;
                 }
@@ -1384,6 +1403,7 @@ mod tests {
         cache.record(&raw_l7(&k, &hello), &[]);
         assert!(cache.by_flow.is_empty());
         assert!(cache.tls_flows.contains_key(&k));
+        assert!(cache.tls_flows.contains_key(&k.reversed()));
 
         // A later write starts in the middle of a ciphertext record. These
         // bytes are not a TLS header, but they are a syntactically valid
@@ -1391,6 +1411,7 @@ mod tests {
         let mid_record = b"Q\0\0\0\x19SELECT * FROM orders\0";
         assert!(l7::parse(mid_record).is_some());
         cache.record(&raw_l7(&k, mid_record), &[]);
+        cache.record(&raw_l7(&k.reversed(), mid_record), &[]);
         assert!(
             cache.by_flow.is_empty(),
             "ciphertext after a recognised TLS record must not be parsed as SQL"

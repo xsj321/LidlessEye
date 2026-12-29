@@ -30,8 +30,8 @@ impl Default for ProbeSelection {
             openssl: true,
             boringssl: false,
             libressl: false,
-            gotls: false,
-            rustls: false,
+            gotls: true,
+            rustls: true,
             gnutls: false,
             nss: false,
             wolfssl: false,
@@ -43,6 +43,8 @@ impl Default for ProbeSelection {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiscoveryConfig {
+    /// Restrict discovery to these process IDs when supplied.
+    pub pids: Option<Vec<u32>>,
     /// How often running processes are re-scanned.
     pub interval: Duration,
     pub detect_static_linking: bool,
@@ -52,6 +54,7 @@ pub struct DiscoveryConfig {
 impl Default for DiscoveryConfig {
     fn default() -> Self {
         DiscoveryConfig {
+            pids: None,
             interval: Duration::from_secs(30),
             detect_static_linking: true,
             detect_dynamic_libraries: true,

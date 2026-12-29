@@ -614,8 +614,7 @@ plaintext the classifier cannot see — still gets labelled.
 Raw payload samples that begin with a TLS record header are never handed to the
 plaintext parsers, and once a flow has carried such a record its later raw
 writes are skipped as well. Go's `crypto/tls` and Rust's `rustls` send
-ciphertext straight through the kernel probes because no TLS uprobe is attached
-for those stacks; ciphertext that happened to line up with a PostgreSQL or
+ciphertext straight through the kernel socket probes; ciphertext that happened to line up with a PostgreSQL or
 MySQL frame used to surface as garbled SQL. Those flows now report no statement
 rather than a misread one. Plaintext recovered by the TLS uprobe subsystem
 (OpenSSL, BoringSSL, LibreSSL, AWS-LC, GnuTLS, NSS, wolfSSL, mbedTLS) arrives
@@ -631,12 +630,17 @@ return value and out-parameters bound the plaintext. Profiles cover the
 OpenSSL-compatible ABIs — OpenSSL, BoringSSL, LibreSSL and AWS-LC, with
 `SSL_write` / `SSL_read` and the `_ex` variants — and the classic C I/O pairs
 of GnuTLS (`gnutls_record_send` / `gnutls_record_recv`), NSS/NSPR (`PR_Write`
-/ `PR_Read`), wolfSSL (`wolfSSL_write` / `wolfSSL_read`) and mbedTLS
-(`mbedtls_ssl_write` / `mbedtls_ssl_read`). OpenSSL is the one exercised end
-to end so far; the others are modelled from their documented public ABIs and
-any mismatch is reported in `attach_errors`. Go's crypto/tls and Rustls keep
-their plaintext inside the runtime and have no C I/O symbols, so they are
-discovered and reported as unsupported. Filesystem correlation uses the
+ / `PR_Read`), wolfSSL (`wolfSSL_write` / `wolfSSL_read`) and mbedTLS
+ (`mbedtls_ssl_write` / `mbedtls_ssl_read`). OpenSSL, native rustls and Go TLS
+ have been exercised end to end. Other profiles use their documented ABIs and
+any mismatch is reported in `attach_errors`. Native rustls and Go crypto/tls
+on x86_64 can also be sampled at the `Writer::write` and `Conn.Write` entry
+points respectively, when their symbols are present and executed. The input
+slice is sampled before encryption, so a failed write can also be observed.
+The Rust and Go ABIs are compiler-dependent. Stripped or inlined builds may
+yield no events. These profiles capture outbound writes only. A flow is
+associated only when the process owns one connected TCP socket. Processes
+with multiple connections remain uncorrelated. Filesystem correlation uses the
 runtime's descriptor setter and free hook where one exists (the OpenSSL
 family, GnuTLS and wolfSSL); NSS and mbedTLS attach their transport through
 callbacks, so their events carry `fd == -1` and stay uncorrelated. Probes

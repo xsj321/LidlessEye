@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 
 import type { ServiceMapEdge, ServiceMapNode } from "../types";
-import { expandCronJobPods, mergeParallelEdges, visibleMap } from "../servicemap-graph";
+import { expandCronJobPods, groupCronJobs, mergeParallelEdges, visibleMap } from "../servicemap-graph";
 
 const node = (id: string, partial: Partial<ServiceMapNode> = {}): ServiceMapNode => ({
   id,
@@ -35,6 +35,28 @@ function edge(partial: Partial<ServiceMapEdge>): ServiceMapEdge {
 
 const pairEdge = (client: string, server: string, partial: Partial<ServiceMapEdge> = {}) =>
   edge({ client, server, client_container: "", server_container: "", client_pod: "", server_pod: "", ...partial });
+
+test("CronJobs collapse by namespace and expand without losing traffic", () => {
+  const nodes = [
+    node("a/one", { namespace: "a", workload_kind: "CronJob", connections: 3 }),
+    node("a/two", { namespace: "a", workload_kind: "CronJob", connections: 4 }),
+    node("b/one", { namespace: "b", workload_kind: "CronJob" }),
+    node("a/api", { namespace: "a", workload_kind: "Deployment" }),
+  ];
+  const edges = [
+    pairEdge("a/one", "a/api", { connections: 3 }),
+    pairEdge("a/two", "a/api", { connections: 4 }),
+    pairEdge("a/one", "a/two", { connections: 2 }),
+  ];
+  const grouped = groupCronJobs(nodes, edges, new Set());
+  expect(grouped.nodes.map((n) => n.id).sort()).toEqual(["#cronjobs/a", "a/api", "b/one"]);
+  expect(grouped.nodes.find((n) => n.id === "#cronjobs/a")?.connections).toBe(7);
+  expect(grouped.membership.get("a/two")).toBe("#cronjobs/a");
+  expect(visibleMap(grouped.nodes, grouped.edges).edges[0].connections).toBe(7);
+  const expanded = groupCronJobs(nodes, edges, new Set(["#cronjobs/a"]));
+  expect(expanded.nodes).toEqual(nodes);
+  expect(expanded.edges).toEqual(edges);
+});
 
 test("parallel edges weight mean RTT by rtt_samples, not connections", () => {
   const merged = mergeParallelEdges([
