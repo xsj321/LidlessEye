@@ -455,16 +455,18 @@ test.describe("service map sheet", () => {
     await page.waitForFunction(() => {
       const el = document.querySelector('[data-testid="map-panel"]');
       if (!el) return false;
-      return Math.abs(el.getBoundingClientRect().bottom - window.innerHeight) < 1;
+      return Math.abs(el.getBoundingClientRect().bottom - (window.innerHeight - parseFloat(getComputedStyle(el).bottom))) < 1;
     });
     const box = await panel.boundingBox();
     expect(box).not.toBeNull();
     if (!box || !viewport) return;
 
-    // Full width, pinned to the bottom, and about half the window tall.
-    expect(Math.abs(box.x)).toBeLessThanOrEqual(1);
-    expect(Math.abs(box.width - viewport.width)).toBeLessThanOrEqual(2);
-    expect(Math.abs(box.y + box.height - viewport.height)).toBeLessThanOrEqual(2);
+    // The rounded sheet is inset by the shared shell gutter.
+    const gutter = await panel.evaluate((el) => parseFloat(getComputedStyle(el).bottom));
+    expect(gutter).toBeGreaterThan(0);
+    expect(Math.abs(box.x - gutter)).toBeLessThanOrEqual(2);
+    expect(Math.abs(box.width - (viewport.width - 2 * gutter))).toBeLessThanOrEqual(2);
+    expect(Math.abs(box.y + box.height - (viewport.height - gutter))).toBeLessThanOrEqual(2);
     expect(box.height / viewport.height).toBeGreaterThan(0.4);
     expect(box.height / viewport.height).toBeLessThan(0.8);
 
@@ -494,7 +496,7 @@ test.describe("service map sheet", () => {
     await openMap(page, "shop/a");
     await page.waitForFunction(() => {
       const el = document.querySelector('[data-testid="map-panel"]');
-      return el ? Math.abs(el.getBoundingClientRect().bottom - window.innerHeight) < 1 : false;
+      return el ? Math.abs(el.getBoundingClientRect().bottom - (window.innerHeight - parseFloat(getComputedStyle(el).bottom))) < 1 : false;
     });
 
     const pane = page.locator('[data-testid="map-neighborhood-pane"]');
