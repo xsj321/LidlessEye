@@ -1,3 +1,12 @@
+## [0.5.21] - 2026-12-29
+
+### Changed
+- Refresh the dashboard with rounded graphite glass surfaces and the existing orange accent palette.
+- Improve service-map protocol hover readability and unify shared controls, navigation and panels.
+
+### Documentation
+- Add production dashboard screenshots and bilingual feature walkthroughs.
+
 ## [0.5.20] - 2026-12-29
 
 ### Added

@@ -33,7 +33,9 @@ To use it as a library instead, `cargo add lidlesseye` and start from the [embed
 
 The dashboard opens on the **service map**. Click any node to inspect its SLO, replicas, CPU, memory, network, DNS and a flamegraph scoped to that workload — without leaving the topology.
 
-![Service map](docs/images/servicemap.png)
+![Service map](docs/images/map-graphite.png)
+
+[Interactive feature walkthrough](docs/demo.md)
 
 ## Why LidlessEye
 
