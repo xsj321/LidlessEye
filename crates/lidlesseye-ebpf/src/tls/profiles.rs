@@ -226,12 +226,7 @@ mod tests {
 
     #[test]
     fn runtimes_without_a_probe_engine_stay_unattached() {
-        for runtime in [Runtime::Other(99)] {
-            assert!(
-                for_runtime(runtime).is_empty(),
-                "{runtime:?} must not be attachable without a validated profile"
-            );
-        }
+        assert!(for_runtime(Runtime::Other(99)).is_empty());
     }
 
     #[test]

@@ -199,7 +199,7 @@ fn other_protocol(p: &[u8]) -> Option<u32> {
     if p.len() >= 21 {
         let size = u32::from_le_bytes(p[..4].try_into().ok()?) as usize;
         let opcode = u32::from_le_bytes(p[12..16].try_into().ok()?);
-        if size >= 21 && size <= 48 * 1024 * 1024 && opcode == 2013 && p[20] <= 1 {
+        if (21..=48 * 1024 * 1024).contains(&size) && opcode == 2013 && p[20] <= 1 {
             return Some(protocol::MONGODB);
         }
     }
@@ -215,7 +215,7 @@ fn other_protocol(p: &[u8]) -> Option<u32> {
     }
     if p.len() >= 14 {
         let size = u32::from_be_bytes(p[..4].try_into().ok()?) as usize;
-        if size >= 10 && size <= 100 * 1024 * 1024 {
+        if (10..=100 * 1024 * 1024).contains(&size) {
             // Kafka request header: API key, version, correlation ID, client ID.
             let api = u16::from_be_bytes([p[4], p[5]]);
             let version = u16::from_be_bytes([p[6], p[7]]);
