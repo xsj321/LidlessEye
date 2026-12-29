@@ -1,3 +1,13 @@
+## [0.5.19] - 2026-12-29
+
+### Fixed
+- Hardened storage publication, compaction, writer fencing and tenant deduplication.
+- Corrected profile decoding, selector round trips, service-map attribution and dashboard navigation.
+- Fixed Helm release RBAC naming and Kubernetes server identity, and improved container readiness.
+
+### Verification
+- Exercised Linux and Windows tests, dashboard browser tests, privileged Kubernetes eBPF collection and two-node NFS writer takeover.
+
 ## [0.5.18] - 2026-12-22
 
 ### Added
