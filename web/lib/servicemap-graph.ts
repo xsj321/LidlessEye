@@ -577,8 +577,8 @@ export function searchNodes(
  *   external  the far end is outside the cluster (fine dot)
  */
 export const EDGE_STYLE = {
-  idle: "#55657c",
-  emphasis: "#a9c8f2",
+  idle: "#656972",
+  emphasis: "#f2a65a",
   warn: "#e05c5c",
   external: "#8d94a8",
   /** Label pill: a near-black plate, not a card surface, so a number reads

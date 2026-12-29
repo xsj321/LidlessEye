@@ -249,7 +249,7 @@ export function FilterBar() {
 
   return (
     <div
-      className="flex flex-wrap items-center gap-2 border-b px-3 py-1.5"
+      className="flex flex-wrap items-center gap-2 border-t px-4 py-2 sm:px-6"
       id="filters"
       data-testid="filter-bar"
       data-selector={selector}

@@ -43,7 +43,6 @@ import {
   edgeProtocol,
   edgeRate,
   formatEdgeRtt,
-  formatRate,
   edgeWidth,
   pointOnEdge,
 } from "@/lib/servicemap-graph";
@@ -164,7 +163,7 @@ export interface EdgeLayerProps {
    * dense map without hiding the rest of the topology.
    */
   highlightKind?: string | null;
-  onHoverEdge?: (key: string | null) => void;
+  onHoverEdge?: (edge: ServiceMapEdge | null, pointer?: { x: number; y: number }) => void;
   /**
    * World rectangle currently on screen. Labels are placed only for edges
    * whose midpoint falls inside it (plus a margin): a ten-thousand-pixel map
@@ -337,16 +336,14 @@ export const EdgeLayer = memo(function EdgeLayer({
     // missing node. The ends are what the viewer sees, so they are what decide.
     if (!onCanvas(path.p0) || !onCanvas(path.p3)) return [];
     const rate = edgeRate(edge, windowSec);
-    const rateText = formatRate(rate);
     const protocol = edgeProtocol(edge);
     const rttText = formatEdgeRtt(edge.rtt_us);
     // A resting label carries a single number: latency. The rate used to sit
     // beside it too, and `0.03/s · 0.35ms` in a 15px pill is two things to read
     // where one is enough — the drawer already lists the rate per row. Keeping
     // the protocol is still useful: it says what the hop carries, not which
-    // port it happened to use. The hovered label keeps every number (fullText).
+    // port it happened to use.
     const restingText = [protocol, rttText].filter(Boolean).join(" · ");
-    const fullText = [protocol, rateText, rttText].filter(Boolean).join(" · ");
     const widthOf = (text: string) => Math.round(text.length * LABEL.advance + LABEL.pad);
 
     // A label gives up detail in order, never all of it at once: latency is the
@@ -369,14 +366,8 @@ export const EdgeLayer = memo(function EdgeLayer({
 
     const external = kinds?.get(edge.server) === "external" || kinds?.get(edge.client) === "external";
     const key = edgeKey(edge);
-    return [{ edge, key, path, text, spot, rate, protocol, fullText, width: widthOf(fullText), external }];
+    return [{ edge, key, path, text, spot, rate, protocol, external }];
   });
-
-  const hot = hoveredEdge ? drawn.find((entry) => entry.key === hoveredEdge) : undefined;
-  const hotProtocol = hot?.protocol || "TCP";
-  const hotKind = hot ? `${kinds?.get(hot.edge.client) ?? "workload"} → ${kinds?.get(hot.edge.server) ?? "workload"}` : "";
-  const hotBadgeWidth = Math.max(60, hotProtocol.length * 8 + 20);
-  const hotLabelWidth = Math.max(hotBadgeWidth, hotKind.length * 6 + 20, (hot?.width ?? 0) + 16);
 
   return (
     <svg
@@ -427,7 +418,7 @@ export const EdgeLayer = memo(function EdgeLayer({
                 stroke="transparent"
                 strokeWidth={14}
                 style={{ pointerEvents: "stroke" }}
-                onPointerEnter={() => onHoverEdge(key)}
+                onPointerEnter={(event) => onHoverEdge(edge, { x: event.clientX, y: event.clientY })}
                 onPointerLeave={() => onHoverEdge(null)}
               />
             ) : null}
@@ -511,7 +502,7 @@ export const EdgeLayer = memo(function EdgeLayer({
               y={-LABEL.height / 2}
               width={spot.w}
               height={LABEL.height}
-              rx={3}
+              rx={LABEL.height / 2}
               fill={LINE.label}
               fillOpacity={lit ? 1 : 0.92}
               stroke={lit ? LINE.emphasis : warn ? "#5a3030" : LINE.labelBorder}
@@ -532,54 +523,6 @@ export const EdgeLayer = memo(function EdgeLayer({
         );
       })}
 
-      {/* The hovered hop's full numbers, above every label: the resting label
-          may have dropped the RTT or the protocol to fit, and the one line the
-          pointer is on is exactly the line the reader wants complete. */}
-      {hot ? (
-        <g
-          transform={`translate(${hot.path.mid.x},${hot.path.mid.y - 30})`}
-          style={{ pointerEvents: "none" }}
-        >
-          <rect
-            x={-hotLabelWidth / 2}
-            y={-27}
-            width={hotLabelWidth}
-            height={54}
-            rx={6}
-            fill="#101722"
-            stroke={LINE.emphasis}
-            strokeWidth={0.9}
-          />
-          <rect x={-hotBadgeWidth / 2} y={-23} width={hotBadgeWidth} height={20}
-            rx={4} fill="#24568a" stroke="#81baff" />
-          <text
-            x={0}
-            y={-13}
-            textAnchor="middle"
-            dominantBaseline="middle"
-            fontSize={12}
-            fontWeight={700}
-            fill="#ffffff"
-          >
-            {hotProtocol.toUpperCase()}
-          </text>
-          <text x={0} y={3} textAnchor="middle" dominantBaseline="middle"
-            fontSize={10} fill="#b9cbe2">
-            {hotKind}
-          </text>
-          <text
-            x={0}
-            y={17}
-            textAnchor="middle"
-            dominantBaseline="middle"
-            fontSize={LABEL.font}
-            fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
-            fill="#e6eefc"
-          >
-            {hot.fullText}
-          </text>
-        </g>
-      ) : null}
     </svg>
   );
 });

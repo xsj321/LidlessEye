@@ -52,40 +52,16 @@ export function Toolbar() {
   const window = resolveWindow(state);
   const t = useT();
 
-  // The service map is a network view: profile type, grouping and filters
-  // describe a *profile* query and would mislead here. Its time range lives in
-  // the time bar, next to the histogram brush, but auto-refresh is still a map
-  // concern (the map reloads on its own tick) and explicit Refresh must remain
-  // reachable. Keep a compact strip with those two controls instead of hiding
-  // the whole toolbar, which left the default view with no Auto refresh at all.
   if (view === "servicemap") {
     return (
-      <div className="border-b bg-card px-3 py-2" data-testid="toolbar">
-        <div className="flex items-center justify-end gap-3">
-          <Field label={t("Auto refresh")} className="gap-1.5">
-            <Switch
-              checked={auto}
-              onCheckedChange={(checked) => dashboardStore.setAuto(checked)}
-              aria-label={t("Auto refresh")}
-            />
-          </Field>
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button
-                variant="outline"
-                size="icon-sm"
-                id="apply"
-                aria-label={t("Re-run the query (R)")}
-                onClick={() => void dashboardStore.reload({ force: true })}
-              >
-                <RefreshCw className="size-3.5" />
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent>
-              {t("Controls apply as you change them; this re-runs the query (R)")}
-            </TooltipContent>
-          </Tooltip>
-        </div>
+      <div data-testid="toolbar" className="flex items-center">
+        <Field label={t("Auto refresh")} className="gap-2">
+          <Switch
+            checked={auto}
+            onCheckedChange={(checked) => dashboardStore.setAuto(checked)}
+            aria-label={t("Auto refresh")}
+          />
+        </Field>
       </div>
     );
   }
@@ -109,7 +85,7 @@ export function Toolbar() {
     : t("no filters");
 
   return (
-    <div className="border-b bg-card px-3 py-2" data-testid="toolbar">
+    <div className="border-t px-4 py-2 sm:px-6" data-testid="toolbar">
       <div className="flex flex-wrap items-end gap-x-4 gap-y-2">
         <Field label={t("Profile")}>
         <Select value={type} onValueChange={(value) => dashboardStore.setType(value)}>

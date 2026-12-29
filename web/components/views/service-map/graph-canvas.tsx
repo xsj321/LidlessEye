@@ -31,6 +31,10 @@ import { Button } from "@/components/ui/button";
 import { useT } from "@/lib/i18n";
 import { useSettings } from "@/lib/settings";
 import {
+  edgeProtocol,
+  edgeRate,
+  formatEdgeRtt,
+  formatRate,
   mapZones,
   nodeLabel,
   placeNodes,
@@ -40,7 +44,7 @@ import {
 import type { Box, MapZone } from "@/lib/servicemap-graph";
 import type { ServiceMapEdge, ServiceMapNode } from "@/lib/types";
 
-import { EdgeLayer } from "./edge-layer";
+import { EdgeLayer, edgeKey } from "./edge-layer";
 import { NodeCard } from "./node-card";
 
 // The floor is a thumbnail, not a reading zoom: "fit the whole drawing" has to
@@ -139,7 +143,16 @@ export function ServiceGraph({
   const lastFit = useRef("");
 
   const [hoverNode, setHoverNode] = useState<string | null>(null);
-  const [hoverEdge, setHoverEdge] = useState<string | null>(null);
+  const [hover, setHover] = useState<{ key: string; x: number; y: number } | null>(null);
+  const onHoverEdge = useCallback((edge: ServiceMapEdge | null, pointer?: { x: number; y: number }) => {
+    const canvas = container.current;
+    if (!edge || !pointer || !canvas) {
+      setHover(null);
+      return;
+    }
+    const bounds = canvas.getBoundingClientRect();
+    setHover({ key: edgeKey(edge), x: pointer.x - bounds.left, y: pointer.y - bounds.top });
+  }, []);
 
   // ---- focus -------------------------------------------------------------
 
@@ -344,7 +357,7 @@ export function ServiceGraph({
 
   const reset = () => {
     onFocusChange?.(false);
-    setHoverEdge(null);
+    setHover(null);
     setHoverNode(null);
     onSelect(null);
     // The drawing is about to grow back to the whole graph; fit after that
@@ -396,6 +409,12 @@ export function ServiceGraph({
     };
   }, [view.x, view.y, view.k, size.width, size.height]);
 
+  const inspected = hover ? drawing.edges.find((edge) => edgeKey(edge) === hover.key) : undefined;
+  const endpointType = (id: string) => {
+    const node = drawing.nodes.find((item) => item.id === id);
+    return node?.workload_kind || node?.kind || t("Unknown");
+  };
+
   // The surface uses `overflow-clip` rather than `overflow-hidden`: a hidden
   // box is still a scroll container to the browser, so focusing a card (Tab
   // order, or a test's scrollIntoView) scrolls the layer inside it and the
@@ -405,7 +424,7 @@ export function ServiceGraph({
     <div
       ref={attach}
       data-testid={testId}
-      className="relative h-full w-full cursor-grab touch-none overflow-clip rounded-lg border bg-card/40 select-none active:cursor-grabbing"
+      className="map-canvas relative h-full w-full cursor-grab touch-none overflow-clip rounded-2xl border select-none active:cursor-grabbing"
       draggable={false}
       onDragStart={(event) => event.preventDefault()}
       onPointerDown={(event) => {
@@ -503,10 +522,10 @@ export function ServiceGraph({
           width={world.width}
           height={world.height}
           kinds={kinds}
-          hoveredEdge={hoverEdge}
+          hoveredEdge={hover?.key}
           hoveredNode={hoverNode}
           highlightKind={highlightKind}
-          onHoverEdge={setHoverEdge}
+          onHoverEdge={onHoverEdge}
           labelArea={labelArea}
           testId="map-edges"
         />
@@ -539,10 +558,27 @@ export function ServiceGraph({
           );
         })}
       </div>
+      {hover && inspected && !drag.current ? (
+        <div
+          data-testid="map-edge-tooltip"
+          className="glass-surface pointer-events-none absolute z-30 w-60 max-w-[calc(100%-16px)] rounded-xl border px-3 py-2"
+          style={{
+            left: Math.max(8, Math.min(hover.x + 12, size.width - 248)),
+            top: Math.max(8, Math.min(hover.y > 112 ? hover.y - 100 : hover.y + 16, size.height - 100)),
+          }}
+        >
+          <div className="break-words text-sm font-semibold text-primary">{edgeProtocol(inspected) || "TCP"}</div>
+          <div className="break-words text-xs text-muted-foreground">{endpointType(inspected.client)} → {endpointType(inspected.server)}</div>
+          <div className="mt-1 flex flex-wrap gap-x-4 text-xs text-foreground">
+            <span>{t("Connections")} {formatRate(edgeRate(inspected, windowSec))}</span>
+            <span>RTT {formatEdgeRtt(inspected.rtt_us) || "—"}</span>
+          </div>
+        </div>
+      ) : null}
 
       <div
         data-map-controls
-        className="absolute right-2 top-2 z-20 flex items-center gap-0.5 rounded-md border bg-card/85 p-0.5 backdrop-blur"
+        className="absolute right-2 top-2 z-20 flex items-center gap-0.5 glass-surface rounded-lg border p-0.5"
       >
         <Button
           variant="ghost"
@@ -591,7 +627,7 @@ export function ServiceGraph({
           button here would be unreachable at the moment it matters. The pill
           stays on the left so the state is visible and reversible. */}
       {focusing && selected ? (
-        <div className="absolute bottom-7 left-3 z-20 flex items-center gap-1.5 rounded-md border bg-card/90 py-0.5 pl-2 pr-0.5 text-[10px] backdrop-blur">
+        <div className="absolute bottom-7 left-3 z-20 flex items-center gap-1.5 glass-surface rounded-lg border py-0.5 pl-2 pr-0.5 text-xs">
           <span className="text-muted-foreground">{t("Focus")}</span>
           <span className="max-w-[12rem] truncate font-medium text-foreground">
             {nodeLabel(nodes.find((node) => node.id === selected))}

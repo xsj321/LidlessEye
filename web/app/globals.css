@@ -3,16 +3,18 @@
 
 @custom-variant dark (&:is(.dark *));
 
-/*
- * The palette is the one the hand-written dashboard used, expressed as the
- * semantic tokens shadcn components read. Keeping the same hex values means the
- * canvas drawings (which hard-code colours in a few places) still sit on the
- * same background they were tuned for.
- */
+/* Theme colors and shared materials for the dashboard. */
 :root {
-  --radius: 0.5rem;
+  --radius: 0.625rem;
+  --shell-gutter: clamp(6px, 0.85vw, 12px);
   color-scheme: light;
 
+  --surface-map: #f0f3f7;
+  --glass: rgba(255, 255, 255, .78);
+  --glass-fallback: #fff;
+  --glass-rim: rgba(37, 53, 72, .16);
+  --glass-blur: 20px;
+  --glass-highlight: rgba(255, 255, 255, .7);
   --background: #f6f7f9;
   --foreground: #1a1f27;
 
@@ -54,47 +56,66 @@
 }
 
 .dark {
-  --radius: 0.5rem;
   color-scheme: dark;
-
   --background: #0e1014;
   --foreground: #e7eaf0;
-
-  --card: #151a21;
-  --card-foreground: #e7eaf0;
-
-  --popover: #171d25;
-  --popover-foreground: #e7eaf0;
-
+  --surface-map: #15171b;
+  --card: #1d1f24;
+  --card-foreground: var(--foreground);
+  --glass: rgba(39, 40, 44, .68);
+  --glass-highlight: rgba(255, 249, 240, .12);
+  --glass-fallback: #28292e;
+  --glass-rim: rgba(255, 255, 255, 0.18);
+  --popover: #28292e;
+  --popover-foreground: var(--foreground);
   --primary: #f2a65a;
   --primary-foreground: #14100a;
-
-  --secondary: #1c232c;
-  --secondary-foreground: #e7eaf0;
-
-  --muted: #1c232c;
-  --muted-foreground: #96a0b2;
-
-  --accent: #1f2732;
-  --accent-foreground: #e7eaf0;
-
-  --destructive: #e05c5c;
-  --destructive-foreground: #ffffff;
-
-  --success: #4fbf8b;
-  --link: #6ba7f7;
-  --faint: #7b8598;
-
-  --border: #232b36;
-  --edge: #3b4758;
-  --input: #303a48;
-  --ring: #f2a65a;
-
-  --chart-1: #f2a65a;
+  --secondary: #2b2d33;
+  --secondary-foreground: var(--foreground);
+  --muted: var(--card);
+  --muted-foreground: #aeb2ba;
+  --accent: #34353a;
+  --accent-foreground: var(--foreground);
+  --destructive: #f87171;
+  --destructive-foreground: #251315;
+  --success: #4ade80;
+  --warning: #fbbf24;
+  --link: var(--primary);
+  --faint: #8a8e97;
+  --border: rgba(255, 255, 255, 0.10);
+  --edge: #575c65;
+  --input: #3b3d43;
+  --ring: var(--primary);
+  --chart-1: var(--primary);
   --chart-2: #6ba7f7;
   --chart-3: #4fbf8b;
   --chart-4: #e05c5c;
   --chart-5: #b48ef2;
+}
+
+/* Keep the backdrop visible through floating surfaces. Main data surfaces stay opaque. */
+.glass-surface {
+  color: var(--foreground);
+  background: var(--glass-fallback);
+  border-color: var(--glass-rim);
+  box-shadow: inset 0 1px var(--glass-highlight), 0 8px 24px rgb(0 0 0 / .18);
+}
+@supports (backdrop-filter: blur(1px)) {
+  .glass-surface {
+    background: linear-gradient(155deg, var(--glass-highlight), transparent 65%), var(--glass);
+    backdrop-filter: blur(var(--glass-blur)) saturate(115%);
+  }
+}
+.map-canvas {
+  background-color: var(--surface-map);
+  background-image: radial-gradient(color-mix(in srgb, var(--muted-foreground) 15%, transparent) 1px, transparent 1px);
+  background-size: 24px 24px;
+}
+.dark #app-shell {
+  background:
+    radial-gradient(ellipse at 1% 9%, rgb(133 129 122 / .30), transparent 32%),
+    radial-gradient(ellipse at 10% 95%, rgb(91 87 82 / .24), transparent 36%),
+    var(--background);
 }
 @theme inline {
   --color-background: var(--background);
@@ -128,7 +149,8 @@
   --radius-sm: calc(var(--radius) - 4px);
   --radius-md: calc(var(--radius) - 2px);
   --radius-lg: var(--radius);
-  --radius-xl: calc(var(--radius) + 4px);
+  --radius-xl: calc(var(--radius) + 2px);
+  --radius-2xl: calc(var(--radius) + 8px);
 
   --font-sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial,
     sans-serif;
@@ -148,7 +170,8 @@
 
   body {
     @apply bg-background text-foreground;
-    font: 13px/1.5 var(--font-sans);
+    font: 14px/1.5 var(--font-sans);
+    font-variant-numeric: tabular-nums;
     -webkit-font-smoothing: antialiased;
     overflow: hidden;
   }
@@ -159,6 +182,8 @@
   #app-shell {
     display: flex;
     flex-direction: row;
+    gap: var(--shell-gutter);
+    padding: var(--shell-gutter);
     height: 100%;
   }
 

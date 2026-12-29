@@ -463,7 +463,7 @@ export class TimeBrush {
           if (x > width || x + barW < 0) continue;
           const h = Math.max(1, (value / max) * barHeight);
           const inWindow = this.sel && x + barW > left && x < right;
-          ctx.fillStyle = inWindow ? "rgba(242,166,90,0.75)" : "rgba(107,167,247,0.30)";
+          ctx.fillStyle = inWindow ? "rgba(242,166,90,0.75)" : "rgba(145,151,160,0.32)";
           ctx.fillRect(x, barBottom - h, barW, h);
         }
       }

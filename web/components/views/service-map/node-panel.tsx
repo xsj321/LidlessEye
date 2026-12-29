@@ -726,14 +726,14 @@ export function NodePanel({
       className={cn(
         // `fixed` and the body portal give the sheet the full window width,
         // independent of how far down the page the map card happens to sit.
-        "fixed inset-x-0 bottom-0 z-40 flex flex-col overflow-hidden",
-        "rounded-t-xl border-t bg-card/95 shadow-[0_-24px_48px_-32px_rgba(0,0,0,0.95)] backdrop-blur-sm",
+        "fixed inset-x-(--shell-gutter) bottom-(--shell-gutter) z-40 flex flex-col overflow-hidden",
+        "glass-surface rounded-2xl border",
         "outline-none",
         // Suppress the slide transition while dragging, or an edge lags the
         // pointer by one animation frame.
         !resizing &&
           "motion-safe:transition-transform motion-safe:duration-300 motion-safe:ease-[cubic-bezier(0.32,0.72,0,1)]",
-        open ? "translate-y-0" : "pointer-events-none translate-y-full",
+        open ? "translate-y-0" : "pointer-events-none translate-y-[calc(100%+var(--shell-gutter))]",
       )}
     >
       <div

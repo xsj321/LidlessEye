@@ -337,93 +337,14 @@ export function ServiceMapView() {
 
   return (
     <div className="relative flex h-full min-h-0 flex-col gap-2">
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 pr-1 text-[11px] text-muted-foreground">
-        <span data-testid="map-summary">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span data-testid="map-summary" className="text-xs font-medium text-muted-foreground">
           {workloads} {t("workloads")} · {services} {t("services")} · {graph.edges.length}{" "}
           {t("edges")} · {formatCount(totalConnections)} {t("new connections")}
         </span>
-        <button
-          type="button"
-          className="flex items-center gap-1 rounded px-1 outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
-          aria-pressed={kindFilter === "workload"}
-          data-testid="map-kind-workload"
-          onClick={() => setKindFilter((current) => (current === "workload" ? null : "workload"))}
-          title={t("Spotlight the workloads")}
-        >
-          <LegendSwatch kind="workload" />
-          {t("workload")}
-        </button>
-        <button
-          type="button"
-          className="flex items-center gap-1 rounded px-1 outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
-          aria-pressed={kindFilter === "service"}
-          data-testid="map-kind-service"
-          onClick={() => setKindFilter((current) => (current === "service" ? null : "service"))}
-          title={t("Spotlight the ClusterIP services")}
-        >
-          <LegendSwatch kind="service" />
-          ClusterIP
-        </button>
-        <button
-          type="button"
-          className="flex items-center gap-1 rounded px-1 outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
-          aria-pressed={kindFilter === "external"}
-          data-testid="map-kind-external"
-          onClick={() => setKindFilter((current) => (current === "external" ? null : "external"))}
-          title={t("Spotlight the external destinations")}
-        >
-          <LegendSwatch kind="external" />
-          {t("external")}
-        </button>
-        {/* A divider, because the swatches before it describe nodes and the
-            samples after it describe the lines between them: two different
-            questions that would otherwise read as one long row. */}
-        <span aria-hidden="true" className="h-3 w-px bg-border" />
-        {/* The edge key. Four inks, in the order a reader meets them: an
-            ordinary hop, the hops of whatever is selected, a retransmit
-            warning, and a call that leaves the cluster. The samples are drawn
-            from the same constants the canvas strokes with, so the legend
-            cannot end up describing a style the map no longer draws. */}
-        <span
-          className="flex items-center gap-2"
-          role="group"
-          aria-label={t("Edge legend")}
-          data-testid="map-edge-legend"
-        >
-          <EdgeSample tone="idle" label={t("call")} />
-          <EdgeSample tone="emphasis" label={t("selected")} />
-          <EdgeSample tone="warn" label={t("retransmit")} />
-          <EdgeSample tone="external" label={t("outside")} />
-        </span>
-        <span className="flex items-center gap-1">
-          <StatusGlyphLegend tone="ok" />
-          {t("all ready")}
-        </span>
-        <span className="flex items-center gap-1">
-          <StatusGlyphLegend tone="warn" />
-          {t("degraded")}
-        </span>
-        <span className="flex items-center gap-1">
-          <StatusGlyphLegend tone="muted" />
-          {t("no replicas")}
-        </span>
-        <span className="flex items-center gap-1">
-          <span className="inline-block h-[2px] w-4 rounded bg-[#f2a65a]" />
-          CPU
-        </span>
-        <span className="text-muted-foreground/70">
-          {t("arrow = direction · width = traffic")}
-        </span>
-        {map.truncated ? <Badge variant="secondary">{t("clipped to 600 nodes")}</Badge> : null}
-        {expandedCronJobs.size > 0 ? (
-          <button type="button" className="rounded px-1 hover:text-foreground"
-            onClick={() => { setExpandedCronJobs(new Set()); close(); }}>
-            {t("Collapse CronJobs")}
-          </button>
-        ) : null}
         {/* Search: the only way to find one card among sixty without reading
             sixty cards. The list opens over the map, not over the legend. */}
-        <div className="relative ml-auto w-[248px]" data-testid="map-search-wrap" data-map-search="">
+        <div className="relative w-full sm:w-64" data-testid="map-search-wrap" data-map-search="">
           <Search
             aria-hidden="true"
             className="pointer-events-none absolute left-2 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground"
@@ -439,7 +360,7 @@ export function ServiceMapView() {
             aria-autocomplete="list"
             aria-label={t("Find a node")}
             placeholder={t("Find a node")}
-            className="h-7 pl-7 pr-12 text-xs"
+            className="h-9 pl-8 pr-12 text-sm"
             onFocus={() => setSearchOpen(true)}
             onChange={(event) => {
               setQuery(event.target.value);
@@ -494,7 +415,7 @@ export function ServiceMapView() {
               id="map-search-results"
               role="listbox"
               aria-label={t("Find a node")}
-              className="absolute left-0 top-full z-40 mt-1 w-[300px] overflow-hidden rounded-md border bg-popover shadow-xl"
+              className="glass-surface absolute right-0 top-full z-40 mt-1 w-full overflow-hidden rounded-xl border"
             >
               {matches.length ? (
                 matches.map((node, index) => (
@@ -505,7 +426,7 @@ export function ServiceMapView() {
                     aria-selected={index === activeCursor}
                     data-testid="map-search-hit"
                     className={cn(
-                      "flex w-full items-baseline gap-2 px-2 py-1.5 text-left text-[11px]",
+                      "flex w-full items-baseline gap-2 px-3 py-2 text-left text-xs",
                       index === activeCursor ? "bg-accent text-foreground" : "text-foreground/80",
                     )}
                     onPointerEnter={() => setCursor(index)}
@@ -525,6 +446,87 @@ export function ServiceMapView() {
             </div>
           ) : null}
         </div>
+      </div>
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+        <button
+          type="button"
+          className="flex items-center gap-1 rounded-md px-1.5 py-1 outline-none aria-pressed:bg-accent aria-pressed:text-primary hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+          aria-pressed={kindFilter === "workload"}
+          data-testid="map-kind-workload"
+          onClick={() => setKindFilter((current) => (current === "workload" ? null : "workload"))}
+          title={t("Spotlight the workloads")}
+        >
+          <LegendSwatch kind="workload" />
+          {t("workload")}
+        </button>
+        <button
+          type="button"
+          className="flex items-center gap-1 rounded-md px-1.5 py-1 outline-none aria-pressed:bg-accent aria-pressed:text-primary hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+          aria-pressed={kindFilter === "service"}
+          data-testid="map-kind-service"
+          onClick={() => setKindFilter((current) => (current === "service" ? null : "service"))}
+          title={t("Spotlight the ClusterIP services")}
+        >
+          <LegendSwatch kind="service" />
+          ClusterIP
+        </button>
+        <button
+          type="button"
+          className="flex items-center gap-1 rounded-md px-1.5 py-1 outline-none aria-pressed:bg-accent aria-pressed:text-primary hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+          aria-pressed={kindFilter === "external"}
+          data-testid="map-kind-external"
+          onClick={() => setKindFilter((current) => (current === "external" ? null : "external"))}
+          title={t("Spotlight the external destinations")}
+        >
+          <LegendSwatch kind="external" />
+          {t("external")}
+        </button>
+        {/* A divider, because the swatches before it describe nodes and the
+            samples after it describe the lines between them: two different
+            questions that would otherwise read as one long row. */}
+        <span aria-hidden="true" className="h-3 w-px bg-border" />
+        {/* The edge key. Four inks, in the order a reader meets them: an
+            ordinary hop, the hops of whatever is selected, a retransmit
+            warning, and a call that leaves the cluster. The samples are drawn
+            from the same constants the canvas strokes with, so the legend
+            cannot end up describing a style the map no longer draws. */}
+        <span
+          className="flex items-center gap-2"
+          role="group"
+          aria-label={t("Edge legend")}
+          data-testid="map-edge-legend"
+        >
+          <EdgeSample tone="idle" label={t("call")} />
+          <EdgeSample tone="emphasis" label={t("selected")} />
+          <EdgeSample tone="warn" label={t("retransmit")} />
+          <EdgeSample tone="external" label={t("outside")} />
+        </span>
+        <span className="flex items-center gap-1">
+          <StatusGlyphLegend tone="ok" />
+          {t("all ready")}
+        </span>
+        <span className="flex items-center gap-1">
+          <StatusGlyphLegend tone="warn" />
+          {t("degraded")}
+        </span>
+        <span className="flex items-center gap-1">
+          <StatusGlyphLegend tone="muted" />
+          {t("no replicas")}
+        </span>
+        <span className="flex items-center gap-1">
+          <span className="inline-block h-[2px] w-4 rounded bg-[#f2a65a]" />
+          CPU
+        </span>
+        <span className="text-muted-foreground/70">
+          {t("arrow = direction · width = traffic")}
+        </span>
+        {map.truncated ? <Badge variant="secondary">{t("clipped to 600 nodes")}</Badge> : null}
+        {expandedCronJobs.size > 0 ? (
+          <button type="button" className="rounded px-1 hover:text-foreground"
+            onClick={() => { setExpandedCronJobs(new Set()); close(); }}>
+            {t("Collapse CronJobs")}
+          </button>
+        ) : null}
         {selectedNode ? (
           <span className="flex items-center gap-2 text-[10px]">
             <span className="text-foreground">{nodeLabel(selectedNode)}</span>
@@ -536,7 +538,7 @@ export function ServiceMapView() {
         ) : null}
       </div>
 
-      <div className="min-h-0 flex-1" data-testid="service-map-canvas">
+      <div className="min-h-64 flex-1 md:min-h-0" data-testid="service-map-canvas">
         <ServiceGraph
           nodes={graph.nodes}
           edges={graph.edges}

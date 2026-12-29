@@ -88,60 +88,62 @@ export function Dashboard() {
       <Sidebar />
 
       <div id="app-content" className="flex min-w-0 flex-1 flex-col">
-        <header className="flex h-12 shrink-0 items-center gap-3 border-b bg-card px-3">
-          {/* The brand already lives in the navigation drawer; repeating it
-              here only pushed the useful controls to the right. */}
-          <div className="ml-auto flex items-center gap-2">
-            <Select
-              value={state.tenant}
-              onValueChange={(value) => dashboardStore.setTenantId(value)}
-            >
-              <SelectTrigger
-                size="sm"
-                id="tenant"
-                className="w-36"
-                aria-label={t("Tenant")}
+        <div className="glass-surface shrink-0 rounded-2xl border">
+          <header className="flex min-h-16 shrink-0 flex-wrap items-center justify-between gap-2 px-4 py-2 sm:px-6">
+            <h1 className="text-2xl font-semibold leading-tight tracking-tight">{t(viewLabel(state.view))}</h1>
+            <div className="flex min-w-0 flex-wrap items-center gap-2">
+              {state.view === "servicemap" ? <Toolbar /> : null}
+              <Select
+                value={state.tenant}
+                onValueChange={(value) => dashboardStore.setTenantId(value)}
               >
-                <SelectValue placeholder={t("default")} />
-              </SelectTrigger>
-              <SelectContent>
-                {tenantOptions.map((id) => (
-                  <SelectItem key={id} value={id}>
-                    {id}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-            <span className="font-mono text-[11px] text-muted-foreground" data-testid="build-info">
-              {state.build}
-            </span>
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <Button
-                  variant="ghost"
-                  size="xs"
-                  onClick={() => {
-                    void dashboardStore.reload({ force: true });
-                    void dashboardStore.loadHistogram();
-                  }}
+                <SelectTrigger
+                  size="sm"
+                  id="tenant"
+                  className="w-28 sm:w-36"
+                  aria-label={t("Tenant")}
                 >
-                  <RefreshCw />
-                  {t("Refresh")}
-                </Button>
-              </TooltipTrigger>
-              <TooltipContent>{t("Reload (R)")}</TooltipContent>
-            </Tooltip>
-          </div>
-        </header>
+                  <SelectValue placeholder={t("default")} />
+                </SelectTrigger>
+                <SelectContent>
+                  {tenantOptions.map((id) => (
+                    <SelectItem key={id} value={id}>
+                      {id}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              <span className="hidden font-mono text-xs text-muted-foreground lg:inline" data-testid="build-info">
+                {state.build}
+              </span>
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button
+                    variant="ghost"
+                    size="xs"
+                    onClick={() => {
+                      void dashboardStore.reload({ force: true });
+                      void dashboardStore.loadHistogram();
+                    }}
+                  >
+                    <RefreshCw />
+                    {t("Refresh")}
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent>{t("Reload (R)")}</TooltipContent>
+              </Tooltip>
+            </div>
+          </header>
 
-        {/* The Memory and SQL pages have their own toolbars and time controls,
-            and the service map draws its own legend. Rendering the global
-            filter strip there crowded out the content for no use. */}
-        {state.view !== "memory" && state.view !== "sql" ? <Toolbar /> : null}
-        {state.view !== "memory" && state.view !== "sql" && state.view !== "servicemap" ? (
-          <FilterBar />
-        ) : null}
-        {state.view !== "memory" && state.view !== "sql" ? <TimeBar /> : null}
+          {/* The Memory and SQL pages have their own toolbars and time controls,
+              and the service map draws its own legend. Rendering the global
+              filter strip there crowded out the content for no use. */}
+          {state.view !== "memory" && state.view !== "sql" && state.view !== "servicemap" ? <Toolbar /> : null}
+          {state.view !== "memory" && state.view !== "sql" && state.view !== "servicemap" ? (
+            <FilterBar />
+          ) : null}
+          {state.view !== "memory" && state.view !== "sql" ? <TimeBar /> : null}
+        </div>
         <Banner />
 
         <main
@@ -149,13 +151,9 @@ export function Dashboard() {
           // The skip link points here, so the target has to be focusable; -1
           // keeps it out of the tab order while still letting focus land.
           tabIndex={-1}
-          className="min-h-0 flex-1 overflow-auto px-3 py-2 outline-none"
+          className="min-h-0 flex-1 overflow-auto rounded-2xl px-1 py-3 outline-none"
           data-loading={state.loading ? "1" : undefined}
         >
-          {/* One h1 per page, naming the view that is on screen. The drawer
-              already says which view is active visually, so this heading is
-              for the document outline rather than for the eye. */}
-          <h1 className="sr-only">{t(viewLabel(state.view))}</h1>
           {state.ready ? (
             <ViewSwitch view={state.view} />
           ) : (

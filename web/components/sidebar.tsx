@@ -150,7 +150,11 @@ export function Sidebar() {
   // Read the preference after hydration so the prerendered HTML and the first
   // client render agree; the drawer then settles into the saved width.
   useEffect(() => {
-    setCollapsed(storedCollapsed());
+    const narrow = window.matchMedia("(max-width: 700px)");
+    const sync = () => setCollapsed(narrow.matches || storedCollapsed());
+    sync();
+    narrow.addEventListener("change", sync);
+    return () => narrow.removeEventListener("change", sync);
   }, []);
 
   const toggle = () => {
@@ -172,9 +176,9 @@ export function Sidebar() {
       data-collapsed={collapsed ? "true" : "false"}
       aria-label={t("Application navigation")}
       className={cn(
-        "flex h-full shrink-0 flex-col border-r bg-card",
+        "glass-surface flex h-full shrink-0 flex-col rounded-2xl border",
         "motion-safe:transition-[width] motion-safe:duration-200 motion-safe:ease-out",
-        collapsed ? "w-12" : "w-48",
+        collapsed ? "w-12" : "w-52",
       )}
     >
       <Brand collapsed={collapsed} toggle={toggle} t={t} />
@@ -194,9 +198,9 @@ export function Sidebar() {
                   title={collapsed ? text : undefined}
                   onClick={() => dashboardStore.setView(value)}
                   className={cn(
-                    "flex h-8 w-full items-center gap-2 rounded-md px-2 text-xs outline-none transition-colors",
+                    "flex h-9 w-full items-center gap-2.5 rounded-lg px-3 text-sm outline-none transition-colors",
                     "hover:bg-secondary/70 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/70",
-                    "text-muted-foreground data-[state=active]:bg-secondary data-[state=active]:text-foreground",
+                    "text-muted-foreground data-[state=active]:bg-primary/12 data-[state=active]:text-primary",
                     collapsed && "justify-center px-0",
                   )}
                 >

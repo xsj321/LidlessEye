@@ -125,8 +125,8 @@ function Brush({
     : "";
 
   return (
-    <div className="space-y-0.5 brush">
-      <div className="flex items-center gap-2">
+    <div className="brush space-y-1 rounded-xl border bg-background/30 px-2 py-1.5">
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
         <span className="brush-label text-[11px] font-medium text-foreground">{label}</span>
         <span className="font-mono text-[11px] text-foreground/80" data-testid="brush-range">
           {ready ? selectionText(shown) : "–"}
@@ -141,7 +141,7 @@ function Brush({
         {/* Fixed slot: the readout must not shove the controls sideways as the
             pointer crosses buckets. */}
         <span
-          className="min-w-[9.5rem] text-right font-mono text-[11px] text-foreground/70 tabular-nums"
+          className="text-right font-mono text-[11px] text-foreground/70 tabular-nums lg:min-w-[9.5rem]"
           data-testid="brush-hover"
           aria-live="off"
         >
@@ -177,7 +177,7 @@ function Brush({
           {t("Full")}
         </Button>
       </div>
-      <canvas ref={canvasRef} className="time-brush" height={68} />
+      <canvas ref={canvasRef} className="time-brush rounded-md" height={68} />
     </div>
   );
 }
@@ -336,7 +336,7 @@ export function TimeBar() {
       : "";
 
   return (
-    <div className="space-y-1.5 border-b px-3 py-2" data-testid="time-bar">
+    <div className="space-y-1.5 border-t px-4 py-2 sm:px-6" data-testid="time-bar">
       <div className="flex flex-wrap items-center gap-2">
         <ToggleGroup
           id="range-mode"

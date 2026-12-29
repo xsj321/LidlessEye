@@ -129,7 +129,7 @@ export const NodeCard = memo(function NodeCard({
       onPointerEnter={() => onHover?.(node.id)}
       onPointerLeave={() => onHover?.(null)}
       className={cn(
-        "absolute select-none flex-row items-stretch gap-0 overflow-hidden rounded-md border py-0 px-0",
+        "absolute select-none flex-row items-stretch gap-0 overflow-hidden rounded-xl border py-0 px-0",
         "shadow-sm transition-[border-color,box-shadow,opacity] duration-150",
         // Focus is drawn on the card, not on the invisible button: the ring
         // must trace the card a sighted keyboard user is actually looking at.
@@ -138,7 +138,7 @@ export const NodeCard = memo(function NodeCard({
         // lines are small, and a card that does not come forward reads as
         // unresponsive.
         hovered && !selected && "z-20 border-white/35 shadow-[0_8px_24px_-12px_rgba(0,0,0,0.9)]",
-        matched && !selected && "border-[#6ba7f7]/70 ring-1 ring-[#6ba7f7]/25",
+        matched && !selected && "border-primary/70 ring-1 ring-primary/25",
         selected
           ? "z-20 border-primary/80 shadow-[0_0_0_1px_var(--primary),0_6px_20px_-8px_rgba(0,0,0,0.9)]"
           : "border-white/10",
@@ -149,7 +149,7 @@ export const NodeCard = memo(function NodeCard({
         top: box.y,
         width: box.w,
         height: box.h,
-        backgroundColor: palette.tint,
+        backgroundColor: "var(--card)",
       }}
     >
       {/* A native button stretched over the card, exactly as the neighbour
@@ -180,8 +180,8 @@ export const NodeCard = memo(function NodeCard({
         <div className="min-w-0 flex-1 py-1 leading-tight">
           <div
             className={cn(
-              "truncate font-medium text-card-foreground",
-              compact ? "text-[10px]" : "text-[11px]",
+              "truncate font-semibold text-card-foreground",
+              compact ? "text-[11px]" : "text-xs",
             )}
           >
             {label}
@@ -199,7 +199,7 @@ export const NodeCard = memo(function NodeCard({
           </div>
           <div
             className={cn(
-              "mt-0.5 truncate font-mono text-foreground/55",
+              "mt-0.5 truncate font-mono text-muted-foreground",
               compact ? "text-[8.5px]" : "text-[9px]",
             )}
           >
