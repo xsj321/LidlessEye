@@ -71,7 +71,7 @@ export function TimeRangePicker() {
         data-testid="relative-range"
         aria-label={t("Range")}
         title={t("Choose a relative time range")}
-        className="h-9! w-40! px-3! text-sm!"
+        className="dashboard-headbar-range h-9! w-40 px-3! text-sm!"
       >
         <Clock3 />
         <span className="min-w-0 truncate">{display}</span>

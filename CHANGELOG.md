@@ -1,3 +1,9 @@
+## [0.5.26] - 2026-12-31
+
+### Dashboard
+
+- Give every view a full-width, single-row headbar aligned with the content below it. Compact controls and horizontal scrolling keep the toolbar usable on narrower screens.
+
 ## [0.5.25] - 2026-12-31
 
 ### Changed

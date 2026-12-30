@@ -96,44 +96,48 @@ export function Dashboard() {
 
       <div id="app-content" className="flex min-w-0 flex-1 flex-col">
         <div className="shrink-0">
-          <header className="flex min-h-16 flex-wrap items-center justify-between gap-2 px-2 pb-3 pt-1 sm:px-4">
-            <h1 className="text-[1.75rem] font-semibold leading-tight tracking-[-0.045em]">{t(viewLabel(state.view))}</h1>
-            <div className="glass-surface glass-island dashboard-headbar flex min-w-0 flex-wrap items-center gap-2 border px-2.5 py-1.5">
-              <div ref={setHeaderControls} className="contents" />
-              {state.view !== "sql" && (
-                <>
-                  <GlassSwitch
-                    size="sm"
-                    label={t("Auto refresh")}
-                    labelSide="left"
-                    checked={state.auto}
-                    onChange={(checked) => dashboardStore.setAuto(checked)}
-                  />
-                  <GlassButton
-                    material="tinted"
-                    size="sm"
-                    className="size-9! px-0! text-foreground"
-                    aria-label={t("Refresh")}
-                    title={t("Refresh")}
-                    icon={<RefreshCw className={state.loading ? "motion-safe:animate-spin" : undefined} />}
-                    onClick={() => {
-                      void dashboardStore.reload({ force: true });
-                      void dashboardStore.loadHistogram();
-                    }}
-                  />
-                </>
-              )}
-              <GlassSelect
-                label={t("Tenant")}
-                value={state.tenant}
-                options={tenantOptions.map((id) => ({ value: id, label: id }))}
-                onValueChange={(id) => { if (id) dashboardStore.setTenantId(id); }}
-                className="w-28 max-w-full sm:w-36 [&>:first-child]:sr-only"
-                tempo="quick"
-              />
-              <span className="hidden font-mono text-xs text-muted-foreground lg:inline" data-testid="build-info">
-                {state.build}
-              </span>
+          <header className="grid gap-2 pb-3 pt-1">
+            <h1 className="px-2 text-[1.75rem] font-semibold leading-tight tracking-[-0.045em] sm:px-4">{t(viewLabel(state.view))}</h1>
+            <div className="glass-surface glass-island dashboard-headbar min-w-0 border">
+              <div className="dashboard-headbar-controls flex items-center gap-2 overflow-x-auto whitespace-nowrap px-2.5 py-1.5">
+                <div ref={setHeaderControls} className="contents" />
+                {state.view !== "sql" && (
+                  <>
+                    <div className="dashboard-headbar-auto shrink-0" title={t("Auto refresh")}>
+                      <GlassSwitch
+                        size="sm"
+                        label={t("Auto refresh")}
+                        labelSide="left"
+                        checked={state.auto}
+                        onChange={(checked) => dashboardStore.setAuto(checked)}
+                      />
+                    </div>
+                    <GlassButton
+                      material="tinted"
+                      size="sm"
+                      className="size-9! px-0! text-foreground"
+                      aria-label={t("Refresh")}
+                      title={t("Refresh")}
+                      icon={<RefreshCw className={state.loading ? "motion-safe:animate-spin" : undefined} />}
+                      onClick={() => {
+                        void dashboardStore.reload({ force: true });
+                        void dashboardStore.loadHistogram();
+                      }}
+                    />
+                  </>
+                )}
+                <GlassSelect
+                  label={t("Tenant")}
+                  value={state.tenant}
+                  options={tenantOptions.map((id) => ({ value: id, label: id }))}
+                  onValueChange={(id) => { if (id) dashboardStore.setTenantId(id); }}
+                  className="dashboard-headbar-tenant ml-auto w-36 shrink-0 [&>:first-child]:sr-only"
+                  tempo="quick"
+                />
+                <span className="shrink-0 font-mono text-xs text-muted-foreground" data-testid="build-info">
+                  {state.build}
+                </span>
+              </div>
             </div>
           </header>
 

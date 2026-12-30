@@ -588,13 +588,13 @@ export function SqlView({ header }: { header: HTMLDivElement | null }) {
   return (
     <div className="flex min-h-full flex-col gap-3 pb-4" data-testid="sql-view">
       {header && createPortal(
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="contents">
           <GlassSelect
             label={t("Range")}
             value={String(minutes)}
             options={RANGES.map((range) => ({ value: String(range.minutes), label: t(range.label) }))}
             onValueChange={(value) => { if (value) setMinutes(Number(value)); }}
-            className="w-40 max-w-full [&>:first-child]:sr-only"
+            className="dashboard-headbar-range w-40 shrink-0 [&>:first-child]:sr-only"
             tempo="quick"
           />
 

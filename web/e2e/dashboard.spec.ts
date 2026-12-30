@@ -1355,6 +1355,7 @@ test.describe("overview", () => {
 });
 
 test("keeps the headbar stable while editing an absolute range", async ({ page }) => {
+  await page.setViewportSize({ width: 1158, height: 947 });
   await mockApi(page);
   await page.goto("/#/overview?type=cpu&range=1h&tenant=default");
   const header = page.locator(".dashboard-headbar");
@@ -1369,4 +1370,28 @@ test("keeps the headbar stable while editing an absolute range", async ({ page }
   expect(await header.boundingBox()).toEqual(initial);
   await page.locator("#abs-apply").click();
   await expect(page.locator("#abs-from")).toBeHidden();
+});
+
+test("aligns the single-row headbar across dashboard views", async ({ page }) => {
+  await page.setViewportSize({ width: 1158, height: 947 });
+  await mockApi(page);
+  await page.goto("/#/compare?type=cpu&range=1h&tenant=default");
+  const header = page.locator(".dashboard-headbar");
+  const controls = header.locator(".dashboard-headbar-controls");
+  await expect(header.locator("#relative-range")).toBeVisible();
+  const initial = await header.boundingBox();
+  const shelf = await page.locator(".glass-filter-shelf").boundingBox();
+  expect(initial?.x).toBe(shelf?.x);
+  expect(initial?.width).toBe(shelf?.width);
+  for (const view of ["compare", "overview", "servicemap", "sql", "flamegraph", "top", "timeseries", "memory", "labels"]) {
+    await page.locator(`#tabs [data-view="${view}"]`).click();
+    await expect(header.locator(view === "sql" ? '[data-testid="sql-live"]' : "#relative-range")).toBeVisible();
+    expect(await header.boundingBox()).toEqual(initial);
+    const widths = await controls.evaluate((row) => ({ scroll: row.scrollWidth, visible: row.clientWidth }));
+    expect(widths.scroll, view).toBeLessThanOrEqual(widths.visible + 1);
+    const tenant = await header.getByRole("combobox", { name: "Tenant" }).boundingBox();
+    const refresh = await header.getByRole("button", { name: "Refresh", exact: true }).boundingBox();
+    expect(tenant?.x).toBeGreaterThan(refresh?.x ?? 0);
+    expect(Math.abs((tenant!.y + tenant!.height / 2) - (refresh!.y + refresh!.height / 2))).toBeLessThan(1);
+  }
 });

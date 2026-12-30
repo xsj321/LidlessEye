@@ -772,11 +772,52 @@ g[data-node]:hover .d3-card {
 }
 
 /* Align the shared headbar selectors and the time mode control. */
+.dashboard-headbar {
+  container: dashboard-headbar / inline-size;
+}
+
+.dashboard-headbar-range > span {
+  min-width: 0;
+}
+
 .dashboard-headbar [data-slot="select-trigger"],
 .dashboard-headbar [role="combobox"],
-#range-mode {
+.dashboard-headbar :is(#range-mode, #map-metric) {
   height: 36px;
   min-height: 36px;
+}
+
+@container dashboard-headbar (width < 68rem) {
+  .dashboard-headbar-controls {
+    gap: 0.375rem;
+  }
+
+  .dashboard-headbar :is(#range-mode, #map-metric) button {
+    padding-inline: 0.375rem;
+  }
+
+  .dashboard-headbar-range {
+    width: 8rem;
+  }
+
+  .dashboard-headbar-tenant {
+    width: 6.5rem;
+  }
+}
+
+@container dashboard-headbar (width < 62rem) {
+  .dashboard-headbar-controls:has(#map-metric) .dashboard-headbar-chart {
+    width: 36px;
+    padding-inline: 0;
+  }
+
+  .dashboard-headbar-controls:has(#map-metric) :is(.dashboard-headbar-auto label, .dashboard-headbar-chart-label) {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
 }
 
 /* The shared data surfaces transmit the ambient light without blurring rows individually. */

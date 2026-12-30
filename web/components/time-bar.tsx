@@ -412,7 +412,7 @@ export function TimeBar({ header }: { header: HTMLDivElement | null }) {
 
         {state.mode === "relative" ? <TimeRangePicker /> : (
           <GlassPopover key={state.mode} open={dateEditorOpen} onOpenChange={setDateEditorOpen} surface="frosted" tempo="quick">
-            <GlassPopoverTrigger id="date-range-picker" className="h-9! w-40! px-3! text-sm!">
+            <GlassPopoverTrigger id="date-range-picker" className="dashboard-headbar-range h-9! w-40 px-3! text-sm!">
               <CalendarDays />
               <span className="min-w-0 truncate">
                 {t(state.mode === "absolute" ? "Custom range" : "Point in time")}
@@ -468,11 +468,11 @@ export function TimeBar({ header }: { header: HTMLDivElement | null }) {
           icon={<ChartNoAxesCombined />}
           iconPosition="start"
           className={cn(
-            "glass-raised",
+            "dashboard-headbar-chart glass-raised h-9!",
             collapsed ? "bg-(--glass-control-fill) text-foreground" : "bg-(--glass-raised-fill) text-foreground",
           )}
         >
-          <span className="inline-flex items-center gap-1.5">
+          <span className="dashboard-headbar-chart-label inline-flex items-center gap-1.5">
             {t(collapsed ? "Show chart" : "Hide chart")}
             {collapsed ? <ChevronDown className="size-3" /> : <ChevronUp className="size-3" />}
           </span>
