@@ -27,6 +27,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Maximize2, Minus, Plus, RotateCcw, X } from "lucide-react";
 
+import { GlassButtonGroup, GlassButtonGroupItem, GlassButtonGroupSeparator } from "@/components/liquid-glass/glass-button-group";
 import { Button } from "@/components/ui/button";
 import { useT } from "@/lib/i18n";
 import { useSettings } from "@/lib/settings";
@@ -576,30 +577,32 @@ export function ServiceGraph({
         </div>
       ) : null}
 
-      <div
+      <GlassButtonGroup
         data-map-controls
-        className="absolute right-2 top-2 z-20 flex items-center gap-0.5 glass-surface rounded-lg border p-0.5"
+        size="sm"
+        material="clear"
+        surface="liquid"
+        tint={0.28}
+        aria-label={t("Map controls")}
+        className="absolute right-3 top-3 z-20"
       >
-        <Button
-          variant="ghost"
-          size="xs"
+        <GlassButtonGroupItem
+          className="px-0"
           aria-label={t("Zoom in")}
           onClick={() => zoomBy(ZOOM.step)}
         >
           <Plus />
-        </Button>
-        <Button
-          variant="ghost"
-          size="xs"
+        </GlassButtonGroupItem>
+        <GlassButtonGroupItem
+          className="px-0"
           aria-label={t("Zoom out")}
           onClick={() => zoomBy(1 / ZOOM.step)}
         >
           <Minus />
-        </Button>
-        <span aria-hidden="true" className="mx-0.5 h-4 w-px bg-border" />
-        <Button
-          variant="ghost"
-          size="xs"
+        </GlassButtonGroupItem>
+        <GlassButtonGroupSeparator />
+        <GlassButtonGroupItem
+          className="px-0"
           aria-label={t("Fit to view")}
           title={t("Fit the whole drawing in")}
           data-testid="map-fit"
@@ -609,18 +612,17 @@ export function ServiceGraph({
           }}
         >
           <Maximize2 />
-        </Button>
-        <Button
-          variant="ghost"
-          size="xs"
+        </GlassButtonGroupItem>
+        <GlassButtonGroupItem
+          className="px-0"
           data-testid="map-reset"
           aria-label={t("Reset the view")}
           title={t("Reset: clear the selection, the search and the focus")}
           onClick={reset}
         >
           <RotateCcw />
-        </Button>
-      </div>
+        </GlassButtonGroupItem>
+      </GlassButtonGroup>
 
       {/* Focus is switched on from the node panel, which is open exactly when
           a node is selected — the panel covers this corner of the map, so a

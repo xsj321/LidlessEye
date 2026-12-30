@@ -4,7 +4,7 @@ import { useMemo, useState } from "react";
 import { ArrowDown, ArrowUp, ArrowUpDown, Search } from "lucide-react";
 
 import { EmptyState } from "@/components/empty-state";
-import { Input } from "@/components/ui/input";
+import { GlassInput } from "@/components/liquid-glass/glass-input";
 import { QueryProgress } from "@/components/ui/query-progress";
 import {
   Table,
@@ -44,8 +44,8 @@ function SortHeader({
         type="button"
         onClick={() => onSort(sortKey)}
         className={cn(
-          "inline-flex items-center gap-1 rounded-sm px-1 py-0.5 transition-colors hover:text-foreground",
-          isActive ? "text-foreground" : "text-muted-foreground",
+          "inline-flex items-center gap-1 rounded-full px-2 py-1 glass-hoverable transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring",
+          isActive ? "bg-primary/12 text-primary" : "text-muted-foreground",
         )}
       >
         {label}
@@ -130,19 +130,19 @@ function TopTable({
     payload.total_value || items.reduce((acc, row) => acc + (row.self_value ?? 0), 0) || 1;
 
   return (
-    <div className="space-y-2">
-      <div className="flex flex-wrap items-center gap-2">
-        <div className="relative">
-          <Search className="pointer-events-none absolute top-1/2 left-2 size-3.5 -translate-y-1/2 text-muted-foreground" />
-          <Input
-            type="search"
-            placeholder="Filter functions…"
-            aria-label="Filter functions"
-            value={filter}
-            onChange={(event) => setFilter(event.target.value)}
-            className="h-7 w-64 pl-7 text-xs"
-          />
-        </div>
+    <div className="flex h-full min-h-0 flex-col gap-2">
+      <div className="glass-surface glass-feature-toolbar flex shrink-0 flex-wrap items-center gap-2 border px-3 py-2">
+        <GlassInput
+          size="sm"
+          type="search"
+          start={<Search />}
+          placeholder="Filter functions…"
+          aria-label="Filter functions"
+          value={filter}
+          onValueChange={setFilter}
+          material="tinted"
+          className="glass-raised glass-field-raised w-full max-w-64 bg-(--glass-field-fill) text-foreground"
+        />
         <span className="text-[11px] text-muted-foreground" data-testid="top-count">
           {rows.length} of {items.length} functions
         </span>
@@ -150,13 +150,16 @@ function TopTable({
         <span className="text-[11px] text-faint">Click a column header to sort.</span>
       </div>
 
-      <div className="rounded-lg border tbl-wrap">
-        <Table>
-          <TableHeader>
+      <Table
+        className="min-w-[600px] table-fixed border-separate border-spacing-0"
+        containerClassName="min-h-32 flex-1 overflow-auto [&_td]:border-b [&_td]:border-border/65 [&_tbody_tr:last-child_td]:border-b-0"
+        scrollLabel="Top functions table"
+      >
+          <TableHeader className="glass-pinned-header sticky top-0 z-10">
             <TableRow>
-              <SortHeader label="Function" sortKey="name" active={sortKey} ascending={ascending} onSort={onSort} />
+              <SortHeader label="Function" sortKey="name" active={sortKey} ascending={ascending} onSort={onSort} className="w-[43%]" />
               <SortHeader label="Self" sortKey="self_value" active={sortKey} ascending={ascending} onSort={onSort} className="text-right" />
-              <TableHead className="w-[22%]" aria-label="Share of the hottest function" />
+              <TableHead className="w-[19%]" aria-label="Share of the hottest function" />
               <SortHeader label="Total" sortKey="total_value" active={sortKey} ascending={ascending} onSort={onSort} className="text-right" />
               <TableHead className="text-right">Total %</TableHead>
             </TableRow>
@@ -170,36 +173,35 @@ function TopTable({
               return (
                 <TableRow key={`${row.name}-${location}`}>
                   <TableCell className="max-w-0">
-                    <div className="truncate font-mono text-xs" title={location || row.name}>
+                    <div className="truncate font-mono text-[13px] font-medium" title={row.name}>
                       {row.name}
                     </div>
                     {location ? (
-                      <div className="truncate text-[11px] text-muted-foreground">{location}</div>
+                      <div className="truncate text-xs text-muted-foreground" title={location}>{location}</div>
                     ) : null}
                   </TableCell>
-                  <TableCell className="text-right font-mono text-xs whitespace-nowrap">
+                  <TableCell className="text-right font-mono text-[13px] tabular-nums whitespace-nowrap">
                     {formatValue(row.self_value, payload.unit)}
                   </TableCell>
                   <TableCell>
-                    <div className="h-2 w-full overflow-hidden rounded-sm bg-secondary">
-                      <div
-                        className="h-full rounded-sm bg-primary/70"
+                    <div className="glass-meter h-1.5 w-full overflow-hidden rounded-full">
+                      <span
+                        className="block h-full rounded-full"
                         style={{ width: `${width}%` }}
                       />
                     </div>
                   </TableCell>
-                  <TableCell className="text-right font-mono text-xs whitespace-nowrap">
+                  <TableCell className="text-right font-mono text-[13px] tabular-nums whitespace-nowrap">
                     {formatValue(row.total_value, payload.unit)}
                   </TableCell>
-                  <TableCell className="text-right font-mono text-xs whitespace-nowrap text-muted-foreground">
+                  <TableCell className="text-right font-mono text-[13px] tabular-nums whitespace-nowrap text-muted-foreground">
                     {formatPercent((row.total_value ?? 0) / total)}
                   </TableCell>
                 </TableRow>
               );
             })}
           </TableBody>
-        </Table>
-      </div>
+      </Table>
     </div>
   );
 }

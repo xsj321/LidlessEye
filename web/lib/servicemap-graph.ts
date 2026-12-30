@@ -578,7 +578,7 @@ export function searchNodes(
  */
 export const EDGE_STYLE = {
   idle: "#656972",
-  emphasis: "#f2a65a",
+  emphasis: "var(--primary)",
   warn: "#e05c5c",
   external: "#8d94a8",
   /** Label pill: a near-black plate, not a card surface, so a number reads

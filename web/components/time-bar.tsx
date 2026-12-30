@@ -1,11 +1,16 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { ChartNoAxesCombined, ChevronDown, ChevronUp, ZoomIn, ZoomOut } from "lucide-react";
+import { CalendarDays, ChartNoAxesCombined, ChevronDown, ChevronUp, ZoomIn, ZoomOut } from "lucide-react";
 
 import { TimeRangePicker } from "@/components/time-range-picker";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { GlassButton } from "@/components/liquid-glass/glass-button";
+import { GlassButtonGroup, GlassButtonGroupItem, GlassButtonGroupSeparator } from "@/components/liquid-glass/glass-button-group";
+import { GlassDateReel } from "@/components/liquid-glass/glass-date-reel";
+import { GlassPopover, GlassPopoverContent, GlassPopoverTrigger } from "@/components/liquid-glass/glass-popover";
+import { GlassLens } from "@/components/liquid-glass/glass-lens";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { domainText, selectionText, TimeBrush } from "@/lib/canvas/timebrush";
 import type { BrushHover } from "@/lib/canvas/timebrush";
@@ -82,7 +87,13 @@ function Brush({
       onHover: setHover,
     });
     brushRef.current = brush;
+    const appearance = new MutationObserver(() => brush.draw());
+    appearance.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["class", "data-glass-palette"],
+    });
     return () => {
+      appearance.disconnect();
       brush.destroy();
       brushRef.current = null;
     };
@@ -125,14 +136,14 @@ function Brush({
     : "";
 
   return (
-    <div className="brush space-y-1 rounded-xl border bg-background/30 px-2 py-1.5">
+    <div className="brush glass-surface glass-brush space-y-2 border p-2">
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-        <span className="brush-label text-[11px] font-medium text-foreground">{label}</span>
-        <span className="font-mono text-[11px] text-foreground/80" data-testid="brush-range">
+        <span className="brush-label text-xs font-semibold text-foreground">{label}</span>
+        <span className="glass-control rounded-full border px-2 py-0.5 font-mono text-xs text-foreground" data-testid="brush-range">
           {ready ? selectionText(shown) : "–"}
         </span>
         <span
-          className="font-mono text-[11px] text-muted-foreground"
+          className="font-mono text-xs text-muted-foreground"
           data-role="domain"
         >
           {ready ? domainText(domain) : ""}
@@ -141,43 +152,35 @@ function Brush({
         {/* Fixed slot: the readout must not shove the controls sideways as the
             pointer crosses buckets. */}
         <span
-          className="text-right font-mono text-[11px] text-foreground/70 tabular-nums lg:min-w-[9.5rem]"
+          className="text-right font-mono text-xs text-muted-foreground tabular-nums lg:min-w-[9.5rem]"
           data-testid="brush-hover"
           aria-live="off"
         >
           {hoverText}
         </span>
-        <Button
-          variant="ghost"
-          size="icon-xs"
-          className="brush-zoom"
-          aria-label={t("Zoom the window out")}
-          title={t("Zoom the window out")}
-          onClick={() => zoom(2)}
+        <GlassButtonGroup
+          size="sm"
+          material="clear"
+          surface="liquid"
+          tint={0.48}
+          className="glass-raised ml-auto bg-(--glass-control-fill) text-foreground [--glass-tint:var(--material-base)]"
+          aria-label={label}
         >
-          <ZoomOut />
-        </Button>
-        <Button
-          variant="ghost"
-          size="icon-xs"
-          className="brush-zoom"
-          aria-label={t("Zoom the window in")}
-          title={t("Zoom the window in")}
-          onClick={() => zoom(0.5)}
-        >
-          <ZoomIn />
-        </Button>
-        <Button
-          variant="ghost"
-          size="xs"
-          className="brush-action"
-          title={t("Reset this window to the whole range")}
-          onClick={() => onCommit(domain.from, domain.until)}
-        >
-          {t("Full")}
-        </Button>
+          <GlassButtonGroupItem aria-label={t("Zoom the window out")} title={t("Zoom the window out")} onClick={() => zoom(2)}>
+            <ZoomOut />
+          </GlassButtonGroupItem>
+          <GlassButtonGroupItem aria-label={t("Zoom the window in")} title={t("Zoom the window in")} onClick={() => zoom(0.5)}>
+            <ZoomIn />
+          </GlassButtonGroupItem>
+          <GlassButtonGroupSeparator />
+          <GlassButtonGroupItem title={t("Reset this window to the whole range")} onClick={() => onCommit(domain.from, domain.until)}>
+            {t("Full")}
+          </GlassButtonGroupItem>
+        </GlassButtonGroup>
       </div>
-      <canvas ref={canvasRef} className="time-brush rounded-md" height={68} />
+      <div className="glass-brush-plot overflow-hidden rounded-xl">
+        <canvas ref={canvasRef} className="time-brush" height={68} />
+      </div>
     </div>
   );
 }
@@ -189,20 +192,55 @@ function Brush({
  * before the moment you name, so that the readers' buffering cannot make the
  * same moment look different on two pages.
  */
+function DateReelButton({
+  value,
+  onChange,
+  label,
+}: {
+  value: string;
+  onChange: (value: string) => void;
+  label: string;
+}) {
+  return (
+    <GlassPopover surface="frosted" tempo="quick">
+      <GlassPopoverTrigger aria-label={label} title={label} className="size-8! px-0!">
+        <CalendarDays />
+      </GlassPopoverTrigger>
+      <GlassPopoverContent over="edge" align="start" className="w-fit max-w-[calc(100vw-1rem)] overflow-x-auto">
+        <GlassDateReel
+          aria-label={label}
+          value={value ? value.slice(0, 16) : null}
+          onValueChange={(next) => { if (next) onChange(next); }}
+          hourCycle={24}
+          intro={false}
+        />
+      </GlassPopoverContent>
+    </GlassPopover>
+  );
+}
+
 function InstantInput({ domain, t }: { domain: Window; t: (key: string) => string }) {
   const at = domain.until;
   return (
     <div className="flex items-center gap-1.5" id="instant-range" data-testid="instant-range">
-      <input
+      <Input
         type="datetime-local"
         step="1"
-        className="h-7 rounded-md border border-input bg-transparent px-2 text-xs"
+        className="h-8 w-auto px-2 text-xs"
         value={toLocalInput(at)}
         onChange={(event) => {
           const next = fromLocalInput(event.target.value);
           if (next) dashboardStore.setInstant(next);
         }}
         aria-label={t("Point in time")}
+      />
+      <DateReelButton
+        label={t("Choose snapshot time")}
+        value={toLocalInput(at)}
+        onChange={(value) => {
+          const next = fromLocalInput(value);
+          if (next !== null) dashboardStore.setInstant(next);
+        }}
       />
       <span className="text-[11px] text-muted-foreground">{t("snapshot of the minute before")}</span>
     </div>
@@ -237,7 +275,7 @@ function AbsoluteRangeInputs({
   };
 
   return (
-    <div className="flex items-center gap-1.5" id="abs-range" data-testid="absolute-range">
+    <div className="flex flex-wrap items-center gap-1.5" id="abs-range" data-testid="absolute-range">
       <label className="flex items-center gap-1">
         <span className="text-[11px] text-muted-foreground">{t("From")}</span>
         <Input
@@ -253,6 +291,7 @@ function AbsoluteRangeInputs({
           aria-label={t("Absolute range start")}
         />
       </label>
+      <DateReelButton label={t("Choose range start")} value={from} onChange={setFrom} />
       <span className="text-muted-foreground">→</span>
       <label className="flex items-center gap-1">
         <span className="text-[11px] text-muted-foreground">{t("To")}</span>
@@ -269,6 +308,7 @@ function AbsoluteRangeInputs({
           aria-label={t("Absolute range end")}
         />
       </label>
+      <DateReelButton label={t("Choose range end")} value={until} onChange={setUntil} />
       <Button variant="outline" size="xs" id="abs-apply" onClick={apply}>
         {t("Apply")}
       </Button>
@@ -336,13 +376,14 @@ export function TimeBar() {
       : "";
 
   return (
-    <div className="space-y-1.5 border-t px-4 py-2 sm:px-6" data-testid="time-bar">
-      <div className="flex flex-wrap items-center gap-2">
+    <div className="space-y-1.5" data-testid="time-bar">
+      <div className="glass-surface glass-island glass-timeline-controls flex flex-wrap items-center gap-2 border px-3 py-2">
         <ToggleGroup
           id="range-mode"
           type="single"
           size="sm"
-          variant="outline"
+          className="glass-segment-track relative isolate rounded-full border p-0.5"
+          data-glass-host=""
           value={state.mode}
           onValueChange={(value) => {
             if (value === "relative" || value === "absolute") dashboardStore.setMode(value);
@@ -352,15 +393,16 @@ export function TimeBar() {
           }}
           aria-label={t("How the time range is chosen")}
         >
-          <ToggleGroupItem value="relative" data-mode="relative" className="h-7 px-2 text-xs">
+          <GlassLens value={state.mode} />
+          <TimeSegment value="relative" data-mode="relative" selected={state.mode === "relative"}>
             {t("Relative")}
-          </ToggleGroupItem>
-          <ToggleGroupItem value="absolute" data-mode="absolute" className="h-7 px-2 text-xs">
+          </TimeSegment>
+          <TimeSegment value="absolute" data-mode="absolute" selected={state.mode === "absolute"}>
             {t("Absolute")}
-          </ToggleGroupItem>
-          <ToggleGroupItem value="instant" data-mode="instant" className="h-7 px-2 text-xs">
+          </TimeSegment>
+          <TimeSegment value="instant" data-mode="instant" selected={state.mode === "instant"}>
             {t("Point in time")}
-          </ToggleGroupItem>
+          </TimeSegment>
         </ToggleGroup>
 
         {/* The relative picker sits right next to the mode switch; both answer
@@ -384,21 +426,23 @@ export function TimeBar() {
             data-testid="map-metric"
             type="single"
             size="sm"
-            variant="outline"
+            className="glass-segment-track relative isolate rounded-full border p-0.5"
+            data-glass-host=""
             value={state.mapMetric}
             onValueChange={(value) => {
               if (value) dashboardStore.setMapMetric(value as MapMetric);
             }}
             aria-label={t("What the time chart counts")}
           >
+            <GlassLens value={state.mapMetric} />
             {MAP_METRICS.map((metric) => (
-              <ToggleGroupItem
+              <TimeSegment
                 key={metric.value}
                 value={metric.value}
-                className="h-7 px-2 text-xs"
+                selected={state.mapMetric === metric.value}
               >
                 {t(metric.label)}
-              </ToggleGroupItem>
+              </TimeSegment>
             ))}
           </ToggleGroup>
         ) : null}
@@ -417,21 +461,27 @@ export function TimeBar() {
           </Button>
         ) : null}
 
-        <Button
-          variant="ghost"
-          size="xs"
+        <GlassButton
+          size="sm"
+          material="tinted"
           id="histogram-toggle"
           data-testid="histogram-toggle"
           aria-expanded={!collapsed}
           aria-controls="time-histogram"
           title={t(collapsed ? "Show the histogram" : "Hide the histogram")}
           onClick={toggle}
-          className="gap-1 text-muted-foreground"
+          icon={<ChartNoAxesCombined />}
+          iconPosition="start"
+          className={cn(
+            "glass-raised",
+            collapsed ? "bg-(--glass-control-fill) text-foreground" : "bg-(--glass-raised-fill) text-foreground",
+          )}
         >
-          {collapsed ? <ChevronDown /> : <ChevronUp />}
-          <ChartNoAxesCombined />
-          {t(collapsed ? "Show chart" : "Hide chart")}
-        </Button>
+          <span className="inline-flex items-center gap-1.5">
+            {t(collapsed ? "Show chart" : "Hide chart")}
+            {collapsed ? <ChevronDown className="size-3" /> : <ChevronUp className="size-3" />}
+          </span>
+        </GlassButton>
       </div>
 
       {/* A zero-height grid row keeps both brushes mounted: the canvas keeps
@@ -446,7 +496,7 @@ export function TimeBar() {
           collapsed ? "grid-rows-[0fr] opacity-0" : "grid-rows-[1fr] opacity-100",
         )}
       >
-        <div className="min-h-0 overflow-hidden">
+        <div inert={collapsed} className="min-h-0 overflow-hidden">
           {state.view === "compare" ? (
             <div className="grid gap-1.5 pt-1">
               {/* One host per brush: a brush paints into its own canvas, so two
@@ -500,5 +550,27 @@ export function TimeBar() {
         </div>
       </div>
     </div>
+  );
+}
+
+function TimeSegment({
+  selected,
+  children,
+  ...props
+}: React.ComponentProps<typeof ToggleGroupItem> & { selected: boolean }) {
+  return (
+    <ToggleGroupItem
+      {...props}
+      className="relative h-7 rounded-full px-2.5 text-xs data-[spacing=0]:rounded-full data-[state=on]:bg-transparent data-[state=on]:text-primary [[data-glass-traveling]_&]:text-foreground"
+    >
+      {selected && (
+        <span
+          aria-hidden
+          data-glass-highlight
+          className="pointer-events-none absolute inset-0 rounded-full bg-[color-mix(in_srgb,var(--primary)_22%,var(--card))] [[data-glass-moving]_&]:opacity-0"
+        />
+      )}
+      <span className="relative z-20">{children}</span>
+    </ToggleGroupItem>
   );
 }

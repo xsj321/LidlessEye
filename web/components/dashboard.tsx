@@ -7,16 +7,11 @@ import { FilterBar } from "@/components/filter-bar";
 import { NAV, Sidebar } from "@/components/sidebar";
 import { TimeBar } from "@/components/time-bar";
 import { Toolbar } from "@/components/toolbar";
-import { Button } from "@/components/ui/button";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
+import { GlassActionButton } from "@/components/liquid-glass/glass-action-button";
+import { GlassTabBar } from "@/components/liquid-glass/glass-tab-bar";
+import { sweepPage } from "@/components/liquid-glass/glass-sweep";
+import { GlassSelect } from "@/components/liquid-glass/glass-select";
 import { QueryProgress } from "@/components/ui/query-progress";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { FlamegraphView } from "@/components/views/flamegraph-view";
 import { LabelsView } from "@/components/views/labels-view";
 import { MemoryView } from "@/components/views/memory-view";
@@ -74,6 +69,12 @@ export function Dashboard() {
     ? state.tenants
     : [state.tenant || "default"];
 
+  const shortcuts = NAV.slice(0, 4).map(({ value, label, icon: Icon }) => ({
+    value,
+    label: t(value === "servicemap" ? "Map" : label),
+    icon: <Icon />,
+  }));
+
   return (
     <div id="app-shell">
       {/* Keyboard users land here first: the drawer holds seven buttons before
@@ -88,61 +89,54 @@ export function Dashboard() {
       <Sidebar />
 
       <div id="app-content" className="flex min-w-0 flex-1 flex-col">
-        <div className="glass-surface shrink-0 rounded-2xl border">
-          <header className="flex min-h-16 shrink-0 flex-wrap items-center justify-between gap-2 px-4 py-2 sm:px-6">
-            <h1 className="text-2xl font-semibold leading-tight tracking-tight">{t(viewLabel(state.view))}</h1>
-            <div className="flex min-w-0 flex-wrap items-center gap-2">
+        <div className="shrink-0">
+          <header className="flex min-h-16 flex-wrap items-center justify-between gap-2 px-2 pb-3 pt-1 sm:px-4">
+            <h1 className="text-[1.75rem] font-semibold leading-tight tracking-[-0.045em]">{t(viewLabel(state.view))}</h1>
+            <div className="glass-surface glass-island flex min-w-0 flex-wrap items-center gap-2 border px-2.5 py-1.5">
               {state.view === "servicemap" ? <Toolbar /> : null}
-              <Select
+              <GlassSelect
+                label={t("Tenant")}
                 value={state.tenant}
-                onValueChange={(value) => dashboardStore.setTenantId(value)}
-              >
-                <SelectTrigger
-                  size="sm"
-                  id="tenant"
-                  className="w-28 sm:w-36"
-                  aria-label={t("Tenant")}
-                >
-                  <SelectValue placeholder={t("default")} />
-                </SelectTrigger>
-                <SelectContent>
-                  {tenantOptions.map((id) => (
-                    <SelectItem key={id} value={id}>
-                      {id}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+                options={tenantOptions.map((id) => ({ value: id, label: id }))}
+                onValueChange={(id) => { if (id) dashboardStore.setTenantId(id); }}
+                className="w-28 max-w-full sm:w-36 [&>:first-child]:sr-only"
+                tempo="quick"
+              />
               <span className="hidden font-mono text-xs text-muted-foreground lg:inline" data-testid="build-info">
                 {state.build}
               </span>
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <Button
-                    variant="ghost"
-                    size="xs"
-                    onClick={() => {
-                      void dashboardStore.reload({ force: true });
-                      void dashboardStore.loadHistogram();
-                    }}
-                  >
-                    <RefreshCw />
-                    {t("Refresh")}
-                  </Button>
-                </TooltipTrigger>
-                <TooltipContent>{t("Reload (R)")}</TooltipContent>
-              </Tooltip>
+              <GlassActionButton
+                material="tinted"
+                size="sm"
+                className="bg-primary text-primary-foreground"
+                icon={<RefreshCw />}
+                pendingLabel={t("Refreshing…")}
+                successLabel={t("Refreshed")}
+                resetAfter={1100}
+                onAction={() => Promise.all([
+                  dashboardStore.reload({ force: true }),
+                  dashboardStore.loadHistogram(),
+                ])}
+              >
+                {t("Refresh")}
+              </GlassActionButton>
             </div>
           </header>
 
           {/* The Memory and SQL pages have their own toolbars and time controls,
               and the service map draws its own legend. Rendering the global
               filter strip there crowded out the content for no use. */}
-          {state.view !== "memory" && state.view !== "sql" && state.view !== "servicemap" ? <Toolbar /> : null}
-          {state.view !== "memory" && state.view !== "sql" && state.view !== "servicemap" ? (
-            <FilterBar />
+          {state.view !== "memory" && state.view !== "sql" ? (
+            <div className="space-y-2">
+              {state.view !== "servicemap" ? (
+                <div className="glass-surface glass-filter-shelf border">
+                  <Toolbar />
+                  <FilterBar />
+                </div>
+              ) : null}
+              <TimeBar />
+            </div>
           ) : null}
-          {state.view !== "memory" && state.view !== "sql" ? <TimeBar /> : null}
         </div>
         <Banner />
 
@@ -160,6 +154,25 @@ export function Dashboard() {
             <QueryProgress height={420} />
           )}
         </main>
+        <div className="flex shrink-0 justify-center pb-1 sm:hidden">
+          <GlassTabBar
+            aria-label={t("Dashboard views")}
+            items={shortcuts}
+            value={state.view}
+            lens="liquid"
+            onValueChange={(view) => {
+              if (view === state.view) return;
+              const change = () => dashboardStore.setView(view);
+              if (!sweepPage({
+                at: { x: window.innerWidth / 2, y: window.innerHeight - 24 },
+                from: "bottom",
+                work: Promise.resolve(),
+                tune: { gather: 0 },
+                change,
+              })) change();
+            }}
+          />
+        </div>
       </div>
     </div>
   );

@@ -14,10 +14,10 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
-  Popover,
-  PopoverContent,
-  PopoverTrigger,
-} from "@/components/ui/popover";
+  GlassPopover,
+  GlassPopoverContent,
+  GlassPopoverTrigger,
+} from "@/components/liquid-glass/glass-popover";
 import { useT } from "@/lib/i18n";
 import { dashboardStore } from "@/lib/store";
 import { RANGES } from "@/lib/time";
@@ -65,22 +65,18 @@ export function TimeRangePicker() {
   };
 
   return (
-    <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger asChild>
-        <Button
-          id="relative-range"
-          data-testid="relative-range"
-          variant="outline"
-          size="sm"
-          className="h-7 gap-1.5 px-2 text-xs"
-          aria-label={t("Range")}
-          title={t("Choose a relative time range")}
-        >
-          <Clock3 className="size-3.5" />
-          <span className="max-w-28 truncate">{display}</span>
-        </Button>
-      </PopoverTrigger>
-      <PopoverContent align="end" className="w-72 p-2.5">
+    <GlassPopover open={open} onOpenChange={setOpen} tempo="quick" surface="frosted">
+      <GlassPopoverTrigger
+        id="relative-range"
+        data-testid="relative-range"
+        aria-label={t("Range")}
+        title={t("Choose a relative time range")}
+        className="h-8! px-3! text-xs!"
+      >
+        <Clock3 />
+        <span className="max-w-36 truncate">{display}</span>
+      </GlassPopoverTrigger>
+      <GlassPopoverContent over="edge" align="start" className="w-72 p-3">
         <div className="space-y-2.5">
           {GROUPS.map((group) => {
             const items = RANGES.filter(([value]) => group.match(value));
@@ -107,7 +103,7 @@ export function TimeRangePicker() {
                           "outline-none focus-visible:ring-2 focus-visible:ring-ring/70",
                           active
                             ? "border-primary bg-primary/10 text-foreground"
-                            : "border-border bg-background text-muted-foreground hover:bg-accent hover:text-foreground",
+                            : "glass-hoverable border-border bg-background text-muted-foreground hover:text-foreground",
                         )}
                       >
                         {chipLabel(value)}
@@ -148,7 +144,7 @@ export function TimeRangePicker() {
             ) : null}
           </div>
         </div>
-      </PopoverContent>
-    </Popover>
+      </GlassPopoverContent>
+    </GlassPopover>
   );
 }

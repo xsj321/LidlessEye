@@ -1,10 +1,11 @@
 "use client";
 
 import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
-import { Coffee, Cpu, Boxes, RefreshCw } from "lucide-react";
+import { Coffee, Cpu, Boxes, RefreshCw, Search } from "lucide-react";
 
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
+import { GlassInput } from "@/components/liquid-glass/glass-input";
+import { GlassButton } from "@/components/liquid-glass/glass-button";
+import { GlassButtonGroup, GlassButtonGroupItem } from "@/components/liquid-glass/glass-button-group";
 import { Switch } from "@/components/ui/switch";
 import {
   Table,
@@ -326,10 +327,9 @@ export function MemoryView() {
             )}
           </p>
         </div>
-        <Button variant="outline" size="sm" onClick={refresh} disabled={loading}>
-          <RefreshCw className="size-3.5" />
+        <GlassButton material="tinted" className="glass-raised bg-(--glass-control-fill) text-foreground" size="sm" icon={<RefreshCw />} iconPosition="start" onClick={refresh} disabled={loading}>
           {loading ? t("Loading") : t("Refresh")}
-        </Button>
+        </GlassButton>
       </div>
 
       {error || toggleError ? (
@@ -360,16 +360,19 @@ export function MemoryView() {
           : ""}
       </p>
 
-      <div className="flex flex-wrap items-center justify-between gap-2">
+      <div className="glass-surface glass-feature-toolbar flex flex-wrap items-center justify-between gap-2 border px-3 py-2">
         <h3 className="text-xs font-medium text-muted-foreground">{t("Profiles (L1)")}</h3>
-        <div className="flex items-center gap-2">
-          <Input
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <GlassInput
+            size="sm"
+            start={<Search />}
+            material="tinted"
             value={query}
-            onChange={(event) => setQuery(event.target.value)}
+            onValueChange={setQuery}
             placeholder={t("Filter workloads…")}
             aria-label={t("Filter workloads")}
             data-testid="memory-search"
-            className="h-7 w-52 text-xs"
+            className="glass-raised glass-field-raised w-52 max-w-full bg-(--glass-field-fill) text-foreground"
           />
           <span className="whitespace-nowrap font-mono text-[11px] text-muted-foreground">
             {filtered.length === 0
@@ -380,26 +383,24 @@ export function MemoryView() {
                 )}`}{" "}
             / {filtered.length}
           </span>
-          <Button
-            variant="outline"
-            size="xs"
-            onClick={() => setPage(Math.max(0, current - 1))}
-            disabled={current === 0}
-            aria-label={t("Previous page")}
-            data-testid="memory-pager-prev"
-          >
-            {t("Prev")}
-          </Button>
-          <Button
-            variant="outline"
-            size="xs"
-            onClick={() => setPage(Math.min(pageCount - 1, current + 1))}
-            disabled={current >= pageCount - 1}
-            aria-label={t("Next page")}
-            data-testid="memory-pager-next"
-          >
-            {t("Next")}
-          </Button>
+          <GlassButtonGroup size="sm" material="tinted" className="glass-raised bg-(--glass-control-fill) text-foreground" aria-label={t("Pagination")}>
+            <GlassButtonGroupItem
+              onClick={() => setPage(Math.max(0, current - 1))}
+              disabled={current === 0}
+              aria-label={t("Previous page")}
+              data-testid="memory-pager-prev"
+            >
+              {t("Prev")}
+            </GlassButtonGroupItem>
+            <GlassButtonGroupItem
+              onClick={() => setPage(Math.min(pageCount - 1, current + 1))}
+              disabled={current >= pageCount - 1}
+              aria-label={t("Next page")}
+              data-testid="memory-pager-next"
+            >
+              {t("Next")}
+            </GlassButtonGroupItem>
+          </GlassButtonGroup>
         </div>
       </div>
       <Table>
@@ -521,12 +522,12 @@ export function MemoryView() {
               </TableRow>
               {open === row.workload ? (
                 <TableRow data-testid="memory-detail">
-                  <TableCell colSpan={COLUMN_COUNT} className="bg-muted/30">
-                    <h4 className="mb-1 text-[11px] font-medium text-muted-foreground">
-                      {t("Process memory (L0)")}
-                    </h4>
-                    {row.history?.length ? <MemoryTrend points={row.history} /> : null}
-                    <ProcessTable workload={row.workload} refreshTick={refreshTick} />
+                  <TableCell colSpan={COLUMN_COUNT} className="whitespace-normal">
+                    <section className="glass-surface glass-sheet min-w-0 space-y-2 border p-3">
+                      <h4 className="text-xs font-semibold">{t("Process memory (L0)")}</h4>
+                      {row.history?.length ? <MemoryTrend points={row.history} /> : null}
+                      <ProcessTable workload={row.workload} refreshTick={refreshTick} />
+                    </section>
                   </TableCell>
                 </TableRow>
               ) : null}

@@ -2,6 +2,7 @@
 
 import { RefreshCw } from "lucide-react";
 
+import { Switch as GlassSwitch } from "@/components/liquid-glass/controls/Switch";
 import { Button } from "@/components/ui/button";
 import {
   Select,
@@ -10,7 +11,6 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { Switch } from "@/components/ui/switch";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { formatClockRange } from "@/lib/format";
 import { rangeLabel, resolveWindow } from "@/lib/time";
@@ -51,17 +51,20 @@ export function Toolbar() {
   // the window the query actually ran against is what this line reports.
   const window = resolveWindow(state);
   const t = useT();
+  const autoRefresh = (
+    <GlassSwitch
+      size="sm"
+      label={t("Auto refresh")}
+      labelSide="left"
+      checked={auto}
+      onChange={(checked) => dashboardStore.setAuto(checked)}
+    />
+  );
 
   if (view === "servicemap") {
     return (
       <div data-testid="toolbar" className="flex items-center">
-        <Field label={t("Auto refresh")} className="gap-2">
-          <Switch
-            checked={auto}
-            onCheckedChange={(checked) => dashboardStore.setAuto(checked)}
-            aria-label={t("Auto refresh")}
-          />
-        </Field>
+        {autoRefresh}
       </div>
     );
   }
@@ -85,8 +88,8 @@ export function Toolbar() {
     : t("no filters");
 
   return (
-    <div className="border-t px-4 py-2 sm:px-6" data-testid="toolbar">
-      <div className="flex flex-wrap items-end gap-x-4 gap-y-2">
+    <div className="px-3 pb-2 pt-3 sm:px-4" data-testid="toolbar">
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
         <Field label={t("Profile")}>
         <Select value={type} onValueChange={(value) => dashboardStore.setType(value)}>
           <SelectTrigger size="sm" id="profile-type" className="w-32" aria-label={t("Profile type")}>
@@ -158,13 +161,7 @@ export function Toolbar() {
       </Field>
 
         <div className="ml-auto flex items-center gap-3">
-          <Field label={t("Auto refresh")} className="gap-1.5">
-            <Switch
-              checked={auto}
-              onCheckedChange={(checked) => dashboardStore.setAuto(checked)}
-              aria-label={t("Auto refresh")}
-            />
-          </Field>
+          {autoRefresh}
 
           {/* Deliberately quiet: the header already carries a labelled
               Refresh, and controls apply on change, so this is only a retry.

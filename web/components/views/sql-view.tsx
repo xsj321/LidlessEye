@@ -18,9 +18,11 @@ import {
   X,
 } from "lucide-react";
 
+import { GlassBadge } from "@/components/liquid-glass/glass-badge";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
+import { GlassInput } from "@/components/liquid-glass/glass-input";
+import { GlassButtonGroup, GlassButtonGroupItem } from "@/components/liquid-glass/glass-button-group";
 import {
   Select,
   SelectContent,
@@ -98,13 +100,13 @@ function Metric({
   hint?: string;
 }) {
   return (
-    <div className="min-w-0 rounded-md border bg-card/50 px-3 py-2">
-      <div className="truncate text-[10px] font-medium tracking-wide text-muted-foreground uppercase">
+    <div className="glass-metric px-4 py-3">
+      <div className="truncate text-xs font-medium tracking-wide text-muted-foreground uppercase">
         {label}
       </div>
       <div className="mt-0.5 font-mono text-lg font-semibold tabular-nums">{value}</div>
       {hint ? (
-        <div className="truncate text-[10px] text-muted-foreground" title={hint}>
+        <div className="truncate text-xs text-muted-foreground" title={hint}>
           {hint}
         </div>
       ) : null}
@@ -150,7 +152,7 @@ function RecentTable({ rows }: { rows: SqlRecent[] }) {
   const t = useT();
   return (
     <Table className="min-w-[760px]">
-      <TableHeader className="sticky top-0 z-10 bg-card">
+      <TableHeader className="glass-pinned-header sticky top-0 z-10">
         <TableRow>
           <TableHead className="w-[92px] text-[11px]">{t("Time bucket")}</TableHead>
           <TableHead className="text-[11px]">{t("SQL")}</TableHead>
@@ -222,7 +224,7 @@ function HotDetail({ entry, recent }: { entry: SqlHot; recent: SqlRecent[] }) {
 
   return (
     <section
-      className="flex min-w-0 flex-col rounded-lg border bg-card/40 p-3"
+      className="flex min-w-0 flex-col glass-surface glass-sheet border p-3"
       data-testid="sql-detail"
     >
       <div className="mb-2 flex items-start justify-between gap-2">
@@ -238,13 +240,13 @@ function HotDetail({ entry, recent }: { entry: SqlHot; recent: SqlRecent[] }) {
       </div>
 
       <pre
-        className="max-h-44 overflow-auto rounded-md border bg-muted/40 p-2 font-mono text-[11px] leading-relaxed break-words whitespace-pre-wrap"
+        className="max-h-44 overflow-auto glass-detail-inset rounded-xl border p-3 font-mono text-xs leading-relaxed break-words whitespace-pre-wrap"
         data-testid="sql-detail-text"
       >
         {entry.sql || "—"}
       </pre>
 
-      <div className="mt-2 grid grid-cols-3 gap-2">
+      <div className="metric-band mt-2 grid grid-cols-2 lg:grid-cols-3">
         <Metric label={t("Calls")} value={formatCount(entry.calls)} />
         <Metric label={t("Calls/s")} value={formatRate(entry.rate)} />
         <Metric label={t("Share")} value={formatPercent(entry.share)} />
@@ -267,7 +269,7 @@ function HotDetail({ entry, recent }: { entry: SqlHot; recent: SqlRecent[] }) {
                 key={client}
                 type="button"
                 onClick={() => dashboardStore.openServiceMapNode(client, "sql")}
-                className="inline-flex max-w-full items-center gap-1 rounded border bg-background/40 px-1.5 py-0.5 font-mono text-[10px] hover:bg-secondary/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                className="glass-hoverable inline-flex max-w-full items-center gap-1 rounded-full border bg-background/40 px-1.5 py-0.5 font-mono text-[10px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 data-testid="sql-initiator-link"
                 title={`${client} · ${formatCount(calls)} calls · open in service map`}
               >
@@ -563,14 +565,14 @@ export function SqlView() {
             </SelectContent>
           </Select>
 
-          <label className="flex h-8 items-center gap-2 rounded-md border px-2.5 text-xs">
+          <label className="glass-control flex h-8 items-center gap-2 rounded-full border px-2.5 text-xs">
             <span
               className={cn(
                 "size-1.5 rounded-full",
                 live ? "bg-emerald-500" : "bg-muted-foreground/40",
               )}
             />
-            <span>{t("Live")}</span>
+            {live ? <GlassBadge className="bg-primary text-primary-foreground">{t("Live")}</GlassBadge> : <span>{t("Live")}</span>}
             <Switch
               checked={live}
               onCheckedChange={setLive}
@@ -612,32 +614,25 @@ export function SqlView() {
       </div>
 
       <div
-        className="flex flex-wrap items-center gap-2 rounded-lg border bg-card/40 p-2"
+        className="glass-surface glass-island flex flex-wrap items-center gap-2 border p-2"
         data-testid="sql-filters"
       >
-        <div className="relative min-w-[220px] flex-1">
-          <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
-          <Input
+        <div className="min-w-0 flex-1 basis-56">
+          <GlassInput
             value={search}
-            onChange={(event) => setSearch(event.target.value)}
+            onValueChange={(next) => {
+              setSearch(next);
+              if (!next) setQuery("");
+            }}
+            start={<Search />}
+            size="sm"
+            material="tinted"
+            clearLabel={t("Clear search")}
             placeholder={t("Search SQL text or digest")}
             aria-label={t("Search SQL")}
-            className="h-8 pr-8 pl-8 text-xs"
+            className="glass-raised glass-field-raised w-full bg-(--glass-field-fill) text-foreground"
             data-testid="sql-search"
           />
-          {search ? (
-            <button
-              type="button"
-              aria-label={t("Clear search")}
-              className="absolute top-1/2 right-2 -translate-y-1/2 rounded-sm p-0.5 text-muted-foreground hover:text-foreground"
-              onClick={() => {
-                setSearch("");
-                setQuery("");
-              }}
-            >
-              <X className="size-3.5" />
-            </button>
-          ) : null}
         </div>
 
         <Select
@@ -746,7 +741,7 @@ export function SqlView() {
 
       {data ? (
         <>
-          <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 xl:grid-cols-5">
+          <div className="metric-band grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-5">
             <Metric
               label={t("Observed calls")}
               value={formatCount(summary?.calls ?? 0)}
@@ -804,7 +799,7 @@ export function SqlView() {
             </div>
           ) : (
             <>
-              <section className="rounded-lg border bg-card/40 p-3" data-testid="sql-activity">
+              <section className="glass-data rounded-xl border p-3" data-testid="sql-activity">
                 <div className="mb-2 flex flex-wrap items-start justify-between gap-2">
                   <div>
                     <h3 className="text-xs font-semibold">{t("SQL activity")}</h3>
@@ -816,17 +811,17 @@ export function SqlView() {
                     </p>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
-                    <div
-                      className="inline-flex rounded-md border p-0.5"
-                      role="group"
+                    <GlassButtonGroup
+                      size="sm"
+                      material="tinted"
+                      className="glass-raised bg-(--glass-control-fill) text-foreground"
                       aria-label={t("Chart mode")}
                     >
-                      <button
-                        type="button"
+                      <GlassButtonGroupItem
                         className={cn(
-                          "rounded-sm px-2 py-0.5 text-[10px] transition-colors",
+                          "px-2.5 text-xs transition-colors",
                           !normalized
-                            ? "bg-muted font-medium text-foreground"
+                            ? "bg-primary/15 font-medium text-primary"
                             : "text-muted-foreground hover:text-foreground",
                         )}
                         aria-pressed={!normalized}
@@ -834,13 +829,12 @@ export function SqlView() {
                         data-testid="sql-chart-counts"
                       >
                         {t("Counts")}
-                      </button>
-                      <button
-                        type="button"
+                      </GlassButtonGroupItem>
+                      <GlassButtonGroupItem
                         className={cn(
-                          "rounded-sm px-2 py-0.5 text-[10px] transition-colors",
+                          "px-2.5 text-xs transition-colors",
                           normalized
-                            ? "bg-muted font-medium text-foreground"
+                            ? "bg-primary/15 font-medium text-primary"
                             : "text-muted-foreground hover:text-foreground",
                         )}
                         aria-pressed={normalized}
@@ -848,8 +842,8 @@ export function SqlView() {
                         data-testid="sql-chart-normalized"
                       >
                         {t("100%")}
-                      </button>
-                    </div>
+                      </GlassButtonGroupItem>
+                    </GlassButtonGroup>
                     <Badge variant="outline" className="text-[10px]">
                       {formatCount(summary?.calls ?? 0)} {t("calls")}
                     </Badge>
@@ -870,7 +864,7 @@ export function SqlView() {
 
               <div className="grid items-start gap-3 xl:grid-cols-[minmax(0,1.45fr)_minmax(340px,1fr)]">
                 <section
-                  className="min-w-0 rounded-lg border bg-card/40"
+                  className="min-w-0 glass-data rounded-xl border"
                   data-testid="sql-hot"
                 >
                   <div className="flex flex-wrap items-baseline justify-between gap-2 border-b px-3 py-2">
@@ -989,7 +983,7 @@ export function SqlView() {
               </div>
 
               <section
-                className="min-w-0 rounded-lg border bg-card/40"
+                className="min-w-0 glass-data rounded-xl border"
                 data-testid="sql-recent"
               >
                 <div className="flex flex-wrap items-baseline justify-between gap-2 border-b px-3 py-2">

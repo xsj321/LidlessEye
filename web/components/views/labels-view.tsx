@@ -1,10 +1,10 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Search } from "lucide-react";
+import { Tags, ListFilter } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
+import { GlassSearch } from "@/components/liquid-glass/glass-search";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { QueryProgress } from "@/components/ui/query-progress";
 import {
@@ -50,18 +50,33 @@ export function LabelsView() {
 
   return (
     <div className="flex min-h-0 flex-col gap-2">
-      <div className="flex flex-wrap items-center gap-2">
-        <div className="relative">
-          <Search className="pointer-events-none absolute top-1/2 left-2 size-3.5 -translate-y-1/2 text-muted-foreground" />
-          <Input
-            type="search"
-            placeholder={t("Filter values…")}
-            aria-label={t("Filter label values")}
-            value={search}
-            onChange={(event) => setSearch(event.target.value)}
-            className="h-7 w-56 pl-7 text-xs"
-          />
-        </div>
+      <div className="glass-surface glass-feature-toolbar flex flex-wrap items-center gap-2 border px-3 py-2">
+        <GlassSearch
+          label={t("Filter label values")}
+          placeholder={t("Filter values…")}
+          onQueryChange={setSearch}
+          layers={[
+            {
+              value: "names",
+              label: t("Labels"),
+              icon: <Tags />,
+              items: explorerNames.map((name) => ({ value: name, label: name })),
+            },
+            {
+              value: "values",
+              label: t("Values"),
+              icon: <ListFilter />,
+              items: explorerValues.map((row) => ({ value: row.value, label: row.value })),
+            },
+          ]}
+          onAction={(item, layer) => {
+            if (layer.value === "names") return dashboardStore.selectLabel(item.value);
+            if (activeLabel) dashboardStore.filterByLabel(activeLabel, item.value);
+          }}
+          className="glass-search-control w-full max-w-80 text-foreground sm:w-80!"
+          material="tinted"
+          tempo="quick"
+        />
         <span className="text-[11px] text-muted-foreground" data-testid="label-count">
           {activeLabel
             ? `${filtered.length} ${t(filtered.length === 1 ? "value" : "values")} ${t("for")} ${activeLabel}`
@@ -72,17 +87,19 @@ export function LabelsView() {
       </div>
 
       <div className="grid min-h-0 gap-2 md:grid-cols-[220px_1fr]">
-        <ScrollArea className="label-names h-[420px] rounded-lg border">
+        <ScrollArea className="glass-list label-names h-[420px] rounded-2xl border">
           <div className="flex flex-col p-1">
             {explorerNames.map((name) => (
               <button
                 key={name}
                 type="button"
                 data-name={name}
+                aria-pressed={name === activeLabel}
+                data-state={name === activeLabel ? "selected" : undefined}
                 onClick={() => void dashboardStore.selectLabel(name)}
                 className={cn(
-                  "truncate rounded-sm px-2 py-1 text-left font-mono text-xs transition-colors hover:bg-accent",
-                  name === activeLabel ? "bg-accent text-foreground" : "text-muted-foreground",
+                  "glass-list-row truncate rounded-lg px-3 py-1.5 text-left font-mono text-xs transition-colors focus-visible:outline-2 focus-visible:outline-ring",
+                  name === activeLabel ? "font-medium text-primary" : "text-muted-foreground",
                 )}
               >
                 {name}
@@ -94,7 +111,7 @@ export function LabelsView() {
           </div>
         </ScrollArea>
 
-        <div className="label-values rounded-lg border">
+        <div className="label-values">
           <Table className="label-table">
             <TableHeader>
               <TableRow>

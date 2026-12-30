@@ -24,7 +24,8 @@ import type { TimeseriesPayload } from "@/lib/types";
 const HEIGHT = 68; // css px: bars + axis labels + head room
 const BAR_TOP = 8;
 const BAR_BOTTOM = 48;
-const HANDLE_PX = 8; // grabable width of each edge, in css px
+const PLOT_INSET = 14; // space for the grip at either end of the domain
+const HANDLE_PX = 12;
 const MIN_SPAN_FRACTION = 1 / 300; // of the domain; below this resizing stops
 
 interface Span {
@@ -224,17 +225,18 @@ export class TimeBrush {
   private plotWidth() {
     // The canvas fills its host via CSS `width:100%`; the backing store is
     // sized from the host so the drawing always spans the full available width.
-    return Math.max(10, this.host.clientWidth);
+    return Math.max(2 * PLOT_INSET + 1, this.host.clientWidth);
   }
 
   private xFor(ns: number) {
     const { from, until } = this.domain!;
-    return ((ns - from) / (until - from)) * this.plotWidth();
+    return PLOT_INSET + ((ns - from) / (until - from)) * (this.plotWidth() - 2 * PLOT_INSET);
   }
 
   private nsFor(px: number) {
     const { from, until } = this.domain!;
-    return from + (px / this.plotWidth()) * (until - from);
+    const fraction = (px - PLOT_INSET) / (this.plotWidth() - 2 * PLOT_INSET);
+    return from + fraction * (until - from);
   }
 
   /**
@@ -271,6 +273,14 @@ export class TimeBrush {
     };
   }
 
+  private gripAt(px: number): "resizeL" | "resizeR" | null {
+    const { left, right } = this.edgePx();
+    const fromLeft = Math.abs(px - left);
+    const fromRight = Math.abs(px - right);
+    if (Math.min(fromLeft, fromRight) > HANDLE_PX) return null;
+    return fromLeft <= fromRight ? "resizeL" : "resizeR";
+  }
+
   /** Is the window still the whole domain? Then a drag must select, not move. */
   private coversDomain() {
     if (!this.domain || !this.sel) return true;
@@ -292,21 +302,18 @@ export class TimeBrush {
     } catch {
       /* pointer capture is best-effort */
     }
-    let mode: DragMode;
-    if (Math.abs(px - left) <= HANDLE_PX) mode = "resizeL";
-    else if (Math.abs(px - right) <= HANDLE_PX) mode = "resizeR";
-    else if (px > left && px < right && !this.coversDomain()) mode = "move";
-    else mode = "create";
+    const mode = this.gripAt(px) ?? (px > left && px < right && !this.coversDomain() ? "move" : "create");
     this.drag = {
       mode,
-      anchorNs: this.nsFor(px),
+      anchorNs: clamp(this.nsFor(px), this.domain.from, this.domain.until),
       grabNs: this.nsFor(px),
       startSel: { ...this.sel },
       moved: false,
     };
     this.canvas.dataset.drag = mode;
-    this.canvas.style.cursor = mode === "create" ? "crosshair" : "ew-resize";
+    this.canvas.style.cursor = mode === "create" ? "crosshair" : mode === "move" ? "grabbing" : "ew-resize";
     this.hoverPx = null;
+    this.draw();
     this.onHover(null);
   }
 
@@ -316,7 +323,7 @@ export class TimeBrush {
     if (!this.drag) {
       if (!this.domain || !this.sel) return;
       const { left, right } = this.edgePx();
-      const near = Math.abs(px - left) <= HANDLE_PX || Math.abs(px - right) <= HANDLE_PX;
+      const near = this.gripAt(px) !== null;
       const inside = px > left && px < right && !this.coversDomain();
       this.canvas.style.cursor = near ? "ew-resize" : inside ? "grab" : "crosshair";
       // A guide line under the cursor turns the brush from a slider into a
@@ -336,25 +343,26 @@ export class TimeBrush {
       return;
     }
     if (Math.abs(px - this.xFor(this.drag.anchorNs)) > 3) this.drag.moved = true;
-    const ns = clamp(this.nsFor(px), this.domain!.from, this.domain!.until);
+    const pointerNs = this.nsFor(px);
+    const ns = clamp(pointerNs, this.domain!.from, this.domain!.until);
+    const shift = pointerNs - this.drag.grabNs;
     const start = this.drag.startSel;
     const min = this.minSpan();
 
     if (this.drag.mode === "move") {
       const span = start.until - start.from;
-      const shift = ns - this.drag.grabNs;
       let from = start.from + shift;
       from = clamp(from, this.domain!.from, this.domain!.until - span);
       this.sel = { from, until: from + span };
     } else if (this.drag.mode === "resizeL") {
       this.sel = {
-        from: clamp(Math.min(ns, start.until - min), this.domain!.from, start.until - min),
+        from: clamp(start.from + shift, this.domain!.from, start.until - min),
         until: start.until,
       };
     } else if (this.drag.mode === "resizeR") {
       this.sel = {
         from: start.from,
-        until: clamp(Math.max(ns, start.from + min), start.from + min, this.domain!.until),
+        until: clamp(start.until + shift, start.from + min, this.domain!.until),
       };
     } else {
       // create: bracket between the anchor and the pointer
@@ -440,6 +448,38 @@ export class TimeBrush {
     const barTop = BAR_TOP;
     const barHeight = barBottom - barTop;
 
+    const styles = getComputedStyle(this.canvas);
+    const accent = styles.getPropertyValue("--primary").trim();
+    const text = styles.getPropertyValue("--foreground").trim();
+    const muted = styles.getPropertyValue("--muted-foreground").trim();
+    const edge = styles.getPropertyValue("--glass-raised-edge").trim();
+    const tint = styles.getPropertyValue("--glass-raised-fill").trim();
+    const top = barTop - 3;
+    const bottom = barBottom + 4;
+
+    // Paint the tinted glass underneath the data. The rim and grips sit on top.
+    if (this.sel && right > left) {
+      const glazing = ctx.createLinearGradient(0, top, 0, bottom);
+      glazing.addColorStop(0, edge);
+      glazing.addColorStop(0.42, tint);
+      glazing.addColorStop(1, accent);
+      ctx.fillStyle = glazing;
+      ctx.globalAlpha = this.drag ? 0.34 : 0.24;
+      ctx.beginPath();
+      ctx.roundRect(left, top, right - left, bottom - top, 8);
+      ctx.fill();
+      ctx.globalAlpha = 1;
+    }
+
+    ctx.strokeStyle = muted;
+    ctx.globalAlpha = 0.18;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(PLOT_INSET, barBottom + 0.5);
+    ctx.lineTo(width - PLOT_INSET, barBottom + 0.5);
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+
     // Histogram bars: muted outside the window, accent inside.
     const hist = this.histogram;
     let max = 0;
@@ -455,55 +495,70 @@ export class TimeBrush {
         // Bars sit at their real bucket times on the domain axis, so a bucket
         // that starts before the domain is clipped and one that ends after it
         // runs off the edge instead of being stretched across the canvas.
-        const barW = Math.max(1, (step / domainSpan) * width - 0.5);
+        const barW = Math.max(1, (step / domainSpan) * (width - 2 * PLOT_INSET) - 0.5);
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(PLOT_INSET, barTop, width - 2 * PLOT_INSET, barHeight);
+        ctx.clip();
         for (let i = 0; i < bars; i += 1) {
           const value = hist.totals[i];
           if (value <= 0) continue;
           const x = this.xFor(hist.from_ns + i * step);
-          if (x > width || x + barW < 0) continue;
+          if (x > width - PLOT_INSET || x + barW < PLOT_INSET) continue;
           const h = Math.max(1, (value / max) * barHeight);
           const inWindow = this.sel && x + barW > left && x < right;
-          ctx.fillStyle = inWindow ? "rgba(242,166,90,0.75)" : "rgba(145,151,160,0.32)";
+          ctx.fillStyle = inWindow ? accent : muted;
+          ctx.globalAlpha = inWindow ? 0.84 : 0.38;
           ctx.fillRect(x, barBottom - h, barW, h);
         }
+        ctx.restore();
       }
     } else {
-      ctx.fillStyle = "#6b7585";
+      ctx.fillStyle = muted;
       ctx.font = "11px system-ui, sans-serif";
       ctx.textAlign = "center";
       ctx.fillText("no samples in this range", width / 2, barBottom - barHeight / 2);
       ctx.textAlign = "left";
     }
 
-    if (this.hoverPx !== null && this.hoverPx >= 0 && this.hoverPx <= width) {
-      ctx.strokeStyle = "rgba(226, 232, 240, 0.35)";
+    if (this.hoverPx !== null) {
+      const guide = clamp(this.hoverPx, PLOT_INSET, width - PLOT_INSET);
+      ctx.strokeStyle = text;
+      ctx.globalAlpha = 0.42;
       ctx.lineWidth = 1;
       ctx.beginPath();
-      ctx.moveTo(Math.round(this.hoverPx) + 0.5, barTop - 4);
-      ctx.lineTo(Math.round(this.hoverPx) + 0.5, barBottom + 4);
+      ctx.moveTo(Math.round(guide) + 0.5, top);
+      ctx.lineTo(Math.round(guide) + 0.5, bottom);
       ctx.stroke();
+      ctx.globalAlpha = 1;
     }
 
     if (!this.sel) return;
 
-    // Window: soft fill, hard edges, handles on the edges.
-    ctx.fillStyle = "rgba(242,166,90,0.10)";
-    ctx.fillRect(left, barTop - 4, right - left, barBottom - barTop + 8);
-    ctx.strokeStyle = "rgba(242,166,90,0.85)";
-    ctx.lineWidth = 1.5;
+    const rim = ctx.createLinearGradient(0, top, 0, bottom);
+    rim.addColorStop(0, accent);
+    rim.addColorStop(1, edge);
+    ctx.strokeStyle = rim;
+    ctx.globalAlpha = this.drag ? 1 : 0.82;
     ctx.beginPath();
-    ctx.moveTo(left + 0.5, barTop - 4);
-    ctx.lineTo(left + 0.5, barBottom + 4);
-    ctx.moveTo(right - 0.5, barTop - 4);
-    ctx.lineTo(right - 0.5, barBottom + 4);
+    ctx.roundRect(left, top, right - left, bottom - top, 8);
     ctx.stroke();
-    for (const x of [left, right]) {
-      ctx.fillStyle = "rgba(242,166,90,0.9)";
-      const handleW = 6;
-      roundRect(ctx, x - handleW / 2, barBottom - 10, handleW, 20, 3);
+    ctx.globalAlpha = 1;
+    const gripTop = (top + bottom - 24) / 2;
+    const activeGrip = this.drag?.mode ?? (this.hoverPx !== null ? this.gripAt(this.hoverPx) : null);
+    const gripFill = ctx.createLinearGradient(0, gripTop, 0, gripTop + 24);
+    gripFill.addColorStop(0, accent);
+    gripFill.addColorStop(1, tint);
+    for (const [x, grip] of [[left - HANDLE_PX, "resizeL"], [right, "resizeR"]] as const) {
+      ctx.fillStyle = activeGrip === grip ? accent : gripFill;
+      ctx.strokeStyle = activeGrip === grip ? text : edge;
+      ctx.beginPath();
+      ctx.roundRect(x, gripTop, HANDLE_PX, 24, 6);
       ctx.fill();
-      ctx.fillStyle = "#0e1014";
-      ctx.fillRect(x - 0.5, barBottom - 5, 1, 10);
+      ctx.stroke();
+      ctx.fillStyle = styles.getPropertyValue("--primary-foreground").trim();
+      ctx.fillRect(x + 4, gripTop + 7, 1, 10);
+      ctx.fillRect(x + 7, gripTop + 7, 1, 10);
     }
 
     // Axis: domain ends plus a mid tick, so the window has landmarks. A range
@@ -513,17 +568,17 @@ export class TimeBrush {
       this.domain.until - this.domain.from > 86_400e9
         ? formatDayMonth
         : formatClock;
-    ctx.fillStyle = "#6b7585";
-    ctx.font = "10px system-ui, sans-serif";
+    ctx.fillStyle = muted;
+    ctx.font = "11px system-ui, sans-serif";
     ctx.textAlign = "left";
-    ctx.fillText(axisLabel(this.domain.from), 2, HEIGHT - 6);
+    ctx.fillText(axisLabel(this.domain.from), PLOT_INSET, HEIGHT - 4);
     ctx.textAlign = "right";
-    ctx.fillText(axisLabel(this.domain.until), width - 2, HEIGHT - 6);
+    ctx.fillText(axisLabel(this.domain.until), width - PLOT_INSET, HEIGHT - 4);
     ctx.textAlign = "center";
     ctx.fillText(
       axisLabel((this.domain.from + this.domain.until) / 2),
       width / 2,
-      HEIGHT - 6,
+      HEIGHT - 4,
     );
     ctx.textAlign = "left";
   }
@@ -543,21 +598,4 @@ export function domainText(domain: Span): string {
 
 function clamp(v: number, lo: number, hi: number) {
   return Math.min(hi, Math.max(lo, v));
-}
-
-function roundRect(
-  ctx: CanvasRenderingContext2D,
-  x: number,
-  y: number,
-  w: number,
-  h: number,
-  r: number,
-) {
-  ctx.beginPath();
-  ctx.moveTo(x + r, y);
-  ctx.arcTo(x + w, y, x + w, y + h, r);
-  ctx.arcTo(x + w, y + h, x, y + h, r);
-  ctx.arcTo(x, y + h, x, y, r);
-  ctx.arcTo(x, y, x + w, y, r);
-  ctx.closePath();
 }

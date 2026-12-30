@@ -1,6 +1,6 @@
 "use client";
 
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { GlassCard } from "@/components/liquid-glass/glass-card";
 import { Badge } from "@/components/ui/badge";
 import { QueryProgress } from "@/components/ui/query-progress";
 import {
@@ -13,6 +13,7 @@ import {
 } from "@/components/ui/table";
 import { formatBytes, formatCount, formatLabels, formatRelative, formatTimestamp, formatValue } from "@/lib/format";
 import { useDashboard } from "@/lib/use-dashboard";
+import { cn } from "@/lib/utils";
 
 function formatUptime(seconds: number): string {
   if (!Number.isFinite(seconds) || seconds <= 0) return "–";
@@ -27,6 +28,71 @@ function formatUptime(seconds: number): string {
 /** `1 report ingested` / `2 reports ingested`, without an "s" on the first. */
 function plural(count: number, one: string, many: string) {
   return `${formatCount(count)} ${count === 1 ? one : many}`;
+}
+
+function OverviewPanel({ className, ...props }: React.ComponentProps<"div">) {
+  return (
+    <GlassCard
+      surface="liquid"
+      tint={0.76}
+      blur={16}
+      className={cn("overview-glass-panel glass-raised rounded-2xl [--glass-tint:var(--material-base)]", className)}
+      {...props}
+    />
+  );
+}
+
+function OverviewMetric({
+  label,
+  value,
+  detail,
+  virtual,
+  testId,
+}: {
+  label: string;
+  value: string;
+  detail: string;
+  virtual?: boolean;
+  testId?: string;
+}) {
+  return (
+    <OverviewPanel data-testid={testId} className="px-4 py-3">
+      <dl className="grid content-start gap-1">
+        <dt className="flex min-h-5 flex-wrap items-center gap-x-1.5 text-xs text-muted-foreground">
+          <span className="min-w-0 break-words">{label}</span>
+          {virtual && <Badge variant="outline" className="glass-status">virtual</Badge>}
+        </dt>
+        <dd className="min-w-0 break-words text-[22px] leading-tight font-semibold tabular-nums text-foreground">
+          {value}
+        </dd>
+        {detail && <dd className="text-xs text-muted-foreground">{detail}</dd>}
+      </dl>
+    </OverviewPanel>
+  );
+}
+
+function OverviewTable({
+  title,
+  summary,
+  children,
+  testId,
+}: {
+  title: string;
+  summary: string;
+  children: React.ReactNode;
+  testId?: string;
+}) {
+  return (
+    <section data-testid={testId} className="overview-glass-panel glass-raised overflow-hidden rounded-2xl" aria-label={title}>
+      <header className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 px-4 py-3">
+        <h2 className="text-sm font-semibold">{title}</h2>
+        <span className="text-xs text-muted-foreground">{summary}</span>
+      </header>
+      <Table embedded scrollLabel={title} className="border-t">
+        {children}
+      </Table>
+    </section>
+  );
 }
 
 export function OverviewView() {
@@ -81,141 +147,104 @@ export function OverviewView() {
 
   return (
     <div className="space-y-3">
-      <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-5">
+      <div className="overview-metric-grid" role="group" aria-label="Collector metrics">
         {cards.map((card) => (
-          <Card key={card.k} data-testid="overview-card" className="gap-1 py-3">
-            <CardHeader className="px-3">
-              <CardTitle className="text-[11px] font-normal tracking-wide text-muted-foreground uppercase">
-                {card.k}
-              </CardTitle>
-            </CardHeader>
-            <CardContent className="px-3">
-              <div className="font-mono text-lg leading-tight">{card.v}</div>
-              <div className="mt-0.5 text-[11px] text-muted-foreground">{card.s}</div>
-            </CardContent>
-          </Card>
+          <OverviewMetric key={card.k} label={card.k} value={card.v} detail={card.s} testId="overview-card" />
         ))}
       </div>
 
       {types.length ? (
-        <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="overview-metric-grid" role="group" aria-label="Profile totals">
           {types.map((type) => (
-            <Card key={type.name} className="gap-1 py-3">
-              <CardHeader className="px-3">
-                <CardTitle className="flex items-center gap-1.5 text-[11px] font-normal tracking-wide text-muted-foreground uppercase">
-                  {type.name}
-                  {type.virtual ? (
-                    <Badge variant="secondary" className="normal-case tracking-normal">
-                      virtual
-                    </Badge>
-                  ) : null}
-                </CardTitle>
-              </CardHeader>
-              <CardContent className="px-3">
-                <div className="font-mono text-lg leading-tight">
-                  {formatValue(type.total_value, type.unit)}
-                </div>
-                <div className="mt-0.5 text-[11px] text-muted-foreground">
-                  {type.batch_count} batches · {type.unit}
-                </div>
-              </CardContent>
-            </Card>
+            <OverviewMetric
+              key={type.name}
+              label={type.name}
+              value={formatValue(type.total_value, type.unit)}
+              detail={`${type.batch_count} batches · ${type.unit}`}
+              virtual={type.virtual}
+            />
           ))}
         </div>
       ) : null}
 
       {agentRows.length ? (
-        <div className="rounded-lg border" data-testid="overview-agents">
-          <div className="flex items-center gap-2 border-b px-3 py-2">
-            <h2 className="text-xs font-medium">Agents</h2>
-            <span className="flex-1" />
-            <span className="text-[11px] text-faint">
-              {agentRows.length} node{agentRows.length === 1 ? "" : "s"} reported in this range
-            </span>
-          </div>
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>Node</TableHead>
-                <TableHead>Status</TableHead>
-                <TableHead>Series</TableHead>
-                <TableHead className="text-right">Last report</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {agentRows.map((agent) => {
-                // "Live" is relative to the newest row in the range, not to the
-                // wall clock: looking at yesterday's window must not label a
-                // healthy fleet as silent.
-                const live = newest - agent.last < 120_000_000_000;
-                return (
-                  <TableRow key={agent.name} data-testid="overview-agent">
-                    <TableCell className="font-mono text-xs">{agent.name}</TableCell>
-                    <TableCell>
-                      <Badge variant={live ? "secondary" : "outline"} className="text-[10px]">
-                        {live ? "live" : "stale"}
-                      </Badge>
-                    </TableCell>
-                    <TableCell className="font-mono text-xs">{formatCount(agent.series)}</TableCell>
-                    <TableCell className="text-right text-[11px] whitespace-nowrap text-muted-foreground">
-                      {formatRelative(agent.last)}
-                    </TableCell>
-                  </TableRow>
-                );
-              })}
-            </TableBody>
-          </Table>
-        </div>
-      ) : null}
-
-      <div className="rounded-lg border">
-        <div className="flex items-center gap-2 border-b px-3 py-2">
-          <h2 className="text-xs font-medium">Series</h2>
-          <span className="flex-1" />
-          <span className="text-[11px] text-faint">
-            {series.length} combinations in the selected range
-          </span>
-        </div>
-        <Table>
+        <OverviewTable
+          title="Agents"
+          summary={`${agentRows.length} node${agentRows.length === 1 ? "" : "s"} reported in this range`}
+          testId="overview-agents"
+        >
           <TableHeader>
             <TableRow>
-              <TableHead>Service</TableHead>
-              <TableHead>Profile</TableHead>
-              <TableHead>Labels</TableHead>
-              <TableHead className="text-right">Value</TableHead>
-              <TableHead className="text-right">Batches</TableHead>
-              <TableHead>Range</TableHead>
+              <TableHead>Node</TableHead>
+              <TableHead>Status</TableHead>
+              <TableHead>Series</TableHead>
+              <TableHead className="text-right">Last report</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
-            {series.map((row, index) => (
-              <TableRow key={`${row.service_name}-${row.profile_type}-${index}`}>
-                <TableCell className="text-xs">{row.service_name}</TableCell>
-                <TableCell className="font-mono text-xs">{row.profile_type}</TableCell>
-                <TableCell className="max-w-[280px] truncate font-mono text-[11px] text-muted-foreground">
-                  {formatLabels(row.labels) || "–"}
-                </TableCell>
-                <TableCell className="text-right font-mono text-xs">
-                  {formatCount(row.total_value)}
-                </TableCell>
-                <TableCell className="text-right font-mono text-xs">
-                  {formatCount(row.batch_count)}
-                </TableCell>
-                <TableCell className="text-[11px] whitespace-nowrap text-muted-foreground">
-                  {formatTimestamp(row.start_ns)} → {formatTimestamp(row.end_ns)}
-                </TableCell>
-              </TableRow>
-            ))}
-            {!series.length ? (
-              <TableRow>
-                <TableCell colSpan={6} className="h-24 text-center text-xs text-muted-foreground">
-                  No series yet.
-                </TableCell>
-              </TableRow>
-            ) : null}
+            {agentRows.map((agent) => {
+              // "Live" is relative to the newest row in the range, not to the
+              // wall clock: looking at yesterday's window must not label a
+              // healthy fleet as silent.
+              const live = newest - agent.last < 120_000_000_000;
+              return (
+                <TableRow key={agent.name} data-testid="overview-agent">
+                  <TableCell className="font-mono text-xs">{agent.name}</TableCell>
+                  <TableCell>
+                    <Badge variant="outline" className={cn("glass-status", live && "glass-status-live")}>
+                      {live ? "live" : "stale"}
+                    </Badge>
+                  </TableCell>
+                  <TableCell className="font-mono text-xs">{formatCount(agent.series)}</TableCell>
+                  <TableCell className="text-right text-[11px] whitespace-nowrap text-muted-foreground">
+                    {formatRelative(agent.last)}
+                  </TableCell>
+                </TableRow>
+              );
+            })}
           </TableBody>
-        </Table>
-      </div>
+        </OverviewTable>
+      ) : null}
+
+      <OverviewTable title="Series" summary={`${series.length} combinations in the selected range`}>
+        <TableHeader>
+          <TableRow>
+            <TableHead>Service</TableHead>
+            <TableHead>Profile</TableHead>
+            <TableHead>Labels</TableHead>
+            <TableHead className="text-right">Value</TableHead>
+            <TableHead className="text-right">Batches</TableHead>
+            <TableHead>Range</TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {series.map((row, index) => (
+            <TableRow key={`${row.service_name}-${row.profile_type}-${index}`}>
+              <TableCell className="text-xs">{row.service_name}</TableCell>
+              <TableCell className="font-mono text-xs">{row.profile_type}</TableCell>
+              <TableCell className="max-w-[280px] truncate font-mono text-[11px] text-muted-foreground">
+                {formatLabels(row.labels) || "–"}
+              </TableCell>
+              <TableCell className="text-right font-mono text-xs">
+                {formatCount(row.total_value)}
+              </TableCell>
+              <TableCell className="text-right font-mono text-xs">
+                {formatCount(row.batch_count)}
+              </TableCell>
+              <TableCell className="text-[11px] whitespace-nowrap text-muted-foreground">
+                {formatTimestamp(row.start_ns)} → {formatTimestamp(row.end_ns)}
+              </TableCell>
+            </TableRow>
+          ))}
+          {!series.length ? (
+            <TableRow>
+              <TableCell colSpan={6} className="h-24 text-center text-xs text-muted-foreground">
+                No series yet.
+              </TableCell>
+            </TableRow>
+          ) : null}
+        </TableBody>
+      </OverviewTable>
     </div>
   );
 }

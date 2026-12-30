@@ -167,11 +167,11 @@ function Stat({
   tone?: "ok" | "warn" | "muted";
 }) {
   return (
-    <div className="rounded-md border bg-background/40 px-2 py-1.5">
-      <div className="text-[9px] uppercase tracking-wide text-muted-foreground">{label}</div>
+    <div className="glass-metric rounded-xl border px-3 py-2">
+      <div className="text-[11px] uppercase tracking-wide text-muted-foreground">{label}</div>
       <div
         className={cn(
-          "mt-0.5 truncate font-mono text-[13px] leading-tight",
+          "mt-1 truncate font-mono text-sm font-semibold leading-tight",
           tone === "warn" && "text-primary",
           tone === "ok" && "text-[#6fce9b]",
           tone === "muted" && "text-muted-foreground",
@@ -179,7 +179,7 @@ function Stat({
       >
         {value}
       </div>
-      {hint ? <div className="mt-0.5 truncate text-[9px] text-muted-foreground/80">{hint}</div> : null}
+      {hint ? <div className="mt-0.5 truncate text-[11px] text-muted-foreground">{hint}</div> : null}
     </div>
   );
 }
@@ -241,7 +241,7 @@ function PeerRow({
     <button
       type="button"
       onClick={() => onSelect(peerId)}
-      className="flex w-full items-center gap-2 rounded px-1 py-0.5 text-left text-[11px] hover:bg-secondary/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      className="glass-hoverable flex w-full items-center gap-2 rounded-md px-1 py-0.5 text-left text-[11px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       data-testid="map-peer-row"
       title={`${detail || "no protocol"} · ${rate} · ${formatCount(edge.connections)} connections · ${formatBytes(edge.tx_bytes ?? 0)}`}
     >
@@ -390,7 +390,7 @@ function InstanceRow({
     <button
       type="button"
       onClick={openPod}
-      className="flex w-full items-center gap-2 rounded px-1 py-1 text-left text-[11px] hover:bg-secondary/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      className="glass-hoverable flex w-full items-center gap-2 rounded-md px-1 py-1 text-left text-[11px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       data-testid="map-instance-row"
       title={`${instance.name}${instance.uid ? ` · uid ${instance.uid}` : ""} — open this pod's profiles`}
     >
@@ -1288,7 +1288,7 @@ function SqlStatements({
               key={entry.fingerprint}
               type="button"
               onClick={() => onOpen(entry)}
-              className="block w-full rounded border bg-background/40 px-2 py-1.5 text-left transition-colors hover:bg-secondary/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className="glass-hoverable block w-full rounded-lg border bg-background/40 px-2 py-1.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               data-testid="node-sql-row"
               title={entry.sql}
             >
@@ -1326,7 +1326,7 @@ function SqlStatements({
                 key={`${row.bucket_ns}-${row.fingerprint}-${row.server}-${index}`}
                 type="button"
                 onClick={() => onOpen(row)}
-                className="block w-full rounded px-1 py-0.5 text-left hover:bg-secondary/60"
+                className="glass-hoverable block w-full rounded-md px-1 py-0.5 text-left"
               >
                 <div className="truncate font-mono text-[10px]" title={row.sql}>
                   {row.sql || "—"}

@@ -1,3 +1,16 @@
+## [0.5.22] - 2026-12-30 — Crystal
+
+### Changed
+
+- Extend Liquid Glass across dashboard navigation, filters, inputs, menus, tables, chart controls and detail panels.
+- Add four selectable glass palettes in Settings. The appearance can follow the system or use light or dark mode.
+- Give the service-map time selection a rounded glass range and raised drag handles. Keep the histogram, connection counts and hover readouts visible while adjusting the window.
+- Unify Overview metrics and agent status cards, the Top functions table and profile lists. Use the Liquid Glass switch for dashboard auto-refresh.
+
+### Documentation
+
+- Update the [dashboard walkthrough](https://github.com/xsj321/LidlessEye/blob/v0.5.22/docs/demo.md) and [Chinese walkthrough](https://github.com/xsj321/LidlessEye/blob/v0.5.22/docs/demo.zh-CN.md) with Crystal screenshots.
+
 ## [0.5.21] - 2026-12-29
 
 ### Changed

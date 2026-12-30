@@ -33,7 +33,7 @@ sudo ./target/release/lidlesseye serve --agent --data-dir ./data
 
 页面默认打开**服务地图**。点击任意节点即可查看它的 SLO、副本、CPU、内存、网络、DNS，以及只属于这个工作负载的火焰图 —— 全程不必离开拓扑视图。
 
-![服务地图](docs/images/map-graphite.png)
+![服务地图](docs/images/crystal-service-map.png)
 
 [功能演示与截图](docs/demo.zh-CN.md)
 

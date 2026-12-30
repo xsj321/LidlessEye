@@ -672,7 +672,8 @@ test.describe("service map sheet", () => {
     if (!rankBox || !canvasBox) return;
     expect(canvasBox.y).toBeGreaterThanOrEqual(rankBox.y + rankBox.height - 1);
     expect(canvasBox.height).toBeGreaterThanOrEqual(240);
-    await expect(canvas.locator("canvas")).toHaveCount(1);
+    // Decorative glass canvases are separate from the flamegraph renderer.
+    await expect(canvas.locator("canvas.fg-canvas")).toHaveCount(1);
   });
 
   test("the legend spotlights one kind at a time", async ({ page }) => {

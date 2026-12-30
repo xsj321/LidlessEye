@@ -88,13 +88,13 @@ export function TimeseriesCanvas({
   }, [hover, positionTooltip]);
 
   return (
-    <div className="space-y-2">
+    <div className="glass-data space-y-2 rounded-xl border p-2">
       <div ref={wrapRef} className="relative">
         <canvas ref={canvasRef} />
         {hover ? (
           <div
             ref={tooltipRef}
-            className="pointer-events-none absolute z-20 min-w-[180px] rounded-md border bg-popover px-2.5 py-2 text-xs text-popover-foreground shadow-md"
+            className="pointer-events-none absolute z-20 min-w-[180px] glass-surface rounded-xl border px-2.5 py-2 text-xs text-popover-foreground shadow-md"
             role="tooltip"
           >
             <div className="mb-1 font-mono text-[11px] font-medium">{hover.clock}</div>
@@ -112,15 +112,16 @@ export function TimeseriesCanvas({
         ) : null}
       </div>
 
-      <div className="flex flex-wrap gap-x-3 gap-y-1.5">
+      <div className="glass-surface glass-feature-toolbar flex flex-wrap gap-2 border px-2 py-1.5">
         {legend.map((entry) => (
           <button
             key={entry.name}
             type="button"
             data-name={entry.name}
+            aria-pressed={!entry.hidden}
             onClick={() => chartRef.current?.toggleSeries(entry.name)}
             className={cn(
-              "flex items-center gap-1.5 rounded-sm px-1 py-0.5 text-[11px] transition-opacity hover:bg-accent",
+              "flex items-center gap-1.5 glass-control rounded-full border px-2.5 py-1 text-xs transition-opacity hover:text-primary",
               entry.hidden && "opacity-40",
             )}
             title={entry.hidden ? "Show this series" : "Hide this series"}

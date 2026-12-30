@@ -32,6 +32,7 @@ import {
 import { Progress } from "@/components/ui/progress";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Separator } from "@/components/ui/separator";
+import { GlassLens } from "@/components/liquid-glass/glass-lens";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useT } from "@/lib/i18n";
 import { api } from "@/lib/api";
@@ -727,7 +728,7 @@ export function NodePanel({
         // `fixed` and the body portal give the sheet the full window width,
         // independent of how far down the page the map card happens to sit.
         "fixed inset-x-(--shell-gutter) bottom-(--shell-gutter) z-40 flex flex-col overflow-hidden",
-        "glass-surface rounded-2xl border",
+        "glass-surface glass-sheet border",
         "outline-none",
         // Suppress the slide transition while dragging, or an edge lags the
         // pointer by one animation frame.
@@ -858,7 +859,7 @@ export function NodePanel({
                 aria-label={t("Show the neighbourhood")}
                 title={t("Show the neighbourhood")}
                 onClick={() => setCollapsed(false)}
-                className="flex w-8 shrink-0 flex-col items-center gap-2 border-r py-3 text-muted-foreground outline-none transition-colors hover:bg-accent/40 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+                className="flex w-8 shrink-0 flex-col items-center gap-2 border-r py-3 text-muted-foreground outline-none glass-hoverable transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
               >
                 <ChevronRight className="h-4 w-4" />
                 <span
@@ -952,16 +953,20 @@ export function NodePanel({
                 onValueChange={setTab}
                 className="flex min-h-0 flex-1 flex-col gap-0"
               >
-                <div className="border-b px-2">
-                  <TabsList variant="line" className="h-8 w-full justify-start gap-0">
+                <div className="overflow-x-auto border-b p-2">
+                  <TabsList data-glass-host="" className="glass-control relative isolate h-8 min-w-full justify-start gap-0 rounded-xl border">
+                    <GlassLens value={tab} />
                     {TABS.map((item) => (
                       <TabsTrigger
                         key={item.value}
                         value={item.value}
                         data-testid={`map-tab-${item.value}`}
-                        className="flex-none px-2 text-[11px] data-[state=active]:text-foreground"
+                        className="flex-none rounded-lg px-2 text-[11px] data-[state=active]:border-transparent data-[state=active]:bg-transparent data-[state=active]:text-primary dark:data-[state=active]:border-transparent dark:data-[state=active]:bg-transparent dark:data-[state=active]:text-primary [[data-glass-traveling]_&]:text-foreground"
                       >
-                        {t(item.label)}
+                        {tab === item.value && (
+                          <span aria-hidden data-glass-highlight className="pointer-events-none absolute inset-0 rounded-lg bg-[color-mix(in_srgb,var(--primary)_22%,var(--card))] [[data-glass-moving]_&]:opacity-0" />
+                        )}
+                        <span className="relative z-20">{t(item.label)}</span>
                       </TabsTrigger>
                     ))}
                   </TabsList>

@@ -6,7 +6,16 @@
 /* Theme colors and shared materials for the dashboard. */
 :root {
   --radius: 0.625rem;
-  --shell-gutter: clamp(6px, 0.85vw, 12px);
+  --shell-gutter: clamp(6px, 1vw, 16px);
+  --surface-radius: 24px;
+  --palette-ambient: #c18e66;
+  --material-base: #fff;
+  --material-lift: rgb(255 255 255 / .70);
+  --material-shadow: rgb(45 58 76 / .14);
+  --glass-raised-fill: color-mix(in srgb, white 90%, var(--primary));
+  --glass-raised-edge: rgb(255 255 255 / .82);
+  --scroll-indicator: color-mix(in srgb, var(--foreground) 37%, transparent);
+  --scroll-indicator-hover: color-mix(in srgb, var(--foreground) 60%, transparent);
   color-scheme: light;
 
   --surface-map: #f0f3f7;
@@ -14,6 +23,15 @@
   --glass-fallback: #fff;
   --glass-rim: rgba(37, 53, 72, .16);
   --glass-blur: 20px;
+  --glass-edge: color-mix(in srgb, var(--primary) 18%, var(--border));
+  --glass-control-fill: color-mix(in srgb, var(--glass-raised-fill) 65%, var(--card));
+  --glass-field-fill: color-mix(in srgb, var(--glass-raised-fill) 82%, var(--card));
+  --glass-hover-tint: color-mix(in srgb, var(--primary) 17%, transparent);
+  --glass-hover-rim: color-mix(in srgb, var(--primary) 31%, var(--glass-raised-edge));
+  --glass-hover-sheen: linear-gradient(145deg, var(--glass-raised-edge), transparent 76%);
+  --glass-hover-face: linear-gradient(var(--glass-hover-rim), var(--glass-hover-rim)) top / 100% 1px no-repeat,
+    var(--glass-hover-sheen);
+  --glass-data-fill: color-mix(in srgb, var(--card) 96%, var(--primary));
   --glass-highlight: rgba(255, 255, 255, .7);
   --background: #f6f7f9;
   --foreground: #1a1f27;
@@ -62,7 +80,12 @@
   --surface-map: #15171b;
   --card: #1d1f24;
   --card-foreground: var(--foreground);
-  --glass: rgba(39, 40, 44, .68);
+  --material-base: #202734;
+  --material-lift: rgb(229 241 255 / .20);
+  --material-shadow: rgb(0 0 0 / .32);
+  --glass-raised-fill: color-mix(in srgb, #354252 78%, var(--primary));
+  --glass-raised-edge: rgb(230 243 255 / .32);
+  --glass: rgba(34, 39, 49, .64);
   --glass-highlight: rgba(255, 249, 240, .12);
   --glass-fallback: #28292e;
   --glass-rim: rgba(255, 255, 255, 0.18);
@@ -93,29 +116,352 @@
   --chart-5: #b48ef2;
 }
 
-/* Keep the backdrop visible through floating surfaces. Main data surfaces stay opaque. */
+:root[data-glass-palette="ocean"] {
+  --palette-light: #075bb5;
+  --palette-dark: #86c2ff;
+  --palette-ambient: #0a84ff;
+}
+:root[data-glass-palette="mint"] {
+  --palette-light: #087054;
+  --palette-dark: #80dcc0;
+  --palette-ambient: #30d158;
+}
+:root[data-glass-palette="rose"] {
+  --palette-light: #a82662;
+  --palette-dark: #ffaacf;
+  --palette-ambient: #ff375f;
+}
+:root[data-glass-palette]:not([data-glass-palette="amber"]) {
+  --primary: var(--palette-light);
+  --link: var(--primary);
+  --ring: var(--primary);
+  --chart-1: var(--primary);
+  --accent: color-mix(in srgb, var(--primary) 10%, var(--card));
+}
+:root.dark[data-glass-palette]:not([data-glass-palette="amber"]) {
+  --primary: var(--palette-dark);
+  --primary-foreground: #101419;
+  --glass: color-mix(in srgb, var(--glass-fallback) 74%, transparent);
+  --glass-fallback: color-mix(in srgb, #25272e 88%, var(--palette-ambient));
+  --glass-highlight: color-mix(in srgb, var(--primary) 13%, transparent);
+}
+/* Regular glass belongs to navigation and layers that sit above data. */
+#app-shell {
+  background:
+    radial-gradient(ellipse at 2% 12%, color-mix(in srgb, var(--palette-ambient) 24%, transparent), transparent 36%),
+    radial-gradient(ellipse at 96% 0%, color-mix(in srgb, var(--palette-ambient) 12%, transparent), transparent 28%),
+    var(--background);
+}
 .glass-surface {
+  --surface-opacity: 72%;
   color: var(--foreground);
   background: var(--glass-fallback);
   border-color: var(--glass-rim);
-  box-shadow: inset 0 1px var(--glass-highlight), 0 8px 24px rgb(0 0 0 / .18);
+  box-shadow: inset 0 1px var(--material-lift), 0 12px 32px -12px var(--material-shadow);
+}
+.glass-navigation {
+  --surface-opacity: 54%;
+  border-radius: var(--surface-radius);
+}
+.glass-sheet {
+  --surface-opacity: 85%;
+  border-radius: var(--surface-radius);
+  box-shadow: inset 0 1px var(--material-lift), 0 20px 54px var(--material-shadow);
+}
+.glass-island {
+  --surface-opacity: 59%;
+  border-radius: 24px;
 }
 @supports (backdrop-filter: blur(1px)) {
   .glass-surface {
-    background: linear-gradient(155deg, var(--glass-highlight), transparent 65%), var(--glass);
-    backdrop-filter: blur(var(--glass-blur)) saturate(115%);
+    background:
+      linear-gradient(155deg, color-mix(in srgb, var(--material-lift) 42%, transparent), transparent 38%),
+      color-mix(in srgb, var(--material-base) var(--surface-opacity), transparent);
+    backdrop-filter: blur(var(--glass-blur)) saturate(150%);
   }
 }
-.map-canvas {
-  background-color: var(--surface-map);
-  background-image: radial-gradient(color-mix(in srgb, var(--muted-foreground) 15%, transparent) 1px, transparent 1px);
-  background-size: 24px 24px;
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+  .glass-surface {
+    background: var(--glass-fallback);
+    backdrop-filter: none;
+  }
 }
-.dark #app-shell {
+.glass-timeline-controls {
+  --surface-opacity: 65%;
+  background-color: var(--glass-raised-fill);
+  border-color: var(--glass-rim);
+}
+.glass-brush {
+  --surface-opacity: 74%;
+  border-radius: 18px;
+}
+.glass-brush-plot {
+  background: linear-gradient(145deg, color-mix(in srgb, var(--glass-raised-fill) 34%, transparent), transparent 72%),
+    color-mix(in srgb, var(--surface-map) 78%, transparent);
+  box-shadow: inset 0 0 0 1px var(--glass-rim);
+}
+@supports (backdrop-filter: blur(1px)) {
+  .glass-timeline-controls {
+    background:
+      linear-gradient(125deg, color-mix(in srgb, var(--glass-raised-fill) 42%, transparent), transparent 62%),
+      color-mix(in srgb, var(--material-base) var(--surface-opacity), transparent);
+  }
+}
+.glass-segment-track {
+  background-color: color-mix(in srgb, var(--glass-raised-fill) 38%, transparent);
+  border-color: var(--glass-rim);
+}
+.glass-raised {
+  position: relative;
+}
+/* The edge remains visible when the upstream renderer takes over the fill. */
+.glass-raised::after,
+.glass-search-control > [data-glass-host]::after {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  content: "";
+  box-shadow:
+    inset 0 1px var(--glass-raised-edge),
+    0 3px 6px -2px var(--material-shadow);
+}
+/* Paint above the renderer where a live glass control owns its background. */
+:is([data-glass-host]:is(button, a, [role="combobox"]), [data-glass-anchor]:is(button, a), .glass-field-raised,
+    .glass-search-control > [data-glass-host]):not(:disabled, [aria-disabled="true"], [data-disabled], :has(input:disabled)):is(:hover, :focus-within)::after {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  content: "";
+  background: linear-gradient(145deg, var(--glass-hover-tint), transparent 74%);
+  box-shadow: inset 0 1px var(--glass-hover-rim), 0 3px 6px -2px var(--material-shadow);
+}
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+  .glass-timeline-controls {
+    background: var(--glass-fallback);
+  }
+}
+.glass-filter-shelf {
+  --surface-opacity: 73%;
+  border-radius: 22px;
+}
+.glass-feature-toolbar {
+  --surface-opacity: 72%;
+  border-radius: 20px;
+}
+.glass-filter-chip {
+  border-color: var(--glass-rim);
+  background: color-mix(in srgb, var(--card) 62%, transparent);
+  box-shadow: inset 0 1px var(--glass-highlight);
+}
+
+/* Native overflow keeps browser gestures and keyboard scrolling. Both axes
+   and the Radix viewport use the same quiet, translucent indicator. */
+:root {
+  scrollbar-width: thin;
+  scrollbar-color: var(--scroll-indicator) transparent;
+}
+@supports selector(::-webkit-scrollbar) {
+  :root {
+    scrollbar-width: auto;
+    scrollbar-color: auto;
+  }
+  ::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+  ::-webkit-scrollbar-thumb {
+    min-width: 24px;
+    min-height: 24px;
+    border: 2px solid transparent;
+    border-radius: 999px;
+    background: var(--scroll-indicator) padding-box;
+  }
+  ::-webkit-scrollbar-thumb:hover,
+  ::-webkit-scrollbar-thumb:active {
+    background-color: var(--scroll-indicator-hover);
+  }
+  ::-webkit-scrollbar-track,
+  ::-webkit-scrollbar-corner {
+    background: transparent;
+  }
+  ::-webkit-scrollbar-button {
+    display: none;
+  }
+}
+.glass-scroll-thumb {
+  background-color: var(--scroll-indicator);
+}
+[data-slot="scroll-area-scrollbar"]:is(:hover, :active) .glass-scroll-thumb {
+  background-color: var(--scroll-indicator-hover);
+}
+@media (prefers-contrast: more) {
+  :root {
+    --scroll-indicator: var(--foreground);
+    --scroll-indicator-hover: var(--primary);
+  }
+}
+@media (forced-colors: active) {
+  .glass-scroll-thumb {
+    forced-color-adjust: none;
+    background: ButtonText;
+  }
+}
+
+.map-canvas {
+  border-color: var(--glass-rim);
   background:
-    radial-gradient(ellipse at 1% 9%, rgb(133 129 122 / .30), transparent 32%),
-    radial-gradient(ellipse at 10% 95%, rgb(91 87 82 / .24), transparent 36%),
-    var(--background);
+    radial-gradient(color-mix(in srgb, var(--muted-foreground) 19%, transparent) 1px, transparent 1px) 0 0 / 24px 24px,
+    radial-gradient(ellipse at 100% 0%, color-mix(in srgb, var(--palette-ambient) 22%, transparent), transparent 43%),
+    radial-gradient(ellipse at 8% 20%, color-mix(in srgb, var(--palette-ambient) 10%, transparent), transparent 49%),
+    var(--surface-map);
+  box-shadow: inset 0 1px var(--glass-highlight), inset 0 0 32px color-mix(in srgb, var(--background) 30%, transparent);
+}
+.glass-search-control > [data-glass-host] {
+  /* GlassSearch takes layout classes on its root and reads tint from its host. */
+  background-color: var(--glass-field-fill);
+}
+.glass-field-raised input::placeholder {
+  color: var(--muted-foreground);
+}
+.glass-button {
+  background-image: linear-gradient(152deg, color-mix(in srgb, var(--glass-raised-edge) 58%, transparent), transparent 68%);
+  box-shadow: inset 0 1px color-mix(in srgb, var(--glass-raised-edge) 70%, transparent),
+    0 2px 5px -3px var(--material-shadow);
+}
+.glass-quiet-control {
+  border: 1px solid transparent;
+  background-color: color-mix(in srgb, var(--glass-raised-fill) 24%, transparent);
+}
+.glass-quiet-control:where([aria-pressed="true"], [aria-expanded="true"]) {
+  border-color: var(--glass-rim);
+  background-color: var(--glass-control-fill);
+}
+.glass-button:where(:hover, :focus-visible):not(:disabled, [aria-disabled="true"]) {
+  background-image: var(--glass-hover-sheen);
+}
+:is(.glass-hoverable, .glass-quiet-control, [data-glass-host][role="toolbar"] > button,
+    [data-glass-host][role="tablist"] > [role="tab"]):where(:hover, :focus-visible):not(:disabled, [aria-disabled="true"], [data-disabled], [data-glass-ready]),
+[data-glass-popup] :is([role="option"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"])[data-highlighted]:not([data-disabled], [aria-disabled="true"]),
+[data-slot="command-item"][data-selected="true"]:not([data-disabled="true"]),
+[data-slot="select-item"][data-highlighted]:not([data-disabled]) {
+  background: var(--glass-hover-face) var(--glass-hover-tint);
+}
+.glass-quiet-control:disabled {
+  box-shadow: none;
+}
+.glass-control {
+  background-color: var(--glass-control-fill);
+  background-image: linear-gradient(145deg, var(--glass-highlight), transparent 72%);
+  border-color: var(--glass-edge);
+  box-shadow: inset 0 1px var(--glass-highlight);
+}
+.glass-control[data-glass-ready] {
+  background-image: none;
+}
+.glass-control:where(:hover, :focus-visible):not(:disabled, [aria-disabled="true"], [data-glass-ready]) {
+  background-image: var(--glass-hover-face);
+}
+[data-map-card]:is(:hover, :focus-within) {
+  background-image: var(--glass-hover-face);
+  border-color: var(--glass-hover-rim);
+}
+.glass-data {
+  background-color: var(--glass-data-fill);
+  border-color: var(--border);
+}
+.glass-list {
+  border-color: var(--glass-rim);
+  background:
+    radial-gradient(ellipse at top left, color-mix(in srgb, var(--primary) 9%, transparent), transparent 75%) 0 0 / 100% 16rem no-repeat,
+    var(--glass-data-fill);
+  box-shadow: inset 0 1px var(--material-lift), 0 10px 26px -20px var(--material-shadow);
+}
+.glass-list-header {
+  background:
+    linear-gradient(145deg, color-mix(in srgb, var(--material-lift) 32%, transparent), transparent 64%),
+    color-mix(in srgb, var(--material-base) 94%, var(--primary));
+  box-shadow: inset 0 -1px var(--glass-rim);
+}
+@media (prefers-reduced-transparency: no-preference) and (prefers-contrast: no-preference) {
+  .glass-list-header.glass-pinned-header {
+    background-color: color-mix(in srgb, var(--material-base) 88%, transparent);
+    backdrop-filter: blur(16px) saturate(125%);
+  }
+}
+[data-slot="table-body"] > .glass-list-row {
+  border-color: var(--border);
+}
+[data-slot="table-body"] > .glass-list-row:nth-child(even) {
+  background-color: color-mix(in srgb, var(--foreground) 2%, transparent);
+}
+.glass-list-row:where(:hover, :focus-within) {
+  background: var(--glass-hover-face) var(--glass-hover-tint);
+}
+[data-slot="table-body"] > .glass-list-row:is(:hover, :focus-within) {
+  background-color: var(--glass-hover-tint);
+}
+.glass-list-row:is([data-state="selected"], [aria-selected="true"], [aria-expanded="true"]),
+[data-slot="table-body"] > .glass-list-row:is([data-state="selected"], [aria-selected="true"], [aria-expanded="true"]) {
+  background-color: color-mix(in srgb, var(--primary) 15%, var(--card));
+}
+.glass-meter {
+  background: color-mix(in srgb, var(--foreground) 10%, transparent);
+  box-shadow: inset 0 1px 2px var(--material-shadow);
+}
+.glass-meter > span {
+  background: linear-gradient(to bottom, color-mix(in srgb, var(--primary) 80%, white), var(--primary));
+}
+.glass-metric {
+  min-width: 0;
+  background:
+    linear-gradient(150deg, color-mix(in srgb, var(--material-lift) 36%, transparent), transparent 72%),
+    color-mix(in srgb, var(--glass-data-fill) 94%, var(--primary));
+  border-color: var(--glass-rim);
+  box-shadow: inset 0 1px color-mix(in srgb, var(--material-lift) 55%, transparent);
+}
+/* A single rim connects metric cells and keeps their separators aligned. */
+.metric-band {
+  gap: 1px;
+  border: 1px solid var(--glass-rim);
+  border-radius: 18px;
+  overflow: hidden;
+  background: var(--border);
+}
+.metric-band > .glass-metric {
+  box-shadow: none;
+}
+.overview-metric-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr));
+  gap: 8px;
+}
+.overview-glass-panel {
+  min-width: 0;
+  border: 1px solid var(--glass-rim);
+  background: linear-gradient(150deg, color-mix(in srgb, var(--glass-raised-fill) 40%, transparent), transparent 78%),
+    var(--material-base);
+  color: var(--foreground);
+}
+.overview-glass-panel [data-slot="table-header"] {
+  background: color-mix(in srgb, var(--glass-raised-fill) 28%, transparent);
+}
+.glass-status {
+  border-color: var(--glass-rim);
+  background: color-mix(in srgb, var(--glass-raised-fill) 52%, transparent);
+  color: var(--muted-foreground);
+  box-shadow: inset 0 1px var(--glass-highlight);
+}
+.glass-status-live {
+  border-color: color-mix(in srgb, var(--success) 30%, var(--glass-rim));
+  background: color-mix(in srgb, var(--success) 13%, transparent);
+  color: var(--success);
+}
+.glass-detail-inset {
+  border-color: var(--glass-rim);
+  background: color-mix(in srgb, var(--background) 58%, var(--card));
+  box-shadow: inset 0 1px 0 var(--border);
 }
 @theme inline {
   --color-background: var(--background);
@@ -166,6 +512,12 @@
   html,
   body {
     height: 100%;
+  }
+
+  html {
+    /* Glass reflections and toast transitions can paint outside the viewport.
+       Data regions provide their own horizontal scrolling. */
+    overflow-x: clip;
   }
 
   body {

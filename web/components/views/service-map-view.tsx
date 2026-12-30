@@ -17,7 +17,8 @@ import { Search, X } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { EmptyState } from "@/components/empty-state";
 import { QueryProgress } from "@/components/ui/query-progress";
-import { Input } from "@/components/ui/input";
+import { GlassCard } from "@/components/liquid-glass/glass-card";
+import { GlassInput } from "@/components/liquid-glass/glass-input";
 import { formatCount, formatDuration } from "@/lib/format";
 import { useT } from "@/lib/i18n";
 import {
@@ -338,18 +339,24 @@ export function ServiceMapView() {
   return (
     <div className="relative flex h-full min-h-0 flex-col gap-2">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <span data-testid="map-summary" className="text-xs font-medium text-muted-foreground">
+        <GlassCard
+          data-testid="map-summary"
+          material="tinted"
+          surface="liquid"
+          className="glass-raised min-w-0 max-w-full rounded-full border border-border bg-(--glass-raised-fill) px-3.5 py-2 text-xs font-medium tabular-nums text-foreground"
+        >
           {workloads} {t("workloads")} · {services} {t("services")} · {graph.edges.length}{" "}
           {t("edges")} · {formatCount(totalConnections)} {t("new connections")}
-        </span>
+        </GlassCard>
         {/* Search: the only way to find one card among sixty without reading
             sixty cards. The list opens over the map, not over the legend. */}
         <div className="relative w-full sm:w-64" data-testid="map-search-wrap" data-map-search="">
-          <Search
-            aria-hidden="true"
-            className="pointer-events-none absolute left-2 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground"
-          />
-          <Input
+          <GlassInput
+            size="sm"
+            start={<Search />}
+            clearable={false}
+            material="tinted"
+            className="glass-raised glass-field-raised w-full bg-(--glass-field-fill) pr-8! text-foreground"
             ref={searchInput}
             id="map-search"
             data-testid="map-search"
@@ -360,10 +367,9 @@ export function ServiceMapView() {
             aria-autocomplete="list"
             aria-label={t("Find a node")}
             placeholder={t("Find a node")}
-            className="h-9 pl-8 pr-12 text-sm"
             onFocus={() => setSearchOpen(true)}
-            onChange={(event) => {
-              setQuery(event.target.value);
+            onValueChange={(value) => {
+              setQuery(value);
               setCursor(0);
               setSearchOpen(true);
             }}
@@ -395,7 +401,7 @@ export function ServiceMapView() {
             <button
               type="button"
               aria-label={t("Clear search")}
-              className="absolute right-7 top-1/2 -translate-y-1/2 rounded p-0.5 text-muted-foreground hover:text-foreground"
+              className="glass-quiet-control absolute right-1.5 top-1/2 grid size-5 -translate-y-1/2 place-items-center rounded-full text-muted-foreground hover:text-foreground"
               onClick={() => {
                 setQuery("");
                 setSearchOpen(false);
@@ -405,7 +411,7 @@ export function ServiceMapView() {
               <X className="size-3" />
             </button>
           ) : (
-            <kbd className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 rounded border border-white/10 px-1 font-mono text-[9px] text-muted-foreground">
+            <kbd className="glass-detail-inset pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 rounded-md border px-1.5 font-mono text-[10px] text-muted-foreground">
               /
             </kbd>
           )}
@@ -415,7 +421,7 @@ export function ServiceMapView() {
               id="map-search-results"
               role="listbox"
               aria-label={t("Find a node")}
-              className="glass-surface absolute right-0 top-full z-40 mt-1 w-full overflow-hidden rounded-xl border"
+              className="glass-surface glass-sheet absolute right-0 top-full z-40 mt-1 w-full overflow-hidden border p-1.5"
             >
               {matches.length ? (
                 matches.map((node, index) => (
@@ -426,7 +432,7 @@ export function ServiceMapView() {
                     aria-selected={index === activeCursor}
                     data-testid="map-search-hit"
                     className={cn(
-                      "flex w-full items-baseline gap-2 px-3 py-2 text-left text-xs",
+                      "glass-list-row flex w-full items-baseline gap-2 rounded-xl px-3 py-2 text-left text-xs",
                       index === activeCursor ? "bg-accent text-foreground" : "text-foreground/80",
                     )}
                     onPointerEnter={() => setCursor(index)}
@@ -450,7 +456,7 @@ export function ServiceMapView() {
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
         <button
           type="button"
-          className="flex items-center gap-1 rounded-md px-1.5 py-1 outline-none aria-pressed:bg-accent aria-pressed:text-primary hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+          className="glass-quiet-control flex items-center gap-1 rounded-full px-2 py-1 outline-none aria-pressed:bg-primary/14 aria-pressed:text-primary hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
           aria-pressed={kindFilter === "workload"}
           data-testid="map-kind-workload"
           onClick={() => setKindFilter((current) => (current === "workload" ? null : "workload"))}
@@ -461,7 +467,7 @@ export function ServiceMapView() {
         </button>
         <button
           type="button"
-          className="flex items-center gap-1 rounded-md px-1.5 py-1 outline-none aria-pressed:bg-accent aria-pressed:text-primary hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+          className="glass-quiet-control flex items-center gap-1 rounded-full px-2 py-1 outline-none aria-pressed:bg-primary/14 aria-pressed:text-primary hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
           aria-pressed={kindFilter === "service"}
           data-testid="map-kind-service"
           onClick={() => setKindFilter((current) => (current === "service" ? null : "service"))}
@@ -472,7 +478,7 @@ export function ServiceMapView() {
         </button>
         <button
           type="button"
-          className="flex items-center gap-1 rounded-md px-1.5 py-1 outline-none aria-pressed:bg-accent aria-pressed:text-primary hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+          className="glass-quiet-control flex items-center gap-1 rounded-full px-2 py-1 outline-none aria-pressed:bg-primary/14 aria-pressed:text-primary hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
           aria-pressed={kindFilter === "external"}
           data-testid="map-kind-external"
           onClick={() => setKindFilter((current) => (current === "external" ? null : "external"))}

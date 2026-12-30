@@ -2,6 +2,7 @@
 
 import { useEffect } from "react";
 
+import { GlassToaster } from "@/components/liquid-glass/glass-toast";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { dashboardStore } from "@/lib/store";
 import { settingsStore } from "@/lib/settings";
@@ -40,7 +41,8 @@ export function Providers({ children }: { children: React.ReactNode }) {
     // static HTML ships dark, and this swaps to light (or back) as soon as the
     // client takes over.
     const applyTheme = () => {
-      const mode = settingsStore.getSnapshot().theme;
+      const { theme: mode, glassPalette } = settingsStore.getSnapshot();
+      document.documentElement.dataset.glassPalette = glassPalette;
       const dark = mode === "dark" || (mode === "system" && window.matchMedia("(prefers-color-scheme: dark)").matches);
       document.documentElement.classList.toggle("dark", dark);
     };
@@ -55,5 +57,10 @@ export function Providers({ children }: { children: React.ReactNode }) {
     };
   }, []);
 
-  return <TooltipProvider delayDuration={300}>{children}</TooltipProvider>;
+  return (
+    <TooltipProvider delayDuration={300}>
+      {children}
+      <GlassToaster side="top" align="end" />
+    </TooltipProvider>
+  );
 }

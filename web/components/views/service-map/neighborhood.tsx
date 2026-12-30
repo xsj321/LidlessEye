@@ -26,7 +26,7 @@ import { Maximize2, Minus, Plus } from "lucide-react";
 import { KIND, edgeWeight, formatRate, nodeLabel, nodeMeta, visibleEdges } from "@/lib/servicemap-graph";
 import type { Box } from "@/lib/servicemap-graph";
 import type { ServiceMapEdge, ServiceMapNode } from "@/lib/types";
-import { Button } from "@/components/ui/button";
+import { GlassButtonGroup, GlassButtonGroupItem } from "@/components/liquid-glass/glass-button-group";
 
 import { EdgeLayer, edgeKey } from "./edge-layer";
 import {
@@ -1068,35 +1068,32 @@ export function Neighborhood({
           <span className="mr-1 font-mono">
             {inbound.length} in · {outbound.length} out
           </span>
-          <span data-map-controls className="flex items-center gap-0.5">
-            <Button
-              variant="ghost"
-              size="xs"
+          <GlassButtonGroup data-map-controls size="sm" material="clear" surface="frosted" aria-label="Neighbourhood controls">
+            <GlassButtonGroupItem
+              className="px-0!"
               aria-label="Zoom neighbourhood in"
               data-testid="map-neighborhood-zoom-in"
               onClick={() => zoomBy(ZOOM.step)}
             >
               <Plus />
-            </Button>
-            <Button
-              variant="ghost"
-              size="xs"
+            </GlassButtonGroupItem>
+            <GlassButtonGroupItem
+              className="px-0!"
               aria-label="Zoom neighbourhood out"
               data-testid="map-neighborhood-zoom-out"
               onClick={() => zoomBy(1 / ZOOM.step)}
             >
               <Minus />
-            </Button>
-            <Button
-              variant="ghost"
-              size="xs"
+            </GlassButtonGroupItem>
+            <GlassButtonGroupItem
+              className="px-0!"
               aria-label="Fit neighbourhood to view"
               data-testid="map-neighborhood-fit"
               onClick={fit}
             >
               <Maximize2 />
-            </Button>
-          </span>
+            </GlassButtonGroupItem>
+          </GlassButtonGroup>
         </span>
       </div>
       {/* `select-none` is not cosmetic: dragging the map used to select the

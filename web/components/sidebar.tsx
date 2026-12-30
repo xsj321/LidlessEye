@@ -12,6 +12,7 @@
 // hidden. Nothing is unmounted: a keyboard user can Tab through the icons and a
 // tooltip names each one, while the content pane gains the full width.
 
+import { GlassLayer } from "@/components/liquid-glass/glass-layer";
 import { useEffect, useState } from "react";
 import {
   Activity,
@@ -29,7 +30,7 @@ import {
 import type { LucideIcon } from "lucide-react";
 
 import { SettingsDialog } from "@/components/settings-dialog";
-import { Button } from "@/components/ui/button";
+import { GlassButton } from "@/components/liquid-glass/glass-button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useT } from "@/lib/i18n";
 import { dashboardStore } from "@/lib/store";
@@ -80,20 +81,19 @@ function CollapseButton({
   return (
     <Tooltip>
       <TooltipTrigger asChild>
-        <Button
+        <GlassButton
           id="sidebar-toggle"
           data-testid="sidebar-toggle"
-          variant="ghost"
-          size="icon-sm"
-          className="shrink-0"
+          material="tinted"
+          size="sm"
+          className="glass-raised w-8 shrink-0 bg-(--glass-raised-fill) px-0! text-foreground"
+          icon={collapsed ? <PanelLeftOpen /> : <PanelLeftClose />}
+          pull={false}
           aria-label={label}
           aria-expanded={!collapsed}
           aria-controls="tabs"
           onClick={toggle}
-        >
-          {/* Match the size-4 nav icons so the rail looks uniform. */}
-          {collapsed ? <PanelLeftOpen className="size-4" /> : <PanelLeftClose className="size-4" />}
-        </Button>
+        />
       </TooltipTrigger>
       <TooltipContent side="right">{label}</TooltipContent>
     </Tooltip>
@@ -176,7 +176,7 @@ export function Sidebar() {
       data-collapsed={collapsed ? "true" : "false"}
       aria-label={t("Application navigation")}
       className={cn(
-        "glass-surface flex h-full shrink-0 flex-col rounded-2xl border",
+        "glass-surface glass-navigation flex h-full shrink-0 flex-col border",
         "motion-safe:transition-[width] motion-safe:duration-200 motion-safe:ease-out",
         collapsed ? "w-12" : "w-52",
       )}
@@ -192,18 +192,22 @@ export function Sidebar() {
               <TooltipTrigger asChild>
                 <button
                   type="button"
+                  data-glass-host={active ? "" : undefined}
                   data-view={value}
                   data-state={active ? "active" : "inactive"}
                   aria-current={active ? "page" : undefined}
                   title={collapsed ? text : undefined}
                   onClick={() => dashboardStore.setView(value)}
                   className={cn(
-                    "flex h-9 w-full items-center gap-2.5 rounded-lg px-3 text-sm outline-none transition-colors",
-                    "hover:bg-secondary/70 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/70",
-                    "text-muted-foreground data-[state=active]:bg-primary/12 data-[state=active]:text-primary",
+                    "flex h-9 w-full items-center gap-2.5 rounded-full px-3 text-sm outline-none transition-colors",
+                    "hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/70",
+                    active
+                      ? "glass-raised bg-(--glass-raised-fill) text-foreground"
+                      : "glass-hoverable text-muted-foreground",
                     collapsed && "justify-center px-0",
                   )}
                 >
+                  {active && <GlassLayer material="tinted" surface="liquid" swell={false} />}
                   <Icon className="size-4 shrink-0" />
                   <span className={cn("truncate", collapsed && "sr-only")}>{text}</span>
                 </button>

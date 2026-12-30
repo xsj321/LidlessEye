@@ -3,6 +3,8 @@
 import { useEffect, useState } from "react";
 import { ChevronsUpDown, Plus, X } from "lucide-react";
 
+import { GlassButton } from "@/components/liquid-glass/glass-button";
+import { GlassMenu, GlassMenuTrigger, GlassMenuContent, GlassMenuRadioGroup, GlassMenuRadioItem } from "@/components/liquid-glass/glass-menu";
 import { Button } from "@/components/ui/button";
 import {
   Command,
@@ -88,7 +90,7 @@ function ValueCombobox({
           aria-expanded={open}
           disabled={!label}
           title={note || "Label value"}
-          className="w-44 justify-between font-normal"
+          className="w-40 max-w-full justify-between rounded-full font-normal"
         >
           <span className={cn("truncate", !value && "text-muted-foreground")}>
             {value || "value…"}
@@ -150,9 +152,9 @@ function FilterRow({ filter, index }: { filter: LabelFilter; index: number }) {
     // Pasted matcher: show it, let it apply, but do not pretend it is editable
     // with dropdowns it cannot round-trip through.
     return (
-      <span className="flex items-center gap-1 rounded-md border border-dashed bg-secondary/40 py-0.5 pr-0.5 pl-2 filter-row">
+      <span className="glass-filter-chip filter-row inline-flex min-w-0 max-w-full items-center gap-1 rounded-full border border-dashed py-1 pl-3 pr-1">
         <span
-          className="font-mono text-xs text-muted-foreground filter-raw"
+          className="filter-raw truncate font-mono text-xs text-muted-foreground"
           title="Selector expression kept as written"
         >
           {filter.raw}
@@ -172,7 +174,7 @@ function FilterRow({ filter, index }: { filter: LabelFilter; index: number }) {
   }
 
   return (
-    <span className="flex items-center gap-1 rounded-md border bg-secondary/40 p-0.5 filter-row">
+    <span className="glass-filter-chip filter-row flex min-w-0 max-w-full flex-wrap items-center gap-1 rounded-2xl border p-1 sm:inline-flex sm:rounded-full">
       <Select
         value={filter.label ?? ""}
         onValueChange={(value) => update({ label: value, value: "" })}
@@ -180,7 +182,7 @@ function FilterRow({ filter, index }: { filter: LabelFilter; index: number }) {
         <SelectTrigger
           size="sm"
           data-role="label"
-          className="h-7 w-40 border-0 bg-transparent shadow-none"
+          className="w-36 max-w-full rounded-full"
           aria-label="Label name"
         >
           <SelectValue placeholder="label" />
@@ -198,23 +200,18 @@ function FilterRow({ filter, index }: { filter: LabelFilter; index: number }) {
         </SelectContent>
       </Select>
 
-      <Select value={filter.op ?? "="} onValueChange={(value) => update({ op: value })}>
-        <SelectTrigger
-          size="sm"
-          data-role="op"
-          className="h-7 w-28 border-0 bg-transparent shadow-none"
-          aria-label="Operator"
-        >
-          <SelectValue />
-        </SelectTrigger>
-        <SelectContent>
-          {OPS.map(([value, label]) => (
-            <SelectItem key={value} value={value}>
-              {label}
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
+      <GlassMenu>
+        <GlassMenuTrigger data-role="op" aria-label="Operator" className="h-8! rounded-full px-3! text-xs! text-foreground">
+          {OPS.find(([value]) => value === (filter.op ?? "="))?.[1] ?? filter.op}
+        </GlassMenuTrigger>
+        <GlassMenuContent>
+          <GlassMenuRadioGroup value={filter.op ?? "="} onValueChange={(op) => update({ op })}>
+            {OPS.map(([value, label]) => (
+              <GlassMenuRadioItem key={value} value={value}>{label}</GlassMenuRadioItem>
+            ))}
+          </GlassMenuRadioGroup>
+        </GlassMenuContent>
+      </GlassMenu>
 
       <ValueCombobox
         label={filter.label}
@@ -249,38 +246,49 @@ export function FilterBar() {
 
   return (
     <div
-      className="flex flex-wrap items-center gap-2 border-t px-4 py-2 sm:px-6"
+      className="min-w-0 space-y-2 border-t border-border/70 px-3 py-2 sm:px-4"
       id="filters"
       data-testid="filter-bar"
       data-selector={selector}
     >
-      {/* Without a label this row reads as debris under the query bar; naming
-          it is what makes clear these chips are part of the query. */}
-      <span className="text-[11px] whitespace-nowrap text-muted-foreground">
-        {t("Filters")}
-      </span>
-      <Tooltip>
-        <TooltipTrigger asChild>
-          <Button variant="ghost" size="xs" className="filter-add" onClick={addFilter}>
-            <Plus />
-            {t("Add filter")}
-          </Button>
-        </TooltipTrigger>
-        <TooltipContent>Add a label matcher to the selector</TooltipContent>
-      </Tooltip>
+      <div className="flex min-w-0 flex-wrap items-center gap-2">
+        <span className="text-xs font-medium text-muted-foreground">
+          {t("Filters")}
+        </span>
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <GlassButton
+              material="tinted"
+              size="sm"
+              icon={<Plus />}
+              iconPosition="start"
+              className="filter-add bg-primary/15 text-primary"
+              onClick={addFilter}
+            >
+              {t("Add filter")}
+            </GlassButton>
+          </TooltipTrigger>
+          <TooltipContent>Add a label matcher to the selector</TooltipContent>
+        </Tooltip>
+        {selector ? (
+          <code
+            className="min-w-0 max-w-full truncate font-mono text-xs text-muted-foreground sm:ml-auto"
+            title={selector}
+            data-testid="selector-preview"
+          >
+            {selector}
+          </code>
+        ) : null}
+      </div>
 
-      {filters.map((filter, index) => (
-        <FilterRow key={`${index}-${filter.label ?? filter.raw ?? ""}`} filter={filter} index={index} />
-      ))}
+      {filters.length > 0 && (
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          {filters.map((filter, index) => (
+            <FilterRow key={`${index}-${filter.label ?? filter.raw ?? ""}`} filter={filter} index={index} />
+          ))}
+        </div>
+      )}
 
-      {selector ? (
-        <code
-          className="ml-auto truncate font-mono text-[11px] text-muted-foreground"
-          data-testid="selector-preview"
-        >
-          {selector}
-        </code>
-      ) : null}
     </div>
   );
 }

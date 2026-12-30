@@ -20,9 +20,11 @@ import {
   BreadcrumbList,
   BreadcrumbSeparator,
 } from "@/components/ui/breadcrumb";
+import { GlassButtonGroup, GlassButtonGroupItem } from "@/components/liquid-glass/glass-button-group";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { GlassInput } from "@/components/liquid-glass/glass-input";
+import { GlassDropdownMenu, GlassDropdownMenuTrigger, GlassDropdownMenuContent, GlassDropdownMenuItem } from "@/components/liquid-glass/glass-dropdown-menu";
+import { toast } from "@/components/liquid-glass/glass-toast";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import type { Crumb, FlameHover, FlameNodeDetail, LegendEntry } from "@/lib/canvas/flamegraph";
 import type { GraphRenderer, RendererFactory } from "@/lib/analysis/renderer";
@@ -123,7 +125,7 @@ function FrameDetails({
     <aside
       aria-label="Selected frame"
       data-testid="frame-details"
-      className="w-full shrink-0 rounded-md bg-card p-2.5 md:w-72"
+      className="glass-surface glass-sheet w-full shrink-0 border p-3 md:w-72"
     >
       <div className="mb-1.5 flex items-center gap-2">
         <h3 className="text-[11px] font-medium tracking-wide text-muted-foreground uppercase">
@@ -134,7 +136,7 @@ function FrameDetails({
           type="button"
           onClick={onClose}
           aria-label="Close frame details"
-          className="rounded-sm p-0.5 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+          className="rounded-sm p-0.5 text-muted-foreground glass-hoverable transition-colors hover:text-foreground"
         >
           <X className="size-3.5" />
         </button>
@@ -146,7 +148,7 @@ function FrameDetails({
 
       <dl className="mb-2.5 grid grid-cols-2 gap-1.5 text-center">
         {cells.map((cell) => (
-          <div key={cell.label} className="rounded-sm bg-secondary/50 px-1.5 py-1">
+          <div key={cell.label} className="glass-metric rounded-lg border px-2 py-1.5">
             <dt className="text-[9px] uppercase text-muted-foreground">{cell.label}</dt>
             <dd className="font-mono text-[11px]">{cell.primary}</dd>
             <dd className="font-mono text-[9px] text-muted-foreground">{cell.secondary}</dd>
@@ -167,7 +169,7 @@ function FrameDetails({
                 className={
                   current
                     ? "w-full truncate rounded-sm bg-accent px-1 py-0.5 text-left font-mono text-[10px] text-accent-foreground"
-                    : "w-full truncate rounded-sm px-1 py-0.5 text-left font-mono text-[10px] text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground"
+                    : "w-full truncate rounded-sm px-1 py-0.5 text-left font-mono text-[10px] text-muted-foreground glass-hoverable transition-colors hover:text-foreground"
                 }
                 title={node.name}
               >
@@ -235,7 +237,6 @@ export function GraphWorkspace({
   const [hover, setHover] = useState<FlameHover | null>(null);
   const [selected, setSelected] = useState<FlameNodeDetail | null>(null);
   const [copied, setCopied] = useState(false);
-  const [exportOpen, setExportOpen] = useState(false);
 
   const positionTooltip = useCallback(() => {
     const el = tooltipRef.current;
@@ -319,66 +320,64 @@ export function GraphWorkspace({
     } else {
       download(`${fileStem}-${stamp}.json`, graph.toJson(), "application/json");
     }
+    toast.success(`Exported ${extension.toUpperCase()}`);
   };
 
   return (
     <div className="flex min-h-0 flex-col gap-1.5">
       {header}
 
-      <div className="flex flex-wrap items-center gap-2">
-        <div className="relative">
-          <Search className="pointer-events-none absolute top-1/2 left-2 size-3.5 -translate-y-1/2 text-muted-foreground" />
-          <Input
-            type="search"
-            placeholder="Search frames…"
-            aria-label="Search frames"
-            value={search}
-            onChange={(event) => setSearch(event.target.value)}
-            className="h-7 w-56 pl-7 text-xs"
-          />
-        </div>
+      <div className="glass-surface glass-feature-toolbar flex flex-wrap items-center gap-2 border px-3 py-2">
+        <GlassInput
+          type="search"
+          size="sm"
+          start={<Search />}
+          placeholder="Search frames…"
+          aria-label="Search frames"
+          value={search}
+          onValueChange={setSearch}
+          material="tinted"
+          className="glass-raised glass-field-raised w-56 bg-(--glass-field-fill) text-foreground"
+        />
 
-        <div className="flex items-center">
+        <GlassButtonGroup size="sm" material="tinted" className="glass-raised bg-(--glass-control-fill) text-foreground" aria-label="Flamegraph zoom">
           <Tooltip>
             <TooltipTrigger asChild>
-              <Button
-                variant="ghost"
-                size="icon-xs"
+              <GlassButtonGroupItem
+                className="px-0!"
                 aria-label="Zoom out"
                 onClick={() => graphRef.current?.zoomOut()}
               >
                 <ZoomOut />
-              </Button>
+              </GlassButtonGroupItem>
             </TooltipTrigger>
             <TooltipContent>Zoom out (−)</TooltipContent>
           </Tooltip>
           <Tooltip>
             <TooltipTrigger asChild>
-              <Button
-                variant="ghost"
-                size="icon-xs"
+              <GlassButtonGroupItem
+                className="px-0!"
                 aria-label="Zoom in"
                 onClick={() => graphRef.current?.zoomIn()}
               >
                 <ZoomIn />
-              </Button>
+              </GlassButtonGroupItem>
             </TooltipTrigger>
             <TooltipContent>Zoom in (+)</TooltipContent>
           </Tooltip>
           <Tooltip>
             <TooltipTrigger asChild>
-              <Button
-                variant="ghost"
-                size="icon-xs"
+              <GlassButtonGroupItem
+                className="px-0!"
                 aria-label="Reset zoom"
                 onClick={() => graphRef.current?.reset()}
               >
                 <RotateCcw />
-              </Button>
+              </GlassButtonGroupItem>
             </TooltipTrigger>
             <TooltipContent>Reset zoom (0)</TooltipContent>
           </Tooltip>
-        </div>
+        </GlassButtonGroup>
 
         <span className="flex-1" />
 
@@ -386,44 +385,16 @@ export function GraphWorkspace({
           {match}
         </span>
 
-        <Popover open={exportOpen} onOpenChange={setExportOpen}>
-          <PopoverTrigger asChild>
-            <Button variant="outline" size="xs" id="flame-export">
-              <Download />
-              Export
-            </Button>
-          </PopoverTrigger>
-          <PopoverContent align="end" className="w-52 p-1">
-            {/* The exports describe the view on screen, not the whole profile:
-                a reader who zoomed in wants exactly what they are looking at. */}
-            <button
-              type="button"
-              onClick={() => {
-                exportFile("svg");
-                setExportOpen(false);
-              }}
-              className="flex w-full flex-col rounded-sm px-2 py-1.5 text-left transition-colors hover:bg-accent"
-            >
-              <span className="text-xs">Vector (SVG)</span>
-              <span className="text-[10px] text-muted-foreground">
-                The current view, as drawn
-              </span>
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                exportFile("json");
-                setExportOpen(false);
-              }}
-              className="flex w-full flex-col rounded-sm px-2 py-1.5 text-left transition-colors hover:bg-accent"
-            >
-              <span className="text-xs">Data (JSON)</span>
-              <span className="text-[10px] text-muted-foreground">
-                Payload, zoom and selection
-              </span>
-            </button>
-          </PopoverContent>
-        </Popover>
+        <GlassDropdownMenu>
+          <GlassDropdownMenuTrigger id="flame-export">
+            <Download />
+            Export
+          </GlassDropdownMenuTrigger>
+          <GlassDropdownMenuContent align="end" className="w-52">
+            <GlassDropdownMenuItem onSelect={() => exportFile("svg")}>Vector (SVG)</GlassDropdownMenuItem>
+            <GlassDropdownMenuItem onSelect={() => exportFile("json")}>Data (JSON)</GlassDropdownMenuItem>
+          </GlassDropdownMenuContent>
+        </GlassDropdownMenu>
       </div>
 
       {/* The breadcrumb is always present: an empty row left the reader with
@@ -447,7 +418,7 @@ export function GraphWorkspace({
                 <BreadcrumbItem>
                   <button
                     type="button"
-                    className="rounded-sm px-1 font-mono text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                    className="rounded-sm px-1 font-mono text-[11px] text-muted-foreground glass-hoverable transition-colors hover:text-foreground"
                     onClick={() => graphRef.current?.reset()}
                     data-role="crumb-root"
                   >
@@ -465,7 +436,7 @@ export function GraphWorkspace({
                         className={
                           index === crumbs.length - 1
                             ? "max-w-[320px] truncate rounded-sm px-1 font-mono text-[11px] text-foreground"
-                            : "max-w-[320px] truncate rounded-sm px-1 font-mono text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                            : "max-w-[320px] truncate rounded-sm px-1 font-mono text-[11px] text-muted-foreground glass-hoverable transition-colors hover:text-foreground"
                         }
                         onClick={() => graphRef.current?.focusCrumb(index)}
                       >
@@ -485,7 +456,7 @@ export function GraphWorkspace({
 
       <div className="flex min-h-0 flex-col gap-2 md:flex-row">
         <div className="flex min-w-0 flex-1 flex-col gap-1.5">
-          <div ref={scrollRef} className="fg-scroll rounded-md border bg-background/40">
+          <div ref={scrollRef} className="fg-scroll glass-data rounded-xl border">
             <canvas
               ref={canvasRef}
               className="fg-canvas"
@@ -535,7 +506,7 @@ export function GraphWorkspace({
       {hover ? (
         <div
           ref={tooltipRef}
-          className="pointer-events-none fixed z-50 max-w-xs rounded-md border bg-popover px-2.5 py-2 text-xs text-popover-foreground shadow-md"
+          className="pointer-events-none fixed z-50 glass-surface max-w-xs rounded-xl border px-2.5 py-2 text-xs text-popover-foreground shadow-md"
           role="tooltip"
         >
           <div className="mb-1 max-w-[300px] truncate font-mono text-[11px] font-medium">

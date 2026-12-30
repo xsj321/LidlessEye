@@ -4,7 +4,7 @@ import { ArrowLeftRight } from "lucide-react";
 
 import { FlamegraphCanvas } from "@/components/canvas/flamegraph-canvas";
 import { EmptyState } from "@/components/empty-state";
-import { Button } from "@/components/ui/button";
+import { GlassButton } from "@/components/liquid-glass/glass-button";
 import { QueryProgress } from "@/components/ui/query-progress";
 import { formatClockRange, formatDuration, formatValue } from "@/lib/format";
 import { useT } from "@/lib/i18n";
@@ -58,7 +58,7 @@ function CompareHeader() {
 
   return (
     <div
-      className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-md bg-secondary/40 px-2.5 py-1.5"
+      className="flex flex-wrap items-center gap-x-3 gap-y-1 glass-surface glass-feature-toolbar border px-3 py-2"
       data-testid="compare-summary"
     >
       {side(t("A · Baseline"), baseline, left)}
@@ -72,15 +72,17 @@ function CompareHeader() {
         {ratio === null ? ` (${t("new")})` : ` (${sign}${Math.abs(ratio).toFixed(1)}%)`}
       </span>
       <span className="flex-1" />
-      <Button
-        variant="ghost"
-        size="xs"
+      <GlassButton
+        size="sm"
+        material="tinted"
+        className="glass-raised bg-(--glass-control-fill) text-foreground"
+        icon={<ArrowLeftRight />}
+        iconPosition="start"
         id="compare-swap"
         onClick={() => dashboardStore.swapBaseline()}
       >
-        <ArrowLeftRight />
         {t("Swap")}
-      </Button>
+      </GlassButton>
     </div>
   );
 }

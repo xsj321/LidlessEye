@@ -36,8 +36,13 @@ jobs:
           done
 
       - name: Extract release notes
+        id: notes
         run: |
           tag="${GITHUB_REF_NAME#v}"
+          milestone="$(awk -v heading="## [$tag] - " '
+            index($0, heading) == 1 { sub(/^.* — /, ""); if ($0 !~ /^## /) print; exit }
+          ' CHANGELOG.md)"
+          printf 'title=%s%s\n' "$GITHUB_REF_NAME" "${milestone:+ — $milestone}" >> "$GITHUB_OUTPUT"
           # The section runs until the next `## [` heading, and the file's
           # trailing link-reference definitions (`[0.1.0]: https://…`) are not
           # part of it — they belong to the changelog, not to the release page.
@@ -76,6 +81,7 @@ jobs:
       - name: Publish the release
         uses: softprops/action-gh-release@v2
         with:
+          name: ${{ steps.notes.outputs.title }}
           body_path: release-notes.md
           files: dist/lidlesseye-*.tgz
           fail_on_unmatched_files: true
