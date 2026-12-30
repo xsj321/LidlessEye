@@ -59,6 +59,8 @@ const MAX_MAPS: usize = 256;
 /// different binaries, and re-reading a 10 MB Go function table because it was
 /// evicted by an unrelated one would cost more than the memory saved.
 const MAX_MODULES: usize = 16;
+/// Bound the combined decoded symbol tables as well as the number of images.
+const MAX_CACHED_MODULE_BYTES: usize = 96 * 1024 * 1024;
 
 /// Refuse to map absurd files. A 3 GiB binary is not a profiled service, and
 /// the agent must not be the process that finds out.
@@ -238,6 +240,14 @@ pub(crate) struct Resolved {
 }
 
 impl Module {
+    fn heap_bytes(&self) -> usize {
+        self.loads.capacity() * size_of::<LoadSegment>()
+            + self.syms.capacity() * size_of::<Sym>()
+            + self.syms.iter().map(|sym| sym.name.len()).sum::<usize>()
+            + self.go.as_ref().map_or(0, GoTable::heap_bytes)
+            + self.go_version.as_ref().map_or(0, String::capacity)
+    }
+
     /// Parse `data` as an ELF file. Returns `None` for anything that is not a
     /// readable ELF or carries no symbols at all.
     fn parse(data: &[u8], path: &Path) -> Option<Module> {
@@ -396,13 +406,10 @@ fn collect_symbols(file: &object::File<'_>) -> Vec<Sym> {
     entries.sort_unstable_by_key(|(address, _)| *address);
     entries.dedup_by_key(|(address, _)| *address);
     let mut syms = Vec::with_capacity(entries.len());
-    for (index, (start, name)) in entries.iter().enumerate() {
-        let end = entries.get(index + 1).map_or(u64::MAX, |(next, _)| *next);
-        syms.push(Sym {
-            start: *start,
-            end,
-            name: name.clone(),
-        });
+    let mut entries = entries.into_iter().peekable();
+    while let Some((start, name)) = entries.next() {
+        let end = entries.peek().map_or(u64::MAX, |(next, _)| *next);
+        syms.push(Sym { start, end, name });
     }
     syms
 }
@@ -595,16 +602,17 @@ fn open_module(tgid: u32, mapping: &Mapping) -> Option<(File, &'static str, Iden
 /// whose frames stayed addresses. A private read-only mapping costs the pages
 /// that are actually touched, and the parser only touches the section headers
 /// plus the tables it needs.
-struct Mapped {
+pub(crate) struct Mapped {
     ptr: *mut libc::c_void,
     len: usize,
 }
 
 impl Mapped {
-    fn open(file: &File) -> Option<Self> {
+    pub(crate) fn open(file: &File) -> Option<Self> {
         use std::os::fd::AsRawFd as _;
-        let len = file.metadata().ok()?.len();
-        if len == 0 || len > MAX_MODULE_BYTES {
+        let metadata = file.metadata().ok()?;
+        let len = metadata.len();
+        if !metadata.is_file() || len == 0 || len > MAX_MODULE_BYTES {
             return None;
         }
         // SAFETY: a read-only, private mapping of an open file descriptor; the
@@ -650,6 +658,7 @@ impl Drop for Mapped {
 /// cached so a symbol-less library is not re-read for every unknown address.
 struct CachedModule {
     module: Option<Arc<Module>>,
+    bytes: usize,
     /// Monotonic use counter, for eviction.
     used: u64,
     /// Which route opened the file, for diagnostics.
@@ -734,6 +743,7 @@ pub(crate) struct ModuleCache {
     maps: HashMap<u32, MapsCache>,
     /// `(dev, inode)` → module.
     modules: HashMap<(u64, u64), CachedModule>,
+    module_bytes: usize,
     /// Binaries that produced unnamed frames, keyed by path.
     issues: HashMap<String, ModuleIssue>,
     /// Last value handed out by the use counter.
@@ -981,24 +991,33 @@ impl ModuleCache {
         used: u64,
         route: &'static str,
     ) {
-        if self.modules.len() >= MAX_MODULES {
+        let bytes = module.as_deref().map_or(0, Module::heap_bytes);
+        if let Some(old) = self.modules.remove(&key) {
+            self.module_bytes -= old.bytes;
+        }
+        // Allow one unusually large module so its frames can still be named.
+        // It has to leave before a second table consumes memory.
+        while self.modules.len() >= MAX_MODULES
+            || self.module_bytes + bytes > MAX_CACHED_MODULE_BYTES.max(bytes)
+        {
             let oldest = self
                 .modules
                 .iter()
                 .min_by_key(|(_, entry)| entry.used)
                 .map(|(oldest, _)| *oldest);
-            if let Some(oldest) = oldest {
-                self.modules.remove(&oldest);
-            }
+            let Some(oldest) = oldest else { break };
+            self.module_bytes -= self.modules.remove(&oldest).unwrap().bytes;
         }
         self.modules.insert(
             key,
             CachedModule {
                 module,
+                bytes,
                 used,
                 route,
             },
         );
+        self.module_bytes += bytes;
     }
 
     fn load(&mut self, tgid: u32, mapping: &Mapping) -> (Option<Module>, &'static str) {

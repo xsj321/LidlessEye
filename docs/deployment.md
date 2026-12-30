@@ -183,6 +183,23 @@ Further controls:
 parameters are redacted before parsing and plaintext payloads are not persisted.
 Java's JSSE and HTTP/2's compressed headers contribute no host either way.
 
+### Agent memory
+
+CPU and off-CPU symbolization can cause short RSS peaks when the agent opens
+large ELF and DWARF tables. The fallback module cache has a byte budget.
+If process RSS reaches the symbolizer's memory threshold, the collector
+releases its DWARF cache and resolves new addresses using ELF symbols and
+the existing Go and JIT fallbacks. Frames already resolved stay available.
+New frames collected during memory pressure may have fewer inline calls or
+source locations. The profiler resumes loading DWARF after RSS recovers.
+Go heap target discovery and static TLS discovery borrow ELF tables from
+the running executable, so inventory scans avoid copying large binaries
+into the agent's anonymous memory.
+
+Use the agent container's `memory.peak` and `memory.events` together with
+the node's workload mix when sizing `agent.resources.limits.memory`.
+Process RSS excludes kernel allocations such as eBPF maps and perf buffers.
+
 ### Authentication
 
 ```bash

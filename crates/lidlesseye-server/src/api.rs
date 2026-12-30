@@ -1925,12 +1925,16 @@ pub async fn memory_processes(
     headers: HeaderMap,
     params: Params,
 ) -> Result<Response, ApiError> {
-    state.authorize(&headers)?;
+    let caller = state.authorize(&headers)?;
     let workload = params
         .get("workload")
         .ok_or_else(|| ApiError::bad_request("`workload` is required"))?;
     let limit = params.usize_param("limit", 20).clamp(1, 200);
-    let (processes, omitted, pods) = state.inner.processes.top(workload, limit);
+    let (processes, omitted, pods) =
+        state
+            .inner
+            .processes
+            .top(&caller.tenant.to_string(), workload, limit);
     Ok(Json(json!({
         "workload": workload,
         "pods": pods,
@@ -1942,13 +1946,20 @@ pub async fn memory_processes(
 
 /// `POST /api/v1/memory/processes`
 ///
-/// The shim walks the pod's `/proc` every flush and sends the top of the list.
+/// A collector can publish several pod snapshots in one request.
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+pub enum ProcessReportBody {
+    Single(crate::processes::ProcessReport),
+    Batch(Vec<crate::processes::ProcessReport>),
+}
+
 pub async fn memory_processes_report(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Json(body): Json<crate::processes::ProcessReport>,
+    Json(body): Json<ProcessReportBody>,
 ) -> Result<Response, ApiError> {
-    state.authorize(&headers)?;
+    let caller = state.authorize(&headers)?;
     if let Some(redirect) = writer_redirect(&state, "/api/v1/memory/processes", None) {
         return Ok(redirect);
     }
@@ -1957,10 +1968,17 @@ pub async fn memory_processes_report(
             "this replica is a standby; live reports go to the active one",
         ));
     }
-    if body.workload.is_empty() {
+    let mut reports = match body {
+        ProcessReportBody::Single(report) => vec![report],
+        ProcessReportBody::Batch(reports) => reports,
+    };
+    if reports.iter().any(|report| report.workload.is_empty()) {
         return Err(ApiError::bad_request("`workload` is required"));
     }
-    let stored = state.inner.processes.record(body);
+    for report in &mut reports {
+        report.tenant = caller.tenant.to_string();
+    }
+    let stored = state.inner.processes.record_many(reports) > 0;
     Ok(Json(json!({ "stored": stored })).into_response())
 }
 

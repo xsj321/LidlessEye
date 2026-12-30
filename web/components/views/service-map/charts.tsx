@@ -435,6 +435,11 @@ export function StackedBarChart({
   const t = useT();
   const descriptionId = useId();
   const label = description ?? `Stacked bars of ${series.length} series over the selected window`;
+  const titles = new Map(series.map(({ name, title }) => [name, title]));
+  const shortLabel = (name: string) => {
+    const text = (titles.get(name) || name).replace(/\s+/g, " ").trim();
+    return text.length > 26 ? `${text.slice(0, 25)}…` : text;
+  };
   const countMatrix = series.map((entry) => {
     const lookup = new Map(entry.points);
     return times.map((time) => lookup.get(time) ?? 0);
@@ -498,6 +503,13 @@ export function StackedBarChart({
       series.length > 1
         ? {
             type: "scroll",
+            formatter: shortLabel,
+            tooltip: {
+              show: true,
+              ...tooltipBase(),
+              formatter: ({ name }: { name: string }) =>
+                `<div style="max-width:420px;white-space:pre-wrap;overflow-wrap:anywhere">${escapeHtml(titles.get(name) || name)}</div>`,
+            },
             bottom: 0,
             left: 0,
             right: 0,
@@ -564,7 +576,7 @@ export function StackedBarChart({
           .join("\u0001")}`}
       />
       <DataTable
-        columns={[t("Time"), ...series.map((entry) => entry.name)]}
+        columns={[t("Time"), ...series.map((entry) => entry.title || entry.name)]}
         rows={rows}
         testId={testId}
       />

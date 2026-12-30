@@ -552,6 +552,30 @@ async fn collect(args: CollectArgs) -> anyhow::Result<()> {
         pods: pods.clone(),
         ..Default::default()
     };
+    #[cfg(target_os = "linux")]
+    if let Some(index) = pods.clone() {
+        let publisher = publisher.clone();
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(std::time::Duration::from_secs(45));
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            // Give the node-local pod index time to complete its first refresh.
+            tick.tick().await;
+            loop {
+                tick.tick().await;
+                let index = index.clone();
+                let Ok(reports) =
+                    tokio::task::spawn_blocking(move || process_memory::snapshot(&index)).await
+                else {
+                    continue;
+                };
+                if !reports.is_empty()
+                    && let Err(error) = publisher.report_process_memory(&reports).await
+                {
+                    tracing::debug!(%error, "could not publish per-process memory");
+                }
+            }
+        });
+    }
     let sink = publisher.clone();
     // Follow the server's switchboard. It is polled rather than pushed so an
     // agent that was down when a workload was switched on still picks it up,
@@ -1303,3 +1327,6 @@ fn resolve_time(input: &str, now: u64) -> anyhow::Result<u64> {
     lidlesseye::server::parse_timestamp(input, now)
         .map_err(|err| anyhow::anyhow!("invalid timestamp `{input}`: {err}"))
 }
+
+#[cfg(target_os = "linux")]
+mod process_memory;

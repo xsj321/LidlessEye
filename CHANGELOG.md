@@ -1,3 +1,17 @@
+## [0.5.24] - 2026-12-31
+
+### Dashboard
+
+- Replace particle dots with flowing, theme-colored light behind translucent data panels. Use Liquid Glass selects and popovers across the dashboard, with a shared headbar and stable date controls.
+- Open SQL details from the ranking table in a scrollable side panel. Format and highlight the captured statement, copy its original text, and show separate metric cards. Client and server filter menus wrap long names.
+- Keep the main service map grouped by workload and show individual Pod replicas in the neighbourhood. Compact edge labels show one protocol and a count of additional protocols. Hover shows the full protocol list, observed connection rate and RTT when available.
+- Use icon-only refresh controls, put the tenant and version at the end of the headbar, and add a GitHub link to the navigation footer.
+
+### Agent and memory
+
+- Publish the latest process RSS for Kubernetes Pods and collect PSS, private dirty pages and swap for the two largest processes per Pod when readable. The Memory view links from a workload to its in-use memory flamegraph using the current time window.
+- Reduce Agent memory peaks by limiting the decoded symbol cache, releasing DWARF metadata under memory pressure and using memory-mapped ELF tables for Go and static TLS discovery. Newly resolved frames can temporarily have fewer source locations or inline frames while the fallback is active.
+
 ## [0.5.23] - 2026-12-30
 
 ### Fixed

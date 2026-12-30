@@ -715,6 +715,7 @@ async function main() {
   const pickFrom = new Date(pickNow - 40 * 60_000);
   const pickUntil = new Date(pickNow - 5_000);
   await page.click('#range-mode [data-mode="absolute"]');
+  await page.click("#date-range-picker");
   await page.waitForFunction(() => document.getElementById("abs-range") !== null, null, {
     timeout: 5000,
   });
@@ -1083,6 +1084,7 @@ async function main() {
   await page.goto(`${BASE}/?tenant=zeta#/flamegraph`, { waitUntil: "load" });
   await page.waitForSelector("canvas.time-brush", { timeout: 20000 });
   await page.click('#range-mode [data-mode="absolute"]');
+  await page.click("#date-range-picker");
   await fillLocalInput(page, "#abs-from", new Date(emptyNow - 10 * 3_600_000));
   await fillLocalInput(page, "#abs-until", new Date(emptyNow - 9 * 3_600_000));
   await page.click("#abs-apply");

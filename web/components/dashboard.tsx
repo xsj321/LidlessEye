@@ -1,13 +1,15 @@
 "use client";
 
+import { useState } from "react";
 import { RefreshCw } from "lucide-react";
 
 import { Banner } from "@/components/banner";
 import { FilterBar } from "@/components/filter-bar";
 import { NAV, Sidebar } from "@/components/sidebar";
 import { TimeBar } from "@/components/time-bar";
+import { Switch as GlassSwitch } from "@/components/liquid-glass/controls/Switch";
 import { Toolbar } from "@/components/toolbar";
-import { GlassActionButton } from "@/components/liquid-glass/glass-action-button";
+import { GlassButton } from "@/components/liquid-glass/glass-button";
 import { GlassTabBar } from "@/components/liquid-glass/glass-tab-bar";
 import { sweepPage } from "@/components/liquid-glass/glass-sweep";
 import { GlassSelect } from "@/components/liquid-glass/glass-select";
@@ -30,7 +32,7 @@ function viewLabel(view: View): string {
   return NAV.find((item) => item.value === view)?.label ?? "Service map";
 }
 
-function ViewSwitch({ view }: { view: View }) {
+function ViewSwitch({ view, headerControls }: { view: View; headerControls: HTMLDivElement | null }) {
   switch (view) {
     case "flamegraph":
     case "compare":
@@ -46,7 +48,7 @@ function ViewSwitch({ view }: { view: View }) {
     case "servicemap":
       return <ServiceMapView />;
     case "sql":
-      return <SqlView />;
+      return <SqlView header={headerControls} />;
     case "overview":
       return <OverviewView />;
     default:
@@ -56,6 +58,7 @@ function ViewSwitch({ view }: { view: View }) {
 
 export function Dashboard() {
   const state = useDashboard();
+  const [headerControls, setHeaderControls] = useState<HTMLDivElement | null>(null);
   const t = useT();
 
   // The picker always renders. A tenant-scoped token cannot enumerate tenants,
@@ -69,6 +72,8 @@ export function Dashboard() {
     ? state.tenants
     : [state.tenant || "default"];
 
+  const showProfileFilters = state.view !== "servicemap" && state.view !== "sql" && state.view !== "memory";
+
   const shortcuts = NAV.slice(0, 4).map(({ value, label, icon: Icon }) => ({
     value,
     label: t(value === "servicemap" ? "Map" : label),
@@ -77,6 +82,7 @@ export function Dashboard() {
 
   return (
     <div id="app-shell">
+      <div className="ambient-flow" aria-hidden="true" />
       {/* Keyboard users land here first: the drawer holds seven buttons before
           the content starts, and tabbing through them on every view switch is
           the tax this link refunds. It is off-screen until focused. */}
@@ -92,8 +98,31 @@ export function Dashboard() {
         <div className="shrink-0">
           <header className="flex min-h-16 flex-wrap items-center justify-between gap-2 px-2 pb-3 pt-1 sm:px-4">
             <h1 className="text-[1.75rem] font-semibold leading-tight tracking-[-0.045em]">{t(viewLabel(state.view))}</h1>
-            <div className="glass-surface glass-island flex min-w-0 flex-wrap items-center gap-2 border px-2.5 py-1.5">
-              {state.view === "servicemap" ? <Toolbar /> : null}
+            <div className="glass-surface glass-island dashboard-headbar flex min-w-0 flex-wrap items-center gap-2 border px-2.5 py-1.5">
+              <div ref={setHeaderControls} className="contents" />
+              {state.view !== "sql" && (
+                <>
+                  <GlassSwitch
+                    size="sm"
+                    label={t("Auto refresh")}
+                    labelSide="left"
+                    checked={state.auto}
+                    onChange={(checked) => dashboardStore.setAuto(checked)}
+                  />
+                  <GlassButton
+                    material="tinted"
+                    size="sm"
+                    className="size-9! px-0! text-foreground"
+                    aria-label={t("Refresh")}
+                    title={t("Refresh")}
+                    icon={<RefreshCw className={state.loading ? "motion-safe:animate-spin" : undefined} />}
+                    onClick={() => {
+                      void dashboardStore.reload({ force: true });
+                      void dashboardStore.loadHistogram();
+                    }}
+                  />
+                </>
+              )}
               <GlassSelect
                 label={t("Tenant")}
                 value={state.tenant}
@@ -105,38 +134,16 @@ export function Dashboard() {
               <span className="hidden font-mono text-xs text-muted-foreground lg:inline" data-testid="build-info">
                 {state.build}
               </span>
-              <GlassActionButton
-                material="tinted"
-                size="sm"
-                className="bg-primary text-primary-foreground"
-                icon={<RefreshCw />}
-                pendingLabel={t("Refreshing…")}
-                successLabel={t("Refreshed")}
-                resetAfter={1100}
-                onAction={() => Promise.all([
-                  dashboardStore.reload({ force: true }),
-                  dashboardStore.loadHistogram(),
-                ])}
-              >
-                {t("Refresh")}
-              </GlassActionButton>
             </div>
           </header>
 
-          {/* The Memory and SQL pages have their own toolbars and time controls,
-              and the service map draws its own legend. Rendering the global
-              filter strip there crowded out the content for no use. */}
-          {state.view !== "memory" && state.view !== "sql" ? (
-            <div className="space-y-2">
-              {state.view !== "servicemap" ? (
-                <div className="glass-surface glass-filter-shelf border">
-                  <Toolbar />
-                  <FilterBar />
-                </div>
-              ) : null}
-              <TimeBar />
+          {showProfileFilters && (
+            <div className="glass-surface glass-filter-shelf border">
+              <Toolbar />
+              <FilterBar />
             </div>
-          ) : null}
+          )}
+          {state.view !== "sql" && <TimeBar header={headerControls} />}
         </div>
         <Banner />
 
@@ -149,7 +156,7 @@ export function Dashboard() {
           data-loading={state.loading ? "1" : undefined}
         >
           {state.ready ? (
-            <ViewSwitch view={state.view} />
+            <ViewSwitch view={state.view} headerControls={headerControls} />
           ) : (
             <QueryProgress height={420} />
           )}

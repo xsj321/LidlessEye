@@ -32,6 +32,8 @@ import {
 import { matchRanges, matchSegments } from '@ui-sdk/react/text-match'
 import { useMemo, useState, type CSSProperties, type ReactNode } from 'react'
 
+import { cn } from '@/lib/utils'
+
 import type { GlassTempo } from './engine'
 import { GlassPopupAnchor, GlassPopupSurface, useGlassPopup } from './glass-popup'
 import type { GlassSurface } from './glass-surface'
@@ -62,6 +64,7 @@ export type GlassSelectProps = {
   /** Which glass the control is made of: `hybrid`, the kit's own `liquid` or the milky `frosted` (see glass-surface.tsx). Default: the nearest GlassSurfaceProvider's, else `hybrid`. */
   surface?: GlassSurface
   className?: string
+  triggerProps?: { id?: string; "data-testid"?: string; "data-role"?: string }
 }
 
 /** Where `query` is in `text`, as UI SDK's own filter finds it: case and accents by the rules of the browser's language. */
@@ -73,7 +76,7 @@ const matched = (text: string, query: string) => {
   return ranges.length ? matchSegments(text, ranges).map((s, i) => (s.match ? s.text : <span key={i} className="opacity-60">{s.text}</span>)) : text
 }
 
-export function GlassSelect({ label, options, value, defaultValue, onValueChange, placeholder, search, empty = 'No results', disabled, name, tempo, surface, className = '' }: GlassSelectProps) {
+export function GlassSelect({ label, options, value, defaultValue, onValueChange, placeholder, search, empty = 'No results', disabled, name, tempo, surface, className = '', triggerProps }: GlassSelectProps) {
   const popup = useGlassPopup({ matchWidth: true, tempo, surface })
   const controlled = value !== undefined ? { value } : {}
   const initial = defaultValue !== undefined ? { defaultValue } : {}
@@ -141,14 +144,15 @@ export function GlassSelect({ label, options, value, defaultValue, onValueChange
       disabled={disabled}
       name={name}
     >
-      <div className={`flex w-64 flex-col gap-2 ${className}`}>
+      <div className={cn("flex w-64 flex-col gap-2", className)}>
         <SelectLabel className="text-sm font-medium text-neutral-900 dark:text-white">{label}</SelectLabel>
         <SelectTrigger
+          {...triggerProps}
           data-glass-host=""
-          className="flex h-12 w-full cursor-pointer items-center justify-between rounded-full border border-black/10 bg-white/60 pr-4 pl-5 text-[15px] font-medium text-neutral-900 outline-none select-none focus-visible:ring-2 focus-visible:ring-[#3291FF] focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-40 dark:border-white/15 dark:bg-white/10 dark:text-white data-[glass-tone=dark]:text-white data-[glass-tone=light]:text-neutral-900"
+          className="flex h-9 w-full cursor-pointer items-center justify-between rounded-full border border-black/10 bg-white/60 pr-4 pl-5 text-sm font-medium text-neutral-900 outline-none select-none focus-visible:ring-2 focus-visible:ring-[#3291FF] focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-40 dark:border-white/15 dark:bg-white/10 dark:text-white data-[glass-tone=dark]:text-white data-[glass-tone=light]:text-neutral-900"
         >
           <GlassPopupAnchor popup={popup} />
-          <SelectValue />
+          <SelectValue className="min-w-0 truncate" />
           <svg aria-hidden viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="size-4 shrink-0 opacity-60">
             <path d="m6 9 6 6 6-6" />
           </svg>

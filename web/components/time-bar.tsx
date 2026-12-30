@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { CalendarDays, ChartNoAxesCombined, ChevronDown, ChevronUp, ZoomIn, ZoomOut } from "lucide-react";
 
+import { createPortal } from "react-dom";
 import { TimeRangePicker } from "@/components/time-range-picker";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -10,7 +11,6 @@ import { GlassButton } from "@/components/liquid-glass/glass-button";
 import { GlassButtonGroup, GlassButtonGroupItem, GlassButtonGroupSeparator } from "@/components/liquid-glass/glass-button-group";
 import { GlassDateReel } from "@/components/liquid-glass/glass-date-reel";
 import { GlassPopover, GlassPopoverContent, GlassPopoverTrigger } from "@/components/liquid-glass/glass-popover";
-import { GlassLens } from "@/components/liquid-glass/glass-lens";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { domainText, selectionText, TimeBrush } from "@/lib/canvas/timebrush";
 import type { BrushHover } from "@/lib/canvas/timebrush";
@@ -222,7 +222,7 @@ function DateReelButton({
 function InstantInput({ domain, t }: { domain: Window; t: (key: string) => string }) {
   const at = domain.until;
   return (
-    <div className="flex items-center gap-1.5" id="instant-range" data-testid="instant-range">
+    <div className="flex flex-wrap items-center gap-1.5" id="instant-range" data-testid="instant-range">
       <Input
         type="datetime-local"
         step="1"
@@ -250,9 +250,11 @@ function InstantInput({ domain, t }: { domain: Window; t: (key: string) => strin
 function AbsoluteRangeInputs({
   domain,
   t,
+  onApply,
 }: {
   domain: Window;
   t: (key: string) => string;
+  onApply: () => void;
 }) {
   const [from, setFrom] = useState(() => toLocalInput(domain.from));
   const [until, setUntil] = useState(() => toLocalInput(domain.until));
@@ -272,11 +274,12 @@ function AbsoluteRangeInputs({
       return;
     }
     dashboardStore.setAbsoluteDomain(start, end);
+    if (end > start) onApply();
   };
 
   return (
-    <div className="flex flex-wrap items-center gap-1.5" id="abs-range" data-testid="absolute-range">
-      <label className="flex items-center gap-1">
+    <div className="grid grid-cols-[minmax(0,1fr)_auto] items-end gap-2" id="abs-range" data-testid="absolute-range">
+      <label className="grid min-w-0 gap-1">
         <span className="text-[11px] text-muted-foreground">{t("From")}</span>
         <Input
           type="datetime-local"
@@ -287,13 +290,12 @@ function AbsoluteRangeInputs({
           onKeyDown={(event) => {
             if (event.key === "Enter") apply();
           }}
-          className="h-7 w-[190px] text-xs"
+          className="h-9 w-full min-w-0 text-xs"
           aria-label={t("Absolute range start")}
         />
       </label>
       <DateReelButton label={t("Choose range start")} value={from} onChange={setFrom} />
-      <span className="text-muted-foreground">→</span>
-      <label className="flex items-center gap-1">
+      <label className="grid min-w-0 gap-1">
         <span className="text-[11px] text-muted-foreground">{t("To")}</span>
         <Input
           type="datetime-local"
@@ -304,7 +306,7 @@ function AbsoluteRangeInputs({
           onKeyDown={(event) => {
             if (event.key === "Enter") apply();
           }}
-          className="h-7 w-[190px] text-xs"
+          className="h-9 w-full min-w-0 text-xs"
           aria-label={t("Absolute range end")}
         />
       </label>
@@ -339,7 +341,7 @@ function storedCollapsed(): boolean {
   }
 }
 
-export function TimeBar() {
+export function TimeBar({ header }: { header: HTMLDivElement | null }) {
   const state = useDashboard();
   const t = useT();
   // The histogram is useful for picking a window but expensive in vertical
@@ -347,6 +349,7 @@ export function TimeBar() {
   // stays out of the URL, survives a reload and keeps the brush mounted so its
   // selection and histogram data are still there when it opens again.
   const [collapsed, setCollapsed] = useState(false);
+  const [dateEditorOpen, setDateEditorOpen] = useState(false);
 
   useEffect(() => {
     setCollapsed(storedCollapsed());
@@ -377,15 +380,17 @@ export function TimeBar() {
 
   return (
     <div className="space-y-1.5" data-testid="time-bar">
-      <div className="glass-surface glass-island glass-timeline-controls flex flex-wrap items-center gap-2 border px-3 py-2">
+      {header && createPortal(
+      <div className="contents">
         <ToggleGroup
           id="range-mode"
           type="single"
           size="sm"
-          className="glass-segment-track relative isolate rounded-full border p-0.5"
+          className="glass-segment-track relative isolate grid grid-cols-3 rounded-full border p-0.5"
           data-glass-host=""
           value={state.mode}
           onValueChange={(value) => {
+            setDateEditorOpen(false);
             if (value === "relative" || value === "absolute") dashboardStore.setMode(value);
             // A snapshot needs a moment, and the only one the switch can name
             // is now; the brush moves it from there.
@@ -393,28 +398,33 @@ export function TimeBar() {
           }}
           aria-label={t("How the time range is chosen")}
         >
-          <GlassLens value={state.mode} />
-          <TimeSegment value="relative" data-mode="relative" selected={state.mode === "relative"}>
+          <TimeIndicator index={["relative", "absolute", "instant"].indexOf(state.mode)} />
+          <TimeSegment value="relative" data-mode="relative">
             {t("Relative")}
           </TimeSegment>
-          <TimeSegment value="absolute" data-mode="absolute" selected={state.mode === "absolute"}>
+          <TimeSegment value="absolute" data-mode="absolute">
             {t("Absolute")}
           </TimeSegment>
-          <TimeSegment value="instant" data-mode="instant" selected={state.mode === "instant"}>
+          <TimeSegment value="instant" data-mode="instant">
             {t("Point in time")}
           </TimeSegment>
         </ToggleGroup>
 
-        {/* The relative picker sits right next to the mode switch; both answer
-            "which window?", so they belong together. */}
-        {state.mode === "relative" ? <TimeRangePicker /> : null}
-
-        {state.mode === "absolute" ? <AbsoluteRangeInputs domain={domain} t={t} /> : null}
-
-        {/* One instant, and the answer is the minute before it: the same
-            timestamps the map and the memory page read, so "10:20" means the
-            same thing on both. */}
-        {state.mode === "instant" ? <InstantInput domain={domain} t={t} /> : null}
+        {state.mode === "relative" ? <TimeRangePicker /> : (
+          <GlassPopover key={state.mode} open={dateEditorOpen} onOpenChange={setDateEditorOpen} surface="frosted" tempo="quick">
+            <GlassPopoverTrigger id="date-range-picker" className="h-9! w-40! px-3! text-sm!">
+              <CalendarDays />
+              <span className="min-w-0 truncate">
+                {t(state.mode === "absolute" ? "Custom range" : "Point in time")}
+              </span>
+            </GlassPopoverTrigger>
+            <GlassPopoverContent over="edge" align="start" className="w-[22rem] max-w-[calc(100vw-1.5rem)] p-3">
+              {state.mode === "absolute"
+                ? <AbsoluteRangeInputs domain={domain} t={t} onApply={() => setDateEditorOpen(false)} />
+                : <InstantInput domain={domain} t={t} />}
+            </GlassPopoverContent>
+          </GlassPopover>
+        )}
 
         {/* The map's brush used to answer one question — "when was there
             traffic?" — with one number. The agent records three counters per
@@ -426,7 +436,7 @@ export function TimeBar() {
             data-testid="map-metric"
             type="single"
             size="sm"
-            className="glass-segment-track relative isolate rounded-full border p-0.5"
+            className="glass-segment-track relative isolate grid grid-cols-3 rounded-full border p-0.5"
             data-glass-host=""
             value={state.mapMetric}
             onValueChange={(value) => {
@@ -434,31 +444,16 @@ export function TimeBar() {
             }}
             aria-label={t("What the time chart counts")}
           >
-            <GlassLens value={state.mapMetric} />
+            <TimeIndicator index={MAP_METRICS.findIndex(({ value }) => value === state.mapMetric)} />
             {MAP_METRICS.map((metric) => (
               <TimeSegment
                 key={metric.value}
                 value={metric.value}
-                selected={state.mapMetric === metric.value}
               >
                 {t(metric.label)}
               </TimeSegment>
             ))}
           </ToggleGroup>
-        ) : null}
-
-        <span className="flex-1" />
-
-        {hint ? <span className="text-[11px] text-muted-foreground">{hint}</span> : null}
-        {hint ? (
-          <Button
-            variant="ghost"
-            size="xs"
-            id="range-hint-use"
-            onClick={() => dashboardStore.useDataRange()}
-          >
-            {t("Use data range")}
-          </Button>
         ) : null}
 
         <GlassButton
@@ -482,7 +477,16 @@ export function TimeBar() {
             {collapsed ? <ChevronDown className="size-3" /> : <ChevronUp className="size-3" />}
           </span>
         </GlassButton>
-      </div>
+      </div>, header)}
+
+      {hint && (
+        <div className="flex flex-wrap items-center gap-2 px-2 text-[11px] text-muted-foreground">
+          <span>{hint}</span>
+          <Button variant="ghost" size="xs" id="range-hint-use" onClick={() => dashboardStore.useDataRange()}>
+            {t("Use data range")}
+          </Button>
+        </div>
+      )}
 
       {/* A zero-height grid row keeps both brushes mounted: the canvas keeps
           its domain, selection and histogram, and the ResizeObserver redraws it
@@ -553,23 +557,23 @@ export function TimeBar() {
   );
 }
 
+function TimeIndicator({ index }: { index: number }) {
+  return <span
+    aria-hidden
+    className="pointer-events-none absolute inset-y-0.5 left-0.5 w-[calc((100%-4px)/3)] rounded-full bg-primary/20 motion-safe:transition-transform motion-safe:duration-200"
+    style={{ transform: `translateX(${Math.max(0, index) * 100}%)` }}
+  />;
+}
+
 function TimeSegment({
-  selected,
   children,
   ...props
-}: React.ComponentProps<typeof ToggleGroupItem> & { selected: boolean }) {
+}: React.ComponentProps<typeof ToggleGroupItem>) {
   return (
     <ToggleGroupItem
       {...props}
-      className="relative h-7 rounded-full px-2.5 text-xs data-[spacing=0]:rounded-full data-[state=on]:bg-transparent data-[state=on]:text-primary [[data-glass-traveling]_&]:text-foreground"
+      className="relative z-10 h-7 rounded-full px-2.5 text-xs data-[spacing=0]:rounded-full data-[state=on]:bg-transparent data-[state=on]:text-primary"
     >
-      {selected && (
-        <span
-          aria-hidden
-          data-glass-highlight
-          className="pointer-events-none absolute inset-0 rounded-full bg-[color-mix(in_srgb,var(--primary)_22%,var(--card))] [[data-glass-moving]_&]:opacity-0"
-        />
-      )}
       <span className="relative z-20">{children}</span>
     </ToggleGroupItem>
   );

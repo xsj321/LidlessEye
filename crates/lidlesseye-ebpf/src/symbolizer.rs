@@ -68,6 +68,51 @@ const MAX_CACHE_BYTES: usize = 48 * 1024 * 1024;
 /// hundred processes already dominate RSS, so waiting for 1024 processes made
 /// the rebase happen too late to prevent an OOM kill.
 const MAX_PROCESSES: usize = 128;
+/// DWARF data is owned by blazesym and is not counted in the frame cache.
+/// Leave room for concurrent network discovery, kernel maps and publishing.
+const MAX_SYMBOLIZER_RSS: u64 = 640 * 1024 * 1024;
+const MIN_SYMBOLIZER_RSS: u64 = 128 * 1024 * 1024;
+const MEMORY_CHECK_INTERVAL: std::time::Duration = std::time::Duration::from_millis(50);
+const MEMORY_RECOVERY_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
+
+fn symbolizer_rss_budget() -> u64 {
+    let path = crate::procfs::read_cgroup(std::process::id()).unwrap_or_default();
+    let relative = path.trim_start_matches('/');
+    let root = std::path::Path::new("/sys/fs/cgroup");
+    [
+        root.join(relative).join("memory.max"),
+        root.join("memory.max"),
+        root.join("memory")
+            .join(relative)
+            .join("memory.limit_in_bytes"),
+    ]
+    .into_iter()
+    .filter_map(|path| {
+        std::fs::read_to_string(path)
+            .ok()?
+            .trim()
+            .parse::<u64>()
+            .ok()
+    })
+    .map(|limit| (limit / 2).clamp(MIN_SYMBOLIZER_RSS, MAX_SYMBOLIZER_RSS))
+    .min()
+    .unwrap_or(MAX_SYMBOLIZER_RSS)
+}
+
+fn resident_bytes() -> Option<u64> {
+    std::fs::read_to_string("/proc/self/status")
+        .ok()?
+        .lines()
+        .find_map(|line| {
+            let kib: u64 = line
+                .strip_prefix("VmRSS:")?
+                .split_whitespace()
+                .next()?
+                .parse()
+                .ok()?;
+            Some(kib.saturating_mul(1024))
+        })
+}
 
 /// Approximate heap cost of a resolved stack. Exact allocation sizes are not
 /// observable, but the three owned strings dominate and their lengths are.
@@ -145,6 +190,10 @@ impl Tally {
 
 pub(crate) struct FrameResolver {
     symbolizer: Symbolizer,
+    rss_budget: u64,
+    last_memory_check: Option<Instant>,
+    /// Time at which DWARF loading last exceeded the budget.
+    dwarf_pressure: Option<Instant>,
     user_cache: HashMap<(u32, u64), Vec<Frame>>,
     kernel_cache: HashMap<u64, Vec<Frame>>,
     /// Estimated heap held by the two caches. Kept in step with every insert,
@@ -190,6 +239,9 @@ impl FrameResolver {
     pub(crate) fn new() -> Self {
         FrameResolver {
             symbolizer: Symbolizer::new(),
+            rss_budget: symbolizer_rss_budget(),
+            last_memory_check: None,
+            dwarf_pressure: None,
             user_cache: HashMap::new(),
             kernel_cache: HashMap::new(),
             user_bytes: 0,
@@ -412,6 +464,38 @@ impl FrameResolver {
         self.kernel_bytes = 0;
     }
 
+    fn check_symbolizer_memory(&mut self) {
+        let now = Instant::now();
+        if self
+            .last_memory_check
+            .is_some_and(|last| now.duration_since(last) < MEMORY_CHECK_INTERVAL)
+        {
+            return;
+        }
+        self.last_memory_check = Some(now);
+        let Some(rss) = resident_bytes() else { return };
+        if let Some(pressure) = self.dwarf_pressure {
+            if now.duration_since(pressure) >= MEMORY_RECOVERY_INTERVAL
+                && rss < self.rss_budget * 3 / 4
+            {
+                self.dwarf_pressure = None;
+                tracing::debug!(rss, "resuming DWARF symbolization");
+            }
+        } else if rss >= self.rss_budget {
+            self.dwarf_pressure = Some(now);
+            // Release native metadata and keep the compact resolved frames.
+            self.symbolizer = Symbolizer::new();
+            unsafe {
+                libc::malloc_trim(0);
+            }
+            tracing::debug!(
+                rss,
+                budget = self.rss_budget,
+                "using ELF symbolization under memory pressure"
+            );
+        }
+    }
+
     fn maybe_prune(&mut self) {
         if self.user_cache.len() + self.kernel_cache.len() > MAX_CACHE_ENTRIES
             || self.user_bytes + self.kernel_bytes > MAX_CACHE_BYTES
@@ -460,14 +544,13 @@ impl FrameResolver {
             }
         }
 
-        self.maybe_prune();
-
         let mut out = Vec::with_capacity(probes.len());
         for probe in &probes {
             if let Some(frames) = self.user_cache.get(&(tgid, *probe)) {
                 out.extend(frames.iter().cloned());
             }
         }
+        self.maybe_prune();
         out
     }
 
@@ -475,9 +558,11 @@ impl FrameResolver {
     /// `[unknown]` frames so that a stack keeps its shape.
     fn symbolize_user(&mut self, tgid: u32, addrs: &[u64]) -> Vec<Vec<Frame>> {
         self.note_process(tgid);
+        self.check_symbolizer_memory();
         loop {
             let mut process = Process::new(Pid::from(tgid));
             process.map_files = self.map_files;
+            process.debug_syms = self.dwarf_pressure.is_none();
             let src = Source::Process(process);
             match self.symbolizer.symbolize(&src, Input::AbsAddr(addrs)) {
                 Ok(symbols) => {
@@ -571,6 +656,7 @@ impl FrameResolver {
             let single = [*addr];
             let mut process = Process::new(Pid::from(tgid));
             process.map_files = self.map_files;
+            process.debug_syms = self.dwarf_pressure.is_none();
             let one = self
                 .symbolizer
                 .symbolize(&Source::Process(process), Input::AbsAddr(&single))
@@ -667,13 +753,13 @@ impl FrameResolver {
             }
         }
 
-        self.maybe_prune();
         let mut out = Vec::with_capacity(ips.len());
         for probe in probes {
             if let Some(frames) = self.kernel_cache.get(&probe) {
                 out.extend(frames.iter().cloned());
             }
         }
+        self.maybe_prune();
         out
     }
 }

@@ -8,28 +8,25 @@
 // window and polling controls so it never triggers the profile query the other
 // pages use.
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
-  Database,
+  ChevronDown,
+  Copy,
   Loader2,
   RefreshCw,
   Search,
   X,
 } from "lucide-react";
 
-import { GlassBadge } from "@/components/liquid-glass/glass-badge";
+import { GlassCard } from "@/components/liquid-glass/glass-card";
+import { GlassDropdownMenu, GlassDropdownMenuContent, GlassDropdownMenuItem, GlassDropdownMenuTrigger } from "@/components/liquid-glass/glass-dropdown-menu";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { GlassInput } from "@/components/liquid-glass/glass-input";
 import { GlassButtonGroup, GlassButtonGroupItem } from "@/components/liquid-glass/glass-button-group";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
+import { GlassSelect } from "@/components/liquid-glass/glass-select";
 import { Switch } from "@/components/ui/switch";
 import {
   Table,
@@ -100,7 +97,7 @@ function Metric({
   hint?: string;
 }) {
   return (
-    <div className="glass-metric px-4 py-3">
+    <GlassCard material="tinted" className="glass-metric rounded-xl border px-4 py-3">
       <div className="truncate text-xs font-medium tracking-wide text-muted-foreground uppercase">
         {label}
       </div>
@@ -110,7 +107,7 @@ function Metric({
           {hint}
         </div>
       ) : null}
-    </div>
+    </GlassCard>
   );
 }
 
@@ -205,8 +202,51 @@ function RecentTable({ rows }: { rows: SqlRecent[] }) {
   );
 }
 
-function HotDetail({ entry, recent }: { entry: SqlHot; recent: SqlRecent[] }) {
+const SQL_TOKENS = /(\$[A-Za-z_][\w]*\$|\$\$)[\s\S]*?(?:\1|$)|--[^\n]*|\/\*[\s\S]*?(?:\*\/|$)|'(?:''|\\[\s\S]|[^'])*(?:'|$)|"(?:""|[^"])*(?:"|$)|`(?:``|[^`])*(?:`|$)|\b(?:select|from|where|group\s+by|order\s+by|having|limit|offset|returning|values|(?:left\s+|right\s+|inner\s+|cross\s+)?join|union(?:\s+all)?|with|as|and|or|on|in|not|null|is|case|when|then|else|end|distinct|insert|into|update|delete|set|asc|desc)\b|\b\d+(?:\.\d+)?\b|\$\d+|\?/gi;
+const SQL_CLAUSE = /^(select|from|where|group\s+by|order\s+by|having|limit|offset|returning|values|.*\bjoin|union(?:\s+all)?)$/i;
+
+function SqlCode({ sql }: { sql: string }) {
+  let offset = 0;
+  return <code>{Array.from(sql.matchAll(SQL_TOKENS), (match) => {
+    const index = match.index;
+    const token = match[0];
+    const previous = sql.slice(offset, index);
+    offset = index + token.length;
+    const clause = SQL_CLAUSE.test(token);
+    const color = token.startsWith("--") || token.startsWith("/*") ? "text-muted-foreground"
+      : (token.startsWith("'") || /^\$(?:[A-Za-z_]\w*)?\$/.test(token)) ? "text-emerald-600 dark:text-emerald-300"
+      : /^["`]/.test(token) ? "text-foreground"
+      : /^[0-9?$]/.test(token) ? "text-amber-700 dark:text-amber-300" : "text-primary font-semibold";
+    return <Fragment key={index}>
+      {clause && index > 0 ? previous.trimEnd() + "\n" : previous}
+      <span className={color}>{clause ? token.toUpperCase() : token}</span>
+    </Fragment>;
+  })}{sql.slice(offset)}</code>;
+}
+
+function EndpointMenu({ label, all, value, options, onChange }: {
+  label: string; all: string; value: string; options: string[]; onChange: (value: string) => void;
+}) {
+  return (
+    <GlassDropdownMenu over="center" tempo="quick">
+      <GlassDropdownMenuTrigger className="h-9 w-44 max-w-full justify-between" aria-label={label} title={value || all}>
+        <span className="min-w-0 truncate">{value || all}</span>
+        <ChevronDown className="size-4 opacity-60" />
+      </GlassDropdownMenuTrigger>
+      <GlassDropdownMenuContent className="w-80 max-w-[calc(100vw-2rem)]">
+        {["", ...options].map((option) => (
+          <GlassDropdownMenuItem key={option} onSelect={() => onChange(option)} className="h-auto min-h-9 py-2 whitespace-normal wrap-anywhere">
+            <span>{option || all}</span>{value === option && <span aria-hidden className="ml-auto text-primary">✓</span>}
+          </GlassDropdownMenuItem>
+        ))}
+      </GlassDropdownMenuContent>
+    </GlassDropdownMenu>
+  );
+}
+
+function HotDetail({ entry, recent, onClose }: { entry: SqlHot; recent: SqlRecent[]; onClose: () => void }) {
   const t = useT();
+  const [copy, setCopy] = useState<"idle" | "copied" | "failed">("idle");
   const points = useMemo(
     () => entry.series.map((point) => [Number(point.at_ns) / 1e6, point.calls] as [number, number]),
     [entry],
@@ -224,7 +264,7 @@ function HotDetail({ entry, recent }: { entry: SqlHot; recent: SqlRecent[] }) {
 
   return (
     <section
-      className="flex min-w-0 flex-col glass-surface glass-sheet border p-3"
+      className="glass-surface glass-sheet absolute inset-y-0 right-0 z-10 w-full min-w-0 overflow-y-auto overscroll-contain border p-3 motion-safe:animate-in motion-safe:slide-in-from-right-4 xl:w-[min(42%,34rem)]"
       data-testid="sql-detail"
     >
       <div className="mb-2 flex items-start justify-between gap-2">
@@ -234,19 +274,26 @@ function HotDetail({ entry, recent }: { entry: SqlHot; recent: SqlRecent[] }) {
             {t("Representative statement and bucket trend")}
           </p>
         </div>
-        <Badge variant="outline" className="font-mono text-[10px]">
-          {entry.protocol || "sql"}
-        </Badge>
+        <div className="flex items-center gap-2">
+          <Badge variant="outline" className="font-mono text-[10px]">{entry.protocol || "sql"}</Badge>
+          <Button variant="ghost" size="icon-sm" aria-label={t("Close")} onClick={onClose}><X /></Button>
+        </div>
+      </div>
+      <div className="glass-detail-inset overflow-hidden rounded-xl border">
+        <div className="flex items-center justify-end gap-2 px-2 py-1">
+          <span role="status" className="text-xs text-muted-foreground">
+            {copy === "copied" ? t("Copied") : copy === "failed" ? t("Could not copy SQL") : ""}
+          </span>
+          <Button variant="ghost" size="icon-sm" aria-label={t("Copy SQL")} title={t("Copy SQL")} disabled={!entry.sql}
+            onClick={async () => {
+              try { await navigator.clipboard.writeText(entry.sql); setCopy("copied"); }
+              catch { setCopy("failed"); }
+            }}><Copy /></Button>
+        </div>
+        <pre className="max-h-48 overflow-auto px-3 pb-3 font-mono text-xs leading-relaxed whitespace-pre-wrap wrap-anywhere" data-testid="sql-detail-text"><SqlCode sql={entry.sql || "—"} /></pre>
       </div>
 
-      <pre
-        className="max-h-44 overflow-auto glass-detail-inset rounded-xl border p-3 font-mono text-xs leading-relaxed break-words whitespace-pre-wrap"
-        data-testid="sql-detail-text"
-      >
-        {entry.sql || "—"}
-      </pre>
-
-      <div className="metric-band mt-2 grid grid-cols-2 lg:grid-cols-3">
+      <div className="mt-2 grid grid-cols-2 gap-2 lg:grid-cols-3">
         <Metric label={t("Calls")} value={formatCount(entry.calls)} />
         <Metric label={t("Calls/s")} value={formatRate(entry.rate)} />
         <Metric label={t("Share")} value={formatPercent(entry.share)} />
@@ -307,7 +354,7 @@ function HotDetail({ entry, recent }: { entry: SqlHot; recent: SqlRecent[] }) {
   );
 }
 
-export function SqlView() {
+export function SqlView({ header }: { header: HTMLDivElement | null }) {
   const time = useDashboard();
   const t = useT();
 
@@ -418,12 +465,12 @@ export function SqlView() {
       // list; fall back instead of leaving the old detail selected forever.
       if (pendingAt.current && pendingAt.current !== data) {
         pendingPick.current = null;
-        setPicked(data.hot[0]?.fingerprint ?? null);
+        setPicked(null);
       }
       return;
     }
     if (picked && data.hot.some((entry) => entry.fingerprint === picked)) return;
-    setPicked(data.hot[0]?.fingerprint ?? null);
+    setPicked(null);
   }, [data, picked]);
 
   const selected = useMemo(
@@ -503,7 +550,7 @@ export function SqlView() {
         return parts.join("  →  ");
       });
       return {
-        name: `SQL ${index + 1}`,
+        name: entry.fingerprint,
         title: entry.sql || entry.fingerprint,
         details,
         color: SQL_COLORS[index % SQL_COLORS.length],
@@ -540,39 +587,25 @@ export function SqlView() {
 
   return (
     <div className="flex min-h-full flex-col gap-3 pb-4" data-testid="sql-view">
-      <div className="flex flex-wrap items-end justify-between gap-2">
-        <div className="min-w-0">
-          <div className="flex items-center gap-2">
-            <Database className="size-4 text-muted-foreground" />
-            <h2 className="text-sm font-semibold">{t("SQL insights")}</h2>
-          </div>
-          <p className="mt-0.5 text-[11px] text-muted-foreground">
-            {t("Observed MySQL and PostgreSQL statements in the cluster.")}
-          </p>
-        </div>
-
+      {header && createPortal(
         <div className="flex flex-wrap items-center gap-2">
-          <Select value={String(minutes)} onValueChange={(value) => setMinutes(Number(value))}>
-            <SelectTrigger size="sm" className="h-8 w-[150px] text-xs" aria-label={t("Range")}>
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {RANGES.map((range) => (
-                <SelectItem key={range.minutes} value={String(range.minutes)}>
-                  {t(range.label)}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+          <GlassSelect
+            label={t("Range")}
+            value={String(minutes)}
+            options={RANGES.map((range) => ({ value: String(range.minutes), label: t(range.label) }))}
+            onValueChange={(value) => { if (value) setMinutes(Number(value)); }}
+            className="w-40 max-w-full [&>:first-child]:sr-only"
+            tempo="quick"
+          />
 
-          <label className="glass-control flex h-8 items-center gap-2 rounded-full border px-2.5 text-xs">
+          <label className="glass-control flex h-9 items-center gap-2 rounded-full border px-2.5 text-xs">
             <span
               className={cn(
                 "size-1.5 rounded-full",
                 live ? "bg-emerald-500" : "bg-muted-foreground/40",
               )}
             />
-            {live ? <GlassBadge className="bg-primary text-primary-foreground">{t("Live")}</GlassBadge> : <span>{t("Live")}</span>}
+            <span>{t("Live")}</span>
             <Switch
               checked={live}
               onCheckedChange={setLive}
@@ -585,15 +618,16 @@ export function SqlView() {
           <Button
             variant="outline"
             size="sm"
-            className="h-8"
+            className="size-9"
+            aria-label={t("Refresh")} title={t("Refresh")}
             onClick={() => setNonce((value) => value + 1)}
             data-testid="sql-refresh"
           >
             <RefreshCw className={cn("size-3", refreshing && "animate-spin")} />
-            {t("Refresh")}
           </Button>
-        </div>
-      </div>
+        </div>,
+        header,
+      )}
 
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] text-muted-foreground">
         <span>
@@ -635,71 +669,24 @@ export function SqlView() {
           />
         </div>
 
-        <Select
+        <GlassSelect
+          label={t("Protocol")}
           value={protocol || "all"}
-          onValueChange={(value) => setProtocol(value === "all" ? "" : value)}
-        >
-          <SelectTrigger
-            size="sm"
-            className="h-8 w-[140px] text-xs"
-            aria-label={t("Protocol")}
-            data-testid="sql-filter-protocol"
-          >
-            <SelectValue placeholder={t("All protocols")} />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="all">{t("All protocols")}</SelectItem>
-            {distinct(data?.facets?.protocols, protocol).map((value) => (
-              <SelectItem key={value} value={value}>
-                {value}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
+          options={[
+            { value: "all", label: t("All protocols") },
+            ...distinct(data?.facets?.protocols, protocol).map((value) => ({ value, label: value })),
+          ]}
+          onValueChange={(value) => setProtocol(value && value !== "all" ? value : "")}
+          triggerProps={{ "data-testid": "sql-filter-protocol" }}
+          className="w-36 max-w-full [&>:first-child]:sr-only"
+          tempo="quick"
+        />
 
-        <Select
-          value={client || "all"}
-          onValueChange={(value) => setClient(value === "all" ? "" : value)}
-        >
-          <SelectTrigger
-            size="sm"
-            className="h-8 w-[170px] text-xs"
-            aria-label={t("Client")}
-            data-testid="sql-filter-client"
-          >
-            <SelectValue placeholder={t("All clients")} />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="all">{t("All clients")}</SelectItem>
-            {distinct(data?.facets?.clients, client).map((value) => (
-              <SelectItem key={value} value={value}>
-                {value}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
+        <EndpointMenu label={t("Client")} all={t("All clients")} value={client}
+          options={distinct(data?.facets?.clients, client)} onChange={setClient} />
 
-        <Select
-          value={server || "all"}
-          onValueChange={(value) => setServer(value === "all" ? "" : value)}
-        >
-          <SelectTrigger
-            size="sm"
-            className="h-8 w-[170px] text-xs"
-            aria-label={t("Server")}
-            data-testid="sql-filter-server"
-          >
-            <SelectValue placeholder={t("All servers")} />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="all">{t("All servers")}</SelectItem>
-            {distinct(data?.facets?.servers, server).map((value) => (
-              <SelectItem key={value} value={value}>
-                {value}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
+        <EndpointMenu label={t("Server")} all={t("All servers")} value={server}
+          options={distinct(data?.facets?.servers, server)} onChange={setServer} />
 
         {activeFilter ? (
           <Button
@@ -741,7 +728,7 @@ export function SqlView() {
 
       {data ? (
         <>
-          <div className="metric-band grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-5">
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 xl:grid-cols-5">
             <Metric
               label={t("Observed calls")}
               value={formatCount(summary?.calls ?? 0)}
@@ -799,7 +786,7 @@ export function SqlView() {
             </div>
           ) : (
             <>
-              <section className="glass-data rounded-xl border p-3" data-testid="sql-activity">
+              <section className="glass-surface glass-feature-panel rounded-2xl border p-4" data-testid="sql-activity">
                 <div className="mb-2 flex flex-wrap items-start justify-between gap-2">
                   <div>
                     <h3 className="text-xs font-semibold">{t("SQL activity")}</h3>
@@ -862,7 +849,7 @@ export function SqlView() {
                 />
               </section>
 
-              <div className="grid items-start gap-3 xl:grid-cols-[minmax(0,1.45fr)_minmax(340px,1fr)]">
+              <div className={cn("relative min-h-72", selected && "xl:pr-[calc(min(42%,34rem)+0.75rem)]")}>
                 <section
                   className="min-w-0 glass-data rounded-xl border"
                   data-testid="sql-hot"
@@ -973,13 +960,7 @@ export function SqlView() {
                   </div>
                 </section>
 
-                {selected ? (
-                  <HotDetail entry={selected} recent={data.recent} />
-                ) : (
-                  <section className="flex min-h-[220px] items-center justify-center rounded-lg border border-dashed p-4 text-center text-[11px] text-muted-foreground">
-                    {t("Select a SQL statement to inspect its activity.")}
-                  </section>
-                )}
+                {selected && <HotDetail key={selected.fingerprint} entry={selected} recent={data.recent} onClose={() => setPicked(null)} />}
               </div>
 
               <section

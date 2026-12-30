@@ -1,10 +1,10 @@
 "use client";
 
 import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
-import { Coffee, Cpu, Boxes, RefreshCw, Search } from "lucide-react";
+import { Coffee, Cpu, Boxes, Search } from "lucide-react";
 
+import { Button } from "@/components/ui/button";
 import { GlassInput } from "@/components/liquid-glass/glass-input";
-import { GlassButton } from "@/components/liquid-glass/glass-button";
 import { GlassButtonGroup, GlassButtonGroupItem } from "@/components/liquid-glass/glass-button-group";
 import { Switch } from "@/components/ui/switch";
 import {
@@ -97,7 +97,7 @@ export function MemoryView() {
     ],
   );
   // Global reloads (Refresh/R) bump the store's refresh tick; the view has to
-  // follow it as well as its own toolbar refresh button.
+  // follow it when the shared dashboard controls refresh.
   const refreshTick = time.refreshTick;
   const [data, setData] = useState<MemoryCoveragePayload | null>(null);
   // Reader states come from the agent, not from the switchboard: a workload
@@ -327,9 +327,6 @@ export function MemoryView() {
             )}
           </p>
         </div>
-        <GlassButton material="tinted" className="glass-raised bg-(--glass-control-fill) text-foreground" size="sm" icon={<RefreshCw />} iconPosition="start" onClick={refresh} disabled={loading}>
-          {loading ? t("Loading") : t("Refresh")}
-        </GlassButton>
       </div>
 
       {error || toggleError ? (
@@ -524,9 +521,23 @@ export function MemoryView() {
                 <TableRow data-testid="memory-detail">
                   <TableCell colSpan={COLUMN_COUNT} className="whitespace-normal">
                     <section className="glass-surface glass-sheet min-w-0 space-y-2 border p-3">
-                      <h4 className="text-xs font-semibold">{t("Process memory (L0)")}</h4>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <h4 className="text-xs font-semibold">{t("Process memory (L0)")}</h4>
+                        <Button variant="outline" size="sm" onClick={() => {
+                          const canonical = mapNodes.find((node) =>
+                            sameWorkload(node.id, row.workload, mapNodes.map(({ id }) => id)),
+                          )?.id ?? row.workload;
+                          const [namespace, workload] = canonical.split("/");
+                          dashboardStore.showProfile(workload ? [
+                            { label: "k8s_namespace", op: "=", value: namespace },
+                            { label: "k8s_workload", op: "=", value: workload },
+                          ] : [{ label: "service_name", op: "=", value: row.workload }], "inuse_space");
+                        }}>{t("Open memory flamegraph")}</Button>
+                      </div>
                       {row.history?.length ? <MemoryTrend points={row.history} /> : null}
-                      <ProcessTable workload={row.workload} refreshTick={refreshTick} />
+                      <ProcessTable workload={mapNodes.find(({ id }) =>
+                        sameWorkload(id, row.workload, mapNodes.map(({ id }) => id)),
+                      )?.id ?? row.workload} refreshTick={refreshTick} />
                     </section>
                   </TableCell>
                 </TableRow>
@@ -704,11 +715,11 @@ function ProcessTable({
         </TableHeader>
         <TableBody>
           {rows.map((process) => (
-            <TableRow key={`${process.pid}-${process.start_ns ?? 0}`}>
+            <TableRow key={`${process.pod ?? ""}-${process.pid}-${process.start_ns ?? 0}`}>
               <TableCell className="text-xs tabular-nums">{process.pid}</TableCell>
               <TableCell className="text-xs">
                 {process.comm}
-                <span className="ml-2 text-muted-foreground">{process.executable}</span>
+                <span className="ml-2 text-muted-foreground">{[process.pod, process.executable].filter(Boolean).join(" · ")}</span>
               </TableCell>
               <TableCell className="text-right text-xs tabular-nums">
                 {formatBytes(process.rss_bytes ?? 0)}

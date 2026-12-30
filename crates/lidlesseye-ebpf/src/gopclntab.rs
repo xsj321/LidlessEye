@@ -60,6 +60,10 @@ struct GoFunc {
 }
 
 impl GoTable {
+    pub(crate) fn heap_bytes(&self) -> usize {
+        self.funcs.capacity() * size_of::<GoFunc>() + self.names.capacity()
+    }
+
     /// Parse a `.gopclntab` blob. `text_hint` is the `.text` section address,
     /// used when the header's `textStart` is a PIE relocation placeholder.
     pub(crate) fn parse(blob: &[u8], text_hint: u64) -> Option<Self> {

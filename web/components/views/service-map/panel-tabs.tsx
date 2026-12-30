@@ -9,6 +9,7 @@
 // would produce it, instead of drawing an empty chart — a graph that is always
 // flat is worse than an honest gap.
 
+import { GlassSelect } from "@/components/liquid-glass/glass-select";
 import { ArrowUpRight, Database, Flame, HardDrive, Loader2, Network } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
 
@@ -79,7 +80,6 @@ function weightedRtt(edges: ServiceMapEdge[]): { rtt: number; samples: number } 
   return { rtt: samples ? weighted / samples : 0, samples };
 }
 
-/** A native select: the available types are data, not a tab the user hunts for. */
 function ProfileSelect({
   units,
   value,
@@ -98,29 +98,16 @@ function ProfileSelect({
   const options = units.filter(filter);
   const current = value && options.some((unit) => unit.name === value) ? value : options[0]?.name ?? "";
   return (
-    <label className="flex items-center justify-end gap-1.5 text-[10px] text-muted-foreground">
-      <span>{label}</span>
-      <select
-        value={current}
-        // A single option is still worth rendering as a selector: disabling it
-        // made the tab look broken when the node had exactly one profile type.
-        disabled={options.length === 0}
-        aria-label={label}
-        data-testid={testId}
-        onChange={(event) => onChange(event.target.value)}
-        className="h-6 max-w-[15rem] rounded border bg-background px-1 font-mono text-[10px] text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60"
-      >
-        {options.length ? (
-          options.map((unit) => (
-            <option key={unit.name} value={unit.name}>
-              {unit.name} · {unit.unit}
-            </option>
-          ))
-        ) : (
-          <option value="">none</option>
-        )}
-      </select>
-    </label>
+    <GlassSelect
+      label={label}
+      value={current || null}
+      options={options.map((unit) => ({ value: unit.name, label: `${unit.name} · ${unit.unit}` }))}
+      disabled={!options.length}
+      onValueChange={(name) => { if (name) onChange(name); }}
+      triggerProps={{ "data-testid": testId }}
+      className="w-44 max-w-full [&>:first-child]:sr-only"
+      tempo="quick"
+    />
   );
 }
 

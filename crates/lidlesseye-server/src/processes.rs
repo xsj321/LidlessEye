@@ -15,6 +15,8 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct ProcessRow {
     pub pid: u32,
+    #[serde(default)]
+    pub pod: String,
     /// Start time in nanoseconds since the epoch, so a restarted process with a
     /// recycled pid is a different row.
     #[serde(default)]
@@ -41,6 +43,8 @@ pub struct ProcessRow {
 /// Everything one pod reported in one tick.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct ProcessReport {
+    #[serde(default = "default_tenant")]
+    pub tenant: String,
     pub workload: String,
     pub pod: String,
     #[serde(default)]
@@ -53,6 +57,10 @@ pub struct ProcessReport {
     pub omitted: u64,
 }
 
+fn default_tenant() -> String {
+    "default".to_owned()
+}
+
 impl ProcessReport {
     #[allow(dead_code)]
     pub fn total_rss(&self) -> u64 {
@@ -60,10 +68,10 @@ impl ProcessReport {
     }
 }
 
-/// Latest report per (workload, pod).
+/// Latest report per (tenant, workload, pod).
 #[derive(Default)]
 pub struct Processes {
-    latest: parking_lot::Mutex<BTreeMap<(String, String), ProcessReport>>,
+    latest: parking_lot::Mutex<BTreeMap<(String, String, String), ProcessReport>>,
     /// Shared-volume mirror, for the same reason `capabilities` has one: the
     /// pod that read `/proc` is whichever replica the Service picked, and a
     /// per-replica map would show half the pods on each.
@@ -106,7 +114,7 @@ impl Processes {
             if row.workload.is_empty() {
                 continue;
             }
-            let key = (row.workload.clone(), row.pod.clone());
+            let key = (row.tenant.clone(), row.workload.clone(), row.pod.clone());
             let newer = latest
                 .get(&key)
                 .map(|current| row.at_ns > current.at_ns)
@@ -120,7 +128,7 @@ impl Processes {
     fn save(
         &self,
         path: Option<&std::path::Path>,
-        latest: &BTreeMap<(String, String), ProcessReport>,
+        latest: &BTreeMap<(String, String, String), ProcessReport>,
     ) {
         let Some(path) = path else { return };
         let rows: Vec<&ProcessReport> = latest.values().collect();
@@ -135,43 +143,63 @@ impl Processes {
         let _ = std::fs::rename(&tmp, path);
     }
 
+    #[cfg(test)]
     pub fn record(&self, report: ProcessReport) -> bool {
-        if report.workload.is_empty() {
-            return false;
-        }
+        self.record_many(std::iter::once(report)) != 0
+    }
+
+    pub fn record_many(&self, reports: impl IntoIterator<Item = ProcessReport>) -> usize {
         self.reload();
         let path = self.path.lock().clone();
         let mut latest = self.latest.lock();
-        let key = (report.workload.clone(), report.pod.clone());
-        match latest.get(&key) {
-            Some(current) if report.at_ns < current.at_ns => false,
-            _ => {
-                latest.insert(key, report);
-                self.save(path.as_deref(), &latest);
-                true
+        let mut recorded = 0;
+        for report in reports {
+            if report.workload.is_empty() {
+                continue;
             }
+            let key = (
+                report.tenant.clone(),
+                report.workload.clone(),
+                report.pod.clone(),
+            );
+            if latest
+                .get(&key)
+                .is_some_and(|current| report.at_ns < current.at_ns)
+            {
+                continue;
+            }
+            latest.insert(key, report);
+            recorded += 1;
         }
+        if recorded > 0 {
+            self.save(path.as_deref(), &latest);
+        }
+        recorded
     }
 
     /// The top processes of one workload, merged across its pods.
     ///
     /// `limit` is applied after merging: taking the top of each pod and then
     /// the top of that would drop the second-largest process of every pod.
-    pub fn top(&self, workload: &str, limit: usize) -> (Vec<ProcessRow>, u64, u64) {
+    pub fn top(&self, tenant: &str, workload: &str, limit: usize) -> (Vec<ProcessRow>, u64, u64) {
         self.reload();
         let latest = self.latest.lock();
         let mut merged: Vec<ProcessRow> = Vec::new();
         let mut omitted = 0;
         let mut pods = 0;
-        for ((name, _), report) in latest.iter() {
-            if name != workload {
+        for ((scope, name, _), report) in latest.iter() {
+            if scope != tenant || name != workload {
                 continue;
             }
             pods += 1;
             omitted += report.omitted;
-            merged.extend(report.processes.iter().cloned());
+            merged.extend(report.processes.iter().cloned().map(|mut process| {
+                process.pod.clone_from(&report.pod);
+                process
+            }));
         }
         merged.sort_by_key(|process| std::cmp::Reverse(process.rss_bytes));
+        omitted += merged.len().saturating_sub(limit.max(1)) as u64;
         merged.truncate(limit.max(1));
         (merged, omitted, pods)
     }
@@ -181,7 +209,7 @@ impl Processes {
     pub fn workloads(&self) -> Vec<(String, u64, u64)> {
         let latest = self.latest.lock();
         let mut counts: BTreeMap<String, (u64, u64)> = BTreeMap::new();
-        for ((name, _), report) in latest.iter() {
+        for ((_, name, _), report) in latest.iter() {
             let entry = counts.entry(name.clone()).or_insert((0, 0));
             entry.0 += 1;
             entry.1 = entry.1.max(report.at_ns);
@@ -207,6 +235,7 @@ mod tests {
 
     fn report(pod: &str, at_ns: u64, rows: Vec<ProcessRow>) -> ProcessReport {
         ProcessReport {
+            tenant: "default".into(),
             workload: "disk/app".into(),
             pod: pod.into(),
             at_ns,
@@ -220,8 +249,11 @@ mod tests {
         let processes = Processes::new();
         processes.record(report("a", 10, vec![row(1, 900), row(2, 100)]));
         processes.record(report("b", 10, vec![row(3, 800), row(4, 200)]));
-        let (top, _, pods) = processes.top("disk/app", 2);
+        let (top, omitted, pods) = processes.top("default", "disk/app", 2);
         assert_eq!(pods, 2);
+        assert_eq!(omitted, 2);
+        assert_eq!(top[0].pod, "a");
+        assert_eq!(processes.top("separate", "disk/app", 2).2, 0);
         assert_eq!(top.len(), 2);
         // The two largest overall, not the two largest of pod "a".
         assert_eq!(top[0].pid, 1);
@@ -233,7 +265,7 @@ mod tests {
         let processes = Processes::new();
         assert!(processes.record(report("a", 20, vec![row(1, 10)])));
         assert!(!processes.record(report("a", 10, vec![row(2, 20)])));
-        let (top, _, _) = processes.top("disk/app", 10);
+        let (top, _, _) = processes.top("default", "disk/app", 10);
         assert_eq!(top[0].pid, 1);
     }
 }

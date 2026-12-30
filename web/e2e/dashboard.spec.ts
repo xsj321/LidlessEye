@@ -549,16 +549,12 @@ test.describe("service map sheet", () => {
     ).toHaveCount(0);
   });
 
-  test("a neighbourhood leaves out idle replicas but keeps every connected pod", async ({
-    page,
-  }) => {
+  test("a neighbourhood shows named Pod replicas, including idle ones", async ({ page }) => {
     await mockApi(page);
-
-    // shop/a has an extra idle replica in its history payload. It must not be
-    // drawn as a neighbour.
     await page.route(/\/api\/v1\/servicemap\/history\?/, (route) => {
-      const requested = new URL(route.request().url()).searchParams.get("node") ?? "";
-      if (requested !== "shop/a") return route.fallback();
+      const requested = new URL(route.request().url()).searchParams.get("node");
+      const node = requested === NODE_A.id ? NODE_A : requested === NODE_C.id ? NODE_C : null;
+      if (!node) return route.fallback();
       return route.fulfill({
         contentType: "application/json",
         body: JSON.stringify({
@@ -569,48 +565,18 @@ test.describe("service map sheet", () => {
           points: [],
           edges: [],
           instances: [
-            ...NODE_A.instances,
-            { name: "a-idle", uid: "uid-a-idle", node: "n3", ready: true },
+            ...node.instances,
+            { name: `${node.workload}-idle`, uid: `uid-${node.workload}-idle`, node: "n3", ready: true },
           ],
-          containers: NODE_A.containers,
-          runtime: NODE_A.runtime,
+          containers: node.containers,
+          runtime: node.runtime,
         }),
       });
     });
     await openMap(page, "shop/a");
-    await expect(
-      page.locator('[data-testid="map-neighborhood-self"][data-pod-uid]'),
-    ).toHaveCount(2);
-    await expect(page.locator('[data-pod-uid="uid-a-idle"]')).toHaveCount(0);
-
-    // A workload with one connected pod and one idle replica keeps only the
-    // one that carries the observed hop, both for self and for the peer.
-    await page.route(/\/api\/v1\/servicemap\?/, (route) =>
-      route.fulfill({
-        contentType: "application/json",
-        body: JSON.stringify({
-          ...SERVICE_MAP,
-          nodes: [
-            { ...NODE_A, instances: [{ name: "a-7d9-1", uid: "uid-a-1", node: "n1", ready: true }, { name: "a-7d9-2", uid: "uid-a-2", node: "n2", ready: true }, { name: "a-idle", uid: "uid-a-idle", node: "n3", ready: true }] },
-            { ...NODE_C, instances: [{ name: "c-1", uid: "uid-c-1", node: "n1", ready: true }, { name: "c-idle", uid: "uid-c-idle", node: "n2", ready: true }] },
-            NODE_B,
-            NODE_EXT,
-          ],
-          edges: SERVICE_MAP.edges.filter((edge) => edge.server !== "shop/b"),
-        }),
-      }),
-    );
-    await page.locator('[data-view="overview"]').click();
-    await page.locator('[data-view="servicemap"]').click();
-    await page.locator('[data-testid="map-node"][data-node="shop/a"]').click();
-    await expect(
-      page.locator('[data-testid="map-neighborhood-self"][data-pod-uid]'),
-    ).toHaveCount(2);
-    await expect(page.locator('[data-pod-uid="uid-a-idle"]')).toHaveCount(0);
-    const cards = page.locator('[data-testid="map-neighborhood-self"][data-pod-uid]');
-    await expect(page.locator('[data-testid="map-neighborhood-self"][data-pod-uid="uid-a-2"]')).toHaveCount(1);
-    await expect(page.locator('[data-testid="map-neighborhood-peer"][data-pod-uid="uid-c-1"]')).toHaveCount(1);
-    await expect(page.locator('[data-pod-uid="uid-c-idle"]')).toHaveCount(0);
+    await expect(page.locator('[data-testid="map-neighborhood-self"][data-pod-uid]')).toHaveCount(3);
+    await expect(page.locator('article[data-pod-uid="uid-a-idle"]')).toHaveCount(1);
+    await expect(page.locator('article[data-pod-uid="uid-c-idle"]')).toHaveCount(1);
   });
 
   test("a node with no edges is left out of the drawing", async ({ page }) => {
@@ -657,7 +623,7 @@ test.describe("service map sheet", () => {
     // it has to be clickable even when only one type exists.
     const select = page.locator('[data-testid="map-profiling-profile-type"]');
     await expect(select).toBeEnabled();
-    await expect(select).toHaveValue("cpu");
+    await expect(select).toContainText("cpu");
 
     // Hottest functions and the flamegraph stack vertically: the flamegraph's
     // top edge is below the ranking's bottom edge.
@@ -1167,16 +1133,15 @@ test.describe("memory page", () => {
     expect(put?.body).toMatchObject({ workload: "shop/c", enabled: true, kind: "go_heap" });
   });
 
-  test("hides the query chrome, filters rows, and pages the list", async ({ page }) => {
+  test("uses the shared time controls, filters rows, and pages the list", async ({ page }) => {
     await mockApi(page);
     await page.goto("/");
     await page.locator('[data-view="memory"]').click();
 
-    // The memory page has its own search and range; the profile/time controls
-    // would only resize the table.
+    // Memory uses the shared time header and its own workload filters.
     await expect(page.locator('[data-testid="toolbar"]')).toHaveCount(0);
     await expect(page.locator('[data-testid="filter-bar"]')).toHaveCount(0);
-    await expect(page.locator('[data-testid="time-bar"]')).toHaveCount(0);
+    await expect(page.locator("header #range-mode")).toBeVisible();
 
     const search = page.locator('[data-testid="memory-search"]');
     await search.fill("shop/c");
@@ -1191,6 +1156,21 @@ test.describe("memory page", () => {
   });
 });
 
+test("opens a workload memory flamegraph from its process detail", async ({ page }) => {
+  const captured = await mockApi(page);
+  await page.goto("/#/memory?type=cpu&range=1h&tenant=default");
+  const row = page.locator('[data-testid="memory-row"]').filter({ hasText: "shop/a" }).first();
+  await row.click();
+  await expect(page.locator('[data-testid="memory-processes"]')).toContainText("42");
+  await page.getByRole("button", { name: "Open memory flamegraph" }).click();
+  await expect(page).toHaveURL(/#\/flamegraph\?[^#]*type=inuse_space/);
+  await expect.poll(() => captured.some((call) => {
+    const query = new URLSearchParams(call.query);
+    return call.path.startsWith("/flamegraph") && (query.get("type") === "inuse_space" || query.get("profile_type") === "inuse_space") &&
+      call.query.includes("k8s_namespace") && call.query.includes("k8s_workload");
+  })).toBe(true);
+});
+
 test.describe("sql page", () => {
   test("shows the live SQL overview and switches the inspected statement", async ({ page }) => {
     const captured = await mockApi(page);
@@ -1198,6 +1178,8 @@ test.describe("sql page", () => {
     await page.locator('[data-view="sql"]').click();
 
     await expect(page.locator('[data-testid="sql-view"]')).toBeVisible();
+    await expect(page.locator('header [data-testid="sql-refresh"]')).toBeVisible();
+    await expect(page.locator('header [data-testid="sql-live"]')).toBeVisible();
     await expect(page.locator('[data-testid="toolbar"]')).toHaveCount(0);
     await expect(page.locator('[data-testid="filter-bar"]')).toHaveCount(0);
     await expect(page.locator('[data-testid="time-bar"]')).toHaveCount(0);
@@ -1206,9 +1188,9 @@ test.describe("sql page", () => {
     await expect(page.locator('[data-testid="sql-activity-chart"]')).toBeVisible();
     await expect(page.locator('[data-testid="sql-hot-row"]')).toHaveCount(2);
     await expect(page.locator('[data-testid="sql-recent-row"]')).toHaveCount(2);
-    await expect(page.locator('[data-testid="sql-detail-text"]')).toContainText(
-      "SELECT * FROM orders WHERE id = ?",
-    );
+    await expect(page.locator('[data-testid="sql-detail"]')).toHaveCount(0);
+    await page.locator('[data-testid="sql-hot-row"]').first().click();
+    await expect(page.locator('[data-testid="sql-detail-text"]')).toContainText(/SELECT \*\s+FROM orders\s+WHERE id = \?/);
 
     const first = captured.find((call) => call.path === "/sql");
     expect(first?.query).toContain("from=now-15m");
@@ -1217,7 +1199,7 @@ test.describe("sql page", () => {
 
     await page.locator('[data-testid="sql-hot-row"]').nth(1).click();
     await expect(page.locator('[data-testid="sql-detail-text"]')).toContainText(
-      "UPDATE inventory SET stock = ? WHERE sku = ?",
+      /UPDATE inventory SET stock = \?\s+WHERE sku = \?/,
     );
 
     await page.getByRole("combobox", { name: "Range" }).click();
@@ -1287,6 +1269,8 @@ test.describe("sql page", () => {
 
     await page.locator('[data-testid="node-sql-row"]').first().click();
     await expect(page.locator('[data-testid="sql-view"]')).toBeVisible();
+    await expect(page.locator('header [data-testid="sql-refresh"]')).toBeVisible();
+    await expect(page.locator('header [data-testid="sql-live"]')).toBeVisible();
     await expect(page.locator('[data-testid="sql-detail-text"]')).toContainText(
       "SELECT * FROM orders WHERE id = ?",
     );
@@ -1368,4 +1352,21 @@ test.describe("overview", () => {
     await expect(card).toContainText("desk-worker-1");
     await expect(card).toContainText("live");
   });
+});
+
+test("keeps the headbar stable while editing an absolute range", async ({ page }) => {
+  await mockApi(page);
+  await page.goto("/#/overview?type=cpu&range=1h&tenant=default");
+  const header = page.locator(".dashboard-headbar");
+  await expect(header.locator("#relative-range")).toBeVisible();
+  const initial = await header.boundingBox();
+  await header.locator('[data-mode="absolute"]').click();
+  await expect(header.locator("#date-range-picker")).toBeVisible();
+  expect(await header.boundingBox()).toEqual(initial);
+
+  await header.locator("#date-range-picker").click();
+  await expect(page.locator("#abs-from")).toBeVisible();
+  expect(await header.boundingBox()).toEqual(initial);
+  await page.locator("#abs-apply").click();
+  await expect(page.locator("#abs-from")).toBeHidden();
 });

@@ -49,6 +49,8 @@ use std::os::unix::fs::{FileExt, MetadataExt};
 use object::{Object, ObjectSymbol};
 use tracing::debug;
 
+use crate::module::Mapped;
+
 /// The two counters a bucket carries for one profile cycle.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Counters {
@@ -329,9 +331,9 @@ pub struct GoHeap {
     targets: HashMap<u32, Target>,
     /// pid -> bucket address -> counters at the previous flush.
     previous: HashMap<u32, HashMap<u64, Counters>>,
-    /// Executables already parsed, keyed by inode and size. A node runs a
+    /// Executables already parsed, keyed by device, inode and size. A node runs a
     /// handful of distinct Go binaries even when it runs a hundred pods.
-    binaries: HashMap<(u64, u64), Result<Symbols, &'static str>>,
+    binaries: HashMap<(u64, u64, u64), Result<Symbols, &'static str>>,
     /// Processes whose memory could not be read at all, cumulative.
     pub unreadable: u64,
     /// Scans that found a process with `MemProfileRate = 0`, cumulative.
@@ -611,14 +613,20 @@ impl GoHeap {
         };
         let file = File::open(format!("/proc/{tgid}/exe")).map_err(|_| "open exe")?;
         let meta = file.metadata().map_err(|_| "no exe")?;
-        let key = (meta.ino(), meta.len());
+        let key = (meta.dev(), meta.ino(), meta.len());
 
         let symbols = match self.binaries.get(&key) {
             Some(symbols) => *symbols,
             None => {
-                let parsed = match read_executable(&file) {
-                    Some(data) => parse(&data).inspect_err(|reason| {
-                        debug!(tgid, reason, bytes = data.len(), "Go heap binary rejected");
+                // This detection runs even when no heap profiles are enabled.
+                // Borrow ELF tables from the running executable instead of
+                // copying its entire file into anonymous memory on a miss.
+                let parsed = match (meta.len() <= MAX_BINARY)
+                    .then(|| Mapped::open(&file))
+                    .flatten()
+                {
+                    Some(data) => parse(data.as_ref()).inspect_err(|reason| {
+                        debug!(tgid, reason, bytes = meta.len(), "Go heap binary rejected");
                     }),
                     None => {
                         debug!(tgid, "cannot read executable");
@@ -690,28 +698,12 @@ fn start_time(tgid: u32) -> Option<u64> {
     rest.split_whitespace().nth(19)?.parse().ok()
 }
 
-/// Upper bound on an executable we are willing to read into memory.
+/// Upper bound on the executable size examined by discovery.
 const MAX_BINARY: u64 = 1024 * 1024 * 1024;
 
 /// Go's default `runtime.MemProfileRate` (512 KiB per sample), used when the
 /// binary keeps `runtime.mbuckets` but not the rate variable itself.
 const DEFAULT_PROFILE_RATE: u64 = 512 * 1024;
-
-/// Read the whole executable through the open `/proc/<pid>/exe` handle.
-///
-/// `object` wants the bytes, and the alternative — a partial reader that touches
-/// only `.symtab` — would save a few megabytes once per binary and cost a second
-/// set of bounds checks to get wrong. What is cached afterwards is three
-/// integers, not the image.
-fn read_executable(file: &File) -> Option<Vec<u8>> {
-    let len = file.metadata().ok()?.len();
-    if len == 0 || len > MAX_BINARY {
-        return None;
-    }
-    let mut buf = vec![0u8; len as usize];
-    file.read_exact_at(&mut buf, 0).ok()?;
-    Some(buf)
-}
 
 /// The two symbols the reader needs, from an ELF image.
 ///
@@ -731,6 +723,9 @@ fn parse(data: &[u8]) -> Result<Symbols, &'static str> {
             Ok("runtime.mbuckets") => buckets = Some(symbol.address()),
             Ok("runtime.MemProfileRate") => rate = Some(symbol.address()),
             _ => {}
+        }
+        if buckets.is_some() && rate.is_some() {
+            break;
         }
     }
     if symbols_seen == 0 {

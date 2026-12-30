@@ -19,16 +19,18 @@
 // scales to whatever it actually got, which keeps resizing from changing where
 // the cards sit.
 
+import { useSettings } from "@/lib/settings";
+import { useT } from "@/lib/i18n";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { PointerEvent as ReactPointerEvent, WheelEvent as ReactWheelEvent } from "react";
 import { Maximize2, Minus, Plus } from "lucide-react";
 
-import { KIND, edgeWeight, formatRate, nodeLabel, nodeMeta, visibleEdges } from "@/lib/servicemap-graph";
+import { KIND, edgeWeight, nodeLabel, nodeMeta, visibleEdges } from "@/lib/servicemap-graph";
 import type { Box } from "@/lib/servicemap-graph";
 import type { ServiceMapEdge, ServiceMapNode } from "@/lib/types";
 import { GlassButtonGroup, GlassButtonGroupItem } from "@/components/liquid-glass/glass-button-group";
 
-import { EdgeLayer, edgeKey } from "./edge-layer";
+import { EdgeDetails, EdgeLayer, edgeKey } from "./edge-layer";
 import {
   NEIGHBOR_CARD,
   NeighborCard,
@@ -41,8 +43,6 @@ import type { NeighborContainer } from "./neighbor-card";
 
 /** Containers drawn inside one pod card, before a "+n more" row. */
 const MAX_CONTAINERS = 6;
-/** Pods drawn for one workload; the rest collapse into an overflow card. */
-const MAX_PODS = 6;
 
 const SIZE = {
   pad: 20,
@@ -118,7 +118,6 @@ interface Slot {
   podUid?: string;
   podName?: string;
   /** Count of replicas hidden behind this overflow card. */
-  morePods?: number;
 }
 
 interface Layout {
@@ -171,14 +170,12 @@ function instanceName(node: ServiceMapNode | undefined, uid: string): string {
 }
 
 function slotLabel(node: ServiceMapNode | undefined, slot: Slot): string {
-  if (slot.morePods) return `+${slot.morePods} more pods`;
   return slot.podName ?? (node ? nodeLabel(node) : slot.id);
 }
 
 function slotMeta(node: ServiceMapNode | undefined, slot: Slot): string {
   if (!slot.podName) return node ? nodeMeta(node) : "";
-  const owner = node?.workload || node?.service || node?.id || "";
-  return [node?.namespace, owner].filter(Boolean).join(" · ") || "pod";
+  return node?.namespace || "pod";
 }
 
 function groupPeers(edges: ServiceMapEdge[], peerOf: (edge: ServiceMapEdge) => string): PeerGroup[] {
@@ -259,6 +256,14 @@ export function Neighborhood({
   onPreferredWidth,
   onInteractionChange,
 }: NeighborhoodProps) {
+  const t = useT();
+  const { edgeLabels, labelZoom } = useSettings();
+  const canvas = useRef<HTMLDivElement | null>(null);
+  const [edgeHover, setEdgeHover] = useState<{ edge: ServiceMapEdge; x: number; y: number } | null>(null);
+  const onHoverEdge = useCallback((edge: ServiceMapEdge | null, pointer?: { x: number; y: number }) => {
+    const box = canvas.current?.getBoundingClientRect();
+    setEdgeHover(edge && pointer && box ? { edge, x: pointer.x - box.left, y: pointer.y - box.top } : null);
+  }, []);
   const [available, setAvailable] = useState(0);
   const [view, setView] = useState({ x: 0, y: 0, k: 1 });
   // Only changes once per drag (not per pointer move), so cards can drop their
@@ -305,49 +310,33 @@ export function Neighborhood({
   // pointer pan — off-screen cards stay rendered and reachable.
   const upGroups = allUp;
   const downGroups = allDown;
-  // A card per pod, not per workload. The agent's edge list used to carry only
-  // the workload id, so a two-replica deployment drew one card and the traffic
-  // of both pods was folded into it. Edges now carry pod UIDs; each replica gets
-  // its own card and container rows. A fallback card remains for traffic the
-  // agent could not attribute (services, external peers, old data).
+  // Use replica metadata for cards, even for replicas without traffic in this window.
   const slots = useMemo<Slot[]>(() => {
+    const names = new Map<string, string>();
+    for (const info of nodes.values()) {
+      for (const instance of info.instances ?? []) {
+        if (instance.uid) names.set(instance.uid, instance.name);
+      }
+    }
     const pushFor = (out: Slot[], id: string, side: Slot["side"], related: ServiceMapEdge[]) => {
       const info = nodes.get(id);
       if (!info) return;
-      const instances = (info.instances ?? []).filter((item) => item.uid);
-      const known = new Set(instances.map((item) => item.uid));
+      const instances = new Map((info.instances ?? []).filter((item) => item.uid).map((item) => [item.uid, item.name]));
       const prefix = side === "self" ? "self" : `${side}:${id}`;
-      const connected = new Set<string>();
       let unattributed = false;
       for (const edge of related) {
         const uid = podUidForCard(edge, id, side);
-        if (!uid || !known.has(uid)) unattributed = true;
-        else connected.add(uid);
+        if (uid && !instances.has(uid)) instances.set(uid, names.get(uid) ?? uid);
+        if (!uid) unattributed = true;
       }
-      // History lists every replica of the workload. A replica with no edge
-      // in this window has no card: drawing it beside connected replicas
-      // reads as a peer that is linked when nothing connects it. Traffic
-      // without a known pod UID keeps one workload-level fallback card.
-      if (instances.length === 0 || unattributed || connected.size === 0) {
-        out.push({ key: prefix, id, side });
+      for (const [uid, name] of instances) {
+        out.push({ key: `${prefix}::pod:${uid}`, id, side, podUid: uid, podName: name });
       }
-      const used = instances.filter((item) => item.uid && connected.has(item.uid));
-      for (const instance of used.slice(0, MAX_PODS)) {
-        out.push({
-          key: `${prefix}::pod:${instance.uid}`,
-          id,
-          side,
-          podUid: instance.uid,
-          podName: instance.name,
-        });
-      }
-      if (used.length > MAX_PODS) {
-        out.push({
-          key: `${prefix}::more`,
-          id,
-          side,
-          morePods: used.length - MAX_PODS,
-        });
+      // Retain unassigned traffic separately without pretending it belongs to
+      // a particular replica. Service and external endpoints keep their identity.
+      if (unattributed || !instances.size) {
+        const workload = !info.kind || info.kind === "workload";
+        out.push({ key: prefix, id, side, podName: workload ? t("Unknown pod") : undefined });
       }
     };
 
@@ -356,13 +345,13 @@ export function Neighborhood({
     pushFor(out, node.id, "self", [...inbound, ...outbound]);
     for (const group of downGroups) pushFor(out, group.id, "down", group.edges);
     return out;
-  }, [upGroups, downGroups, node.id, nodes, inbound, outbound]);
+  }, [upGroups, downGroups, node.id, nodes, inbound, outbound, t]);
 
   /** The card(s) a node has, so a peer-to-peer line can pick a side. */
   const slotsOf = useMemo(() => {
     const map = new Map<string, { up?: string; down?: string }>();
     for (const slot of slots) {
-      if (slot.side === "self" || slot.morePods) continue;
+      if (slot.side === "self") continue;
       const entry = map.get(slot.id) ?? {};
       // One representative per side is enough for same-side arcs; the first
       // slot is the fallback (or the busiest pod) and stays stable.
@@ -377,7 +366,7 @@ export function Neighborhood({
     (owner: string, side: Slot["side"], podUid: string) => {
       const prefix = side === "self" ? "self" : `${side}:${owner}`;
       if (podUid) {
-        const match = slots.find((slot) => slot.podUid === podUid && slot.side === side);
+        const match = slots.find((slot) => slot.id === owner && slot.podUid === podUid && slot.side === side);
         if (match) return match.key;
       }
       return prefix;
@@ -992,6 +981,7 @@ export function Neighborhood({
     if (!element) return;
     const onWheel = (event: WheelEvent) => {
       event.preventDefault();
+      setEdgeHover(null);
       const rect = element.getBoundingClientRect();
       const px = event.clientX - rect.left;
       const py = event.clientY - rect.top;
@@ -1024,6 +1014,7 @@ export function Neighborhood({
     null,
   );
   const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+    setEdgeHover(null);
     if (event.button !== 0) return;
     const target = event.target as Element | null;
     if (target?.closest("[data-map-controls]")) return;
@@ -1103,6 +1094,7 @@ export function Neighborhood({
           pointer's own drag gesture (icons, links) for the same reason. */}
       {available > 0 ? (
         <div
+          ref={canvas}
           className="relative cursor-grab touch-none overflow-clip rounded-md border bg-background/30 select-none active:cursor-grabbing"
           style={{ height: viewHeight }}
           data-zoom={view.k.toFixed(3)}
@@ -1160,6 +1152,9 @@ export function Neighborhood({
             />
             <EdgeLayer
               edges={shown}
+              showLabels={edgeLabels && view.k >= labelZoom}
+              hoveredEdge={edgeHover ? edgeKey(edgeHover.edge) : undefined}
+              onHoverEdge={onHoverEdge}
               boxes={layout.anchors}
               // Container ports are edge endpoints, not obstacles: a label
               // only has to clear the card that owns them.
@@ -1211,6 +1206,18 @@ export function Neighborhood({
               </p>
             ) : null}
           </div>
+          {edgeHover && !panning && (
+            <div
+              data-testid="map-neighborhood-edge-tooltip"
+              className="glass-surface pointer-events-none absolute z-40 w-60 max-w-[calc(100%-16px)] rounded-xl border px-3 py-2"
+              style={{
+                left: Math.max(8, Math.min(edgeHover.x + 12, available - 248)),
+                top: Math.max(8, Math.min(edgeHover.y + 12, viewHeight - 88)),
+              }}
+            >
+              <EdgeDetails edge={edgeHover.edge} windowSec={windowSec} />
+            </div>
+          )}
           <span className="pointer-events-none absolute bottom-1 left-2 text-[9px] text-muted-foreground/60">
             drag to pan · scroll to zoom
           </span>

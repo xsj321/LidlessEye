@@ -15,13 +15,7 @@ import {
   CommandList,
 } from "@/components/ui/command";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
+import { GlassSelect } from "@/components/liquid-glass/glass-select";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useT } from "@/lib/i18n";
 import { composeSelector, OPS } from "@/lib/selector";
@@ -175,30 +169,16 @@ function FilterRow({ filter, index }: { filter: LabelFilter; index: number }) {
 
   return (
     <span className="glass-filter-chip filter-row flex min-w-0 max-w-full flex-wrap items-center gap-1 rounded-2xl border p-1 sm:inline-flex sm:rounded-full">
-      <Select
-        value={filter.label ?? ""}
-        onValueChange={(value) => update({ label: value, value: "" })}
-      >
-        <SelectTrigger
-          size="sm"
-          data-role="label"
-          className="w-36 max-w-full rounded-full"
-          aria-label="Label name"
-        >
-          <SelectValue placeholder="label" />
-        </SelectTrigger>
-        <SelectContent>
-          {names.length ? (
-            names.map((name) => (
-              <SelectItem key={name} value={name}>
-                {name}
-              </SelectItem>
-            ))
-          ) : (
-            <SelectItem value="service_name">service_name</SelectItem>
-          )}
-        </SelectContent>
-      </Select>
+      <GlassSelect
+        label="Label name"
+        value={filter.label || null}
+        placeholder="label"
+        options={(names.length ? names : ["service_name"]).map((name) => ({ value: name, label: name }))}
+        onValueChange={(value) => { if (value) update({ label: value, value: "" }); }}
+        triggerProps={{ "data-role": "label" }}
+        className="w-36 max-w-full [&>:first-child]:sr-only"
+        tempo="quick"
+      />
 
       <GlassMenu>
         <GlassMenuTrigger data-role="op" aria-label="Operator" className="h-8! rounded-full px-3! text-xs! text-foreground">

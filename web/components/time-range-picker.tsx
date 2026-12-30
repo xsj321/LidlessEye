@@ -71,10 +71,10 @@ export function TimeRangePicker() {
         data-testid="relative-range"
         aria-label={t("Range")}
         title={t("Choose a relative time range")}
-        className="h-8! px-3! text-xs!"
+        className="h-9! w-40! px-3! text-sm!"
       >
         <Clock3 />
-        <span className="max-w-36 truncate">{display}</span>
+        <span className="min-w-0 truncate">{display}</span>
       </GlassPopoverTrigger>
       <GlassPopoverContent over="edge" align="start" className="w-72 p-3">
         <div className="space-y-2.5">

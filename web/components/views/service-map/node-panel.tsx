@@ -495,16 +495,14 @@ export function NodePanel({
     ? edges.filter((edge) => edge.client === current.id)
     : [];
 
-  // Pods and containers arrive with the map node itself; `data` carries the
-  // same lists for the history response, so prefer the map's own copy and fall
-  // back to the history's when the map had no names to send.
-  const detailed: ServiceMapNode | null = current
-    ? (current.instances?.length ?? 0) > 0 || (current.containers?.length ?? 0) > 0
-      ? current
-      : data.instances.length > 0 || data.containers.length > 0
-        ? { ...current, instances: data.instances, containers: data.containers }
-        : current
-    : null;
+  // The graph and the history can each carry replicas missing from the other.
+  const detailed = useMemo<ServiceMapNode | null>(() => current ? {
+    ...current,
+    instances: Array.from(new Map(
+      [...(current.instances ?? []), ...data.instances].map((instance) => [instance.uid, instance]),
+    ).values()),
+    containers: [...new Set([...(current.containers ?? []), ...data.containers])],
+  } : null, [current, data.instances, data.containers]);
 
   // The map payload carries counts, not pod names, so the neighbourhood used to
   // draw every workload as one card. Fetch one hop's details and hand the
@@ -640,7 +638,13 @@ export function NodePanel({
     }
     for (const [id, extra] of Object.entries(neighbourDetail)) {
       const base = merged.get(id);
-      if (base) merged.set(id, { ...base, ...extra });
+      if (base) merged.set(id, {
+        ...base,
+        instances: Array.from(new Map(
+          [...(base.instances ?? []), ...extra.instances].map((instance) => [instance.uid, instance]),
+        ).values()),
+        containers: [...new Set([...(base.containers ?? []), ...extra.containers])],
+      });
     }
     return merged;
   }, [nodes, current, detailed, neighbourDetail]);
@@ -961,7 +965,7 @@ export function NodePanel({
                         key={item.value}
                         value={item.value}
                         data-testid={`map-tab-${item.value}`}
-                        className="flex-none rounded-lg px-2 text-[11px] data-[state=active]:border-transparent data-[state=active]:bg-transparent data-[state=active]:text-primary dark:data-[state=active]:border-transparent dark:data-[state=active]:bg-transparent dark:data-[state=active]:text-primary [[data-glass-traveling]_&]:text-foreground"
+                        className="flex-none rounded-lg px-2 text-[11px] data-[state=active]:border-transparent data-[state=active]:bg-transparent data-[state=active]:text-primary group-data-[variant=default]/tabs-list:data-[state=active]:shadow-none dark:data-[state=active]:border-transparent dark:data-[state=active]:bg-transparent dark:data-[state=active]:text-primary [[data-glass-traveling]_&]:text-foreground"
                       >
                         {tab === item.value && (
                           <span aria-hidden data-glass-highlight className="pointer-events-none absolute inset-0 rounded-lg bg-[color-mix(in_srgb,var(--primary)_22%,var(--card))] [[data-glass-moving]_&]:opacity-0" />

@@ -276,7 +276,8 @@ fn inspect_process_with_symbols(
     let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     let start_time = parse_start_time(&stat)?;
     let comm = parse_comm(&stat).unwrap_or_default();
-    let exe = std::fs::read_link(format!("/proc/{pid}/exe")).ok();
+    let exe_link = PathBuf::from(format!("/proc/{pid}/exe"));
+    let exe = std::fs::read_link(&exe_link).ok();
     let root = PathBuf::from(format!("/proc/{pid}/root"));
 
     let mut by_runtime: BTreeMap<u32, DetectedRuntime> = BTreeMap::new();
@@ -328,7 +329,7 @@ fn inspect_process_with_symbols(
     if config.detect_static_linking
         && let Some(exe_path) = &exe
         && let Some(info) = inspect_elf_with_symbols(
-            &root.join(exe_path.strip_prefix("/").unwrap_or(exe_path)),
+            &exe_link,
             exe_path.clone(),
             Linking::Static,
             Some(probe_symbols),
@@ -465,11 +466,38 @@ fn inspect_elf_with_symbols(
     linking: Linking,
     probe_symbols: Option<&HashSet<String>>,
 ) -> Option<ImageInfo> {
-    use object::{Object, ObjectSection, ObjectSymbol};
+    let file = std::fs::File::open(host_path).ok()?;
+    // The static scan sees hundreds of executables. A mapped ELF lets the
+    // parser borrow symbol names from its string table instead of allocating
+    // and caching each name it sees, nearly all of which are not TLS symbols.
+    #[cfg(target_os = "linux")]
+    if linking == Linking::Static
+        && probe_symbols.is_some()
+        && let Some(mapped) = crate::module::Mapped::open(&file)
+    {
+        return read_elf(
+            mapped.as_ref(),
+            host_path,
+            visible_path,
+            linking,
+            probe_symbols,
+        );
+    }
     // Pull metadata and symbol sections on demand. Debug sections and large
     // executable segments are irrelevant to discovery.
-    let bytes = object::read::ReadCache::new(std::fs::File::open(host_path).ok()?);
-    let file = object::read::File::parse(&bytes).ok()?;
+    let bytes = object::read::ReadCache::new(file);
+    read_elf(&bytes, host_path, visible_path, linking, probe_symbols)
+}
+
+fn read_elf<'a, R: object::read::ReadRef<'a>>(
+    bytes: R,
+    host_path: &Path,
+    visible_path: PathBuf,
+    linking: Linking,
+    probe_symbols: Option<&HashSet<String>>,
+) -> Option<ImageInfo> {
+    use object::{Object, ObjectSection, ObjectSymbol};
+    let file = object::read::File::parse(bytes).ok()?;
     let dynstr = file
         .section_by_name(".dynstr")
         .and_then(|section| section.data().ok())

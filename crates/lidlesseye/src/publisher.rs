@@ -365,6 +365,18 @@ impl PublisherHandle {
         Ok(())
     }
 
+    pub async fn report_process_memory(&self, reports: &[serde_json::Value]) -> Result<(), String> {
+        self.client
+            .post(format!("{}/api/v1/memory/processes", self.base))
+            .headers(self.headers.clone())
+            .json(reports)
+            .send()
+            .await
+            .and_then(reqwest::Response::error_for_status)
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+    }
+
     pub async fn wait_until_ready(&self, budget: Duration) -> bool {
         let health = format!(
             "{}/api/v1/health",

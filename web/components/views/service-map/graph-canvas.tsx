@@ -32,10 +32,6 @@ import { Button } from "@/components/ui/button";
 import { useT } from "@/lib/i18n";
 import { useSettings } from "@/lib/settings";
 import {
-  edgeProtocol,
-  edgeRate,
-  formatEdgeRtt,
-  formatRate,
   mapZones,
   nodeLabel,
   placeNodes,
@@ -45,7 +41,7 @@ import {
 import type { Box, MapZone } from "@/lib/servicemap-graph";
 import type { ServiceMapEdge, ServiceMapNode } from "@/lib/types";
 
-import { EdgeLayer, edgeKey } from "./edge-layer";
+import { EdgeDetails, EdgeLayer, edgeKey } from "./edge-layer";
 import { NodeCard } from "./node-card";
 
 // The floor is a thumbnail, not a reading zoom: "fit the whole drawing" has to
@@ -568,12 +564,7 @@ export function ServiceGraph({
             top: Math.max(8, Math.min(hover.y > 112 ? hover.y - 100 : hover.y + 16, size.height - 100)),
           }}
         >
-          <div className="break-words text-sm font-semibold text-primary">{edgeProtocol(inspected) || "TCP"}</div>
-          <div className="break-words text-xs text-muted-foreground">{endpointType(inspected.client)} → {endpointType(inspected.server)}</div>
-          <div className="mt-1 flex flex-wrap gap-x-4 text-xs text-foreground">
-            <span>{t("Connections")} {formatRate(edgeRate(inspected, windowSec))}</span>
-            <span>RTT {formatEdgeRtt(inspected.rtt_us) || "—"}</span>
-          </div>
+          <EdgeDetails edge={inspected} windowSec={windowSec} endpoints={[endpointType(inspected.client), endpointType(inspected.server)]} />
         </div>
       ) : null}
 

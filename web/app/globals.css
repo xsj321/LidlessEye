@@ -214,28 +214,40 @@
 .glass-raised {
   position: relative;
 }
-/* The edge remains visible when the upstream renderer takes over the fill. */
-.glass-raised::after,
-.glass-search-control > [data-glass-host]::after {
+/* Render the CSS rim only while the glass engine is unavailable. */
+:is(.glass-raised, .glass-search-control > [data-glass-host]):not([data-glass-ready])::after {
   position: absolute;
   inset: 0;
   border-radius: inherit;
   pointer-events: none;
   content: "";
-  box-shadow:
-    inset 0 1px var(--glass-raised-edge),
-    0 3px 6px -2px var(--material-shadow);
+  box-shadow: inset 0 1px var(--glass-raised-edge), 0 3px 6px -2px var(--material-shadow);
 }
-/* Paint above the renderer where a live glass control owns its background. */
 :is([data-glass-host]:is(button, a, [role="combobox"]), [data-glass-anchor]:is(button, a), .glass-field-raised,
-    .glass-search-control > [data-glass-host]):not(:disabled, [aria-disabled="true"], [data-disabled], :has(input:disabled)):is(:hover, :focus-within)::after {
+    .glass-search-control > [data-glass-host], #tabs button.glass-hoverable):not(:disabled, [aria-disabled="true"], [data-disabled], [data-glass-ready], :has(input:disabled))::after {
+  transition: inset 210ms cubic-bezier(.2, .82, .25, 1.25), box-shadow 180ms ease, background-color 180ms ease;
+}
+:is([data-glass-host]:is(button, a, [role="combobox"]), [data-glass-anchor]:is(button, a), .glass-field-raised,
+    .glass-search-control > [data-glass-host], #tabs button.glass-hoverable):not(:disabled, [aria-disabled="true"], [data-disabled], [data-glass-ready], :has(input:disabled)):is(:hover, :focus-visible, :focus-within)::after {
+  position: absolute;
+  inset: -2px;
+  border-radius: inherit;
+  pointer-events: none;
+  content: "";
+  background-color: var(--glass-hover-tint);
+  box-shadow: inset 0 1px var(--glass-hover-rim);
+}
+#tabs button.glass-hoverable::after {
   position: absolute;
   inset: 0;
   border-radius: inherit;
   pointer-events: none;
   content: "";
-  background: linear-gradient(145deg, var(--glass-hover-tint), transparent 74%);
-  box-shadow: inset 0 1px var(--glass-hover-rim), 0 3px 6px -2px var(--material-shadow);
+}
+@media (prefers-reduced-motion: reduce) {
+  :is([data-glass-host], [data-glass-anchor], .glass-field-raised, #tabs button.glass-hoverable)::after {
+    transition: none;
+  }
 }
 @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
   .glass-timeline-controls {
@@ -338,11 +350,15 @@
   border-color: var(--glass-rim);
   background-color: var(--glass-control-fill);
 }
-.glass-button:where(:hover, :focus-visible):not(:disabled, [aria-disabled="true"]) {
+.glass-button:where(:hover, :focus-visible):not(:disabled, [aria-disabled="true"], [data-glass-host]) {
   background-image: var(--glass-hover-sheen);
 }
 :is(.glass-hoverable, .glass-quiet-control, [data-glass-host][role="toolbar"] > button,
-    [data-glass-host][role="tablist"] > [role="tab"]):where(:hover, :focus-visible):not(:disabled, [aria-disabled="true"], [data-disabled], [data-glass-ready]),
+    [data-glass-host][role="tablist"] > [role="tab"]):where(:hover, :focus-visible):not(
+      :disabled, [aria-disabled="true"], [data-disabled], [data-glass-ready],
+      #tabs button, [data-glass-host] > [aria-selected="true"], [data-glass-host] > [aria-checked="true"],
+      [data-glass-moving] > :is([role="tab"], [role="radio"])
+    ),
 [data-glass-popup] :is([role="option"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"])[data-highlighted]:not([data-disabled], [aria-disabled="true"]),
 [data-slot="command-item"][data-selected="true"]:not([data-disabled="true"]),
 [data-slot="select-item"][data-highlighted]:not([data-disabled]) {
@@ -360,7 +376,7 @@
 .glass-control[data-glass-ready] {
   background-image: none;
 }
-.glass-control:where(:hover, :focus-visible):not(:disabled, [aria-disabled="true"], [data-glass-ready]) {
+.glass-control:where(:hover, :focus-visible):not(:disabled, [aria-disabled="true"], [data-glass-ready], [data-glass-host], [data-glass-anchor]) {
   background-image: var(--glass-hover-face);
 }
 [data-map-card]:is(:hover, :focus-within) {
@@ -679,4 +695,106 @@ g[data-node]:hover .d3-card {
 
 .d3-panning svg {
   visibility: hidden;
+}
+
+/* Ambient light bands stay behind the interface and never intercept input. */
+#app-shell {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+}
+.ambient-flow {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  overflow: hidden;
+}
+.ambient-flow::before,
+.ambient-flow::after {
+  content: "";
+  position: absolute;
+  inset: -20%;
+  background:
+    radial-gradient(ellipse 88% 48% at 22% 87%,
+      transparent 66%,
+      color-mix(in srgb, var(--palette-ambient) 16%, transparent) 78%,
+      color-mix(in srgb, var(--primary) 34%, transparent) 83%,
+      color-mix(in srgb, var(--palette-ambient) 10%, transparent) 89%,
+      transparent 99%),
+    radial-gradient(ellipse 49% 27% at 73% 74%,
+      color-mix(in srgb, var(--palette-ambient) 22%, transparent), transparent 96%),
+    radial-gradient(ellipse 82% 49% at 75% 67%,
+      transparent 71%,
+      color-mix(in srgb, var(--primary) 10%, transparent) 84%,
+      transparent 98%);
+  transform: rotate(-10deg);
+  animation: ambient-flow 16s ease-in-out infinite alternate;
+}
+.ambient-flow::after {
+  opacity: .65;
+  transform: rotate(7deg) scaleY(-1);
+  animation-name: ambient-flow-reflection;
+  animation-duration: 23s;
+}
+@keyframes ambient-flow {
+  from { transform: translate(-11%, -6%) rotate(-13deg) scaleY(.92); }
+  to { transform: translate(11%, 8%) rotate(-4deg) scaleY(1.12); }
+}
+@keyframes ambient-flow-reflection {
+  from { transform: translate(5%, 9%) rotate(8deg) scaleY(-1); }
+  to { transform: translate(-7%, -2%) rotate(17deg) scaleY(-1.16); }
+}
+.sidebar-navigation {
+  scrollbar-width: none;
+}
+.sidebar-navigation::-webkit-scrollbar {
+  display: none;
+}
+.glass-feature-panel {
+  --surface-opacity: 78%;
+}
+.glass-metric {
+  background:
+    linear-gradient(145deg, color-mix(in srgb, var(--material-lift) 48%, transparent), transparent 65%),
+    color-mix(in srgb, var(--glass-data-fill) 86%, var(--primary));
+}
+.metric-band > .glass-metric {
+  box-shadow: inset 0 1px color-mix(in srgb, var(--material-lift) 40%, transparent);
+}
+.glass-detail-inset {
+  background: linear-gradient(145deg, color-mix(in srgb, var(--primary) 10%, var(--card)), var(--card));
+  border-color: var(--glass-rim);
+  box-shadow: inset 0 1px var(--material-lift);
+}
+@media (prefers-reduced-motion: reduce) {
+  .ambient-flow::before, .ambient-flow::after { animation: none; }
+}
+
+/* Align the shared headbar selectors and the time mode control. */
+.dashboard-headbar [data-slot="select-trigger"],
+.dashboard-headbar [role="combobox"],
+#range-mode {
+  height: 36px;
+  min-height: 36px;
+}
+
+/* The shared data surfaces transmit the ambient light without blurring rows individually. */
+@supports (backdrop-filter: blur(1px)) {
+  @media (prefers-reduced-transparency: no-preference) and (prefers-contrast: no-preference) {
+    :is(.glass-list, .glass-data, .overview-glass-panel, .glass-feature-panel, .glass-sheet) {
+      background:
+        linear-gradient(145deg, color-mix(in srgb, var(--glass-raised-fill) 36%, transparent), transparent 68%),
+        color-mix(in srgb, var(--material-base) 61%, transparent);
+      backdrop-filter: blur(15px) saturate(142%);
+      border-color: var(--glass-rim);
+      box-shadow:
+        inset 0 1px var(--material-lift),
+        inset 0 0 12px color-mix(in srgb, var(--primary) 13%, transparent),
+        0 9px 24px -16px var(--material-shadow);
+    }
+    .glass-list-header {
+      background: color-mix(in srgb, var(--material-base) 72%, transparent);
+    }
+  }
 }

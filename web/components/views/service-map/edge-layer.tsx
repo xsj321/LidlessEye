@@ -35,6 +35,7 @@
 
 
 import { memo } from "react";
+import { useT } from "@/lib/i18n";
 
 import {
   EDGE_DASH,
@@ -43,6 +44,7 @@ import {
   edgeProtocol,
   edgeRate,
   formatEdgeRtt,
+  formatRate,
   edgeWidth,
   pointOnEdge,
 } from "@/lib/servicemap-graph";
@@ -86,7 +88,7 @@ function placeLabel(
   taken: Rect[],
 ): Rect | null {
   const stops = [0.5, 0.6, 0.4, 0.7, 0.3, 0.8, 0.2, 0.9, 0.1];
-  const offsets = [0, -14, 14, -28, 28, -42, 42];
+  const offsets = [0, -9, 9];
   for (const t of stops) {
     const point = pointOnEdge(path, t);
     for (const dy of offsets) {
@@ -106,6 +108,30 @@ function placeLabel(
     }
   }
   return null;
+}
+
+/** Keep one protocol abbreviation on the curve; the tooltip lists every protocol. */
+function protocolCaption(edge: ServiceMapEdge): string {
+  const names = [...new Set((edgeProtocol(edge) || "TCP").split("+").map((name) => name.trim()).filter(Boolean))];
+  const first = names[0]?.toUpperCase() || "TCP";
+  const compact = first.length > 9 ? `${first.slice(0, 8)}…` : first;
+  return names.length > 1 ? `${compact} +${names.length - 1}` : compact;
+}
+
+export function EdgeDetails({ edge, windowSec, endpoints }: {
+  edge: ServiceMapEdge;
+  windowSec: number;
+  endpoints?: [string, string];
+}) {
+  const t = useT();
+  return <>
+    <div className="wrap-anywhere text-sm font-semibold text-primary">{(edgeProtocol(edge) || "TCP").split("+").join(" · ")}</div>
+    {endpoints && <div className="wrap-anywhere text-xs text-muted-foreground">{endpoints[0]} → {endpoints[1]}</div>}
+    <div className="mt-1 flex flex-wrap gap-x-4 text-xs text-foreground">
+      <span>{t("Connections")} {formatRate(edgeRate(edge, windowSec))}</span>
+      <span>RTT {formatEdgeRtt(edge.rtt_us) || "—"}</span>
+    </div>
+  </>;
 }
 
 export interface EdgeLayerProps {
@@ -337,31 +363,15 @@ export const EdgeLayer = memo(function EdgeLayer({
     if (!onCanvas(path.p0) || !onCanvas(path.p3)) return [];
     const rate = edgeRate(edge, windowSec);
     const protocol = edgeProtocol(edge);
-    const rttText = formatEdgeRtt(edge.rtt_us);
-    // A resting label carries a single number: latency. The rate used to sit
-    // beside it too, and `0.03/s · 0.35ms` in a 15px pill is two things to read
-    // where one is enough — the drawer already lists the rate per row. Keeping
-    // the protocol is still useful: it says what the hop carries, not which
-    // port it happened to use.
-    const restingText = [protocol, rttText].filter(Boolean).join(" · ");
-    const widthOf = (text: string) => Math.round(text.length * LABEL.advance + LABEL.pad);
-
-    // A label gives up detail in order, never all of it at once: latency is the
-    // one number it holds, then the protocol. The panel lists both rates and
-    // round-trips for anyone who needs more than the glance a label serves.
+    const text = protocolCaption(edge);
+    const labelWidth = Math.round(text.length * LABEL.advance + LABEL.pad);
     const onScreen =
       !labelArea ||
       (path.mid.x >= labelArea.x &&
         path.mid.x <= labelArea.x + labelArea.w &&
         path.mid.y >= labelArea.y &&
         path.mid.y <= labelArea.y + labelArea.h);
-    let text = restingText;
-    let spot = showLabels && onScreen ? placeLabel(path, widthOf(text), cards, taken) : null;
-    for (const candidate of [rttText, protocol]) {
-      if (spot || !showLabels || !onScreen || candidate === text || !candidate) continue;
-      text = candidate;
-      spot = placeLabel(path, widthOf(candidate), cards, taken);
-    }
+    const spot = showLabels && onScreen ? placeLabel(path, labelWidth, cards, taken) : null;
     if (spot) taken.push(spot);
 
     const external = kinds?.get(edge.server) === "external" || kinds?.get(edge.client) === "external";

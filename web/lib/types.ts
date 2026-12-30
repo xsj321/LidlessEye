@@ -403,6 +403,7 @@ export type CapabilityRow = {
 export type CapabilityPayload = { capabilities: CapabilityRow[] };
 /** One process as the target pod's own /proc reported it. */
 export type MemoryProcessRow = {
+  pod?: string;
   pid: number;
   start_ns?: number;
   comm?: string;
