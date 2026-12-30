@@ -148,24 +148,36 @@ Profiles exist for:
   `wolfSSL_free` provide socket correlation.
 - **mbedTLS**: `mbedtls_ssl_write` / `mbedtls_ssl_read`.
 
-Only OpenSSL has been exercised end to end so far; the other adapters follow
-the documented public ABIs and any failed attach is reported as an error.
+OpenSSL has been exercised end to end. The native Go TLS and rustls
+verification is described below. The remaining library adapters follow their
+documented public ABIs and record attach failures in the agent diagnostics.
 NSS and mbedTLS take their transport through callbacks, not a descriptor
 setter, so their events carry `fd == -1` and are not merged into a TCP flow.
-Probes are attached per process (`OneProcess`) with entry and exit points, so
-partial reads and writes are bounded by the actual return value, and are
-detached when the process exits or the library is unloaded. Events are
+Probes are attached per process (`OneProcess`) and detached when the process
+exits or the library is unloaded. The C library profiles use entry and return
+probes to bound partial reads and writes by the actual return value. Events are
 correlated to TCP flows through `/proc/<pid>/fd` and `/proc/<pid>/net/tcp{,6}`
 and fed to the same protocol parser as plaintext traffic; TLS ciphertext is
 never parsed as application data. At most 24 probe links are attached to one
 process.
 
 Discovery reports BoringSSL, LibreSSL, Go TLS, Rustls, GnuTLS, NSS, wolfSSL,
-mbedTLS and AWS-LC processes as detected runtimes. On x86_64, native rustls
-and Go TLS outbound writes can be sampled when the `Writer::write` or
-`crypto/tls.(*Conn).Write` symbol is available and executed. Flow association requires exactly one connected TCP socket in
-the process. Stripped and inlined builds may yield no events. It is off by default because every TLS call then pays a user-memory
-read and a protocol check. Further controls:
+mbedTLS and AWS-LC. The native Go TLS and rustls profiles match the executable's
+architecture and writer symbols. They do not validate the Go toolchain
+version, the rustls crate version or the Rust compiler version. On x86_64,
+outbound sampling requires an executed `crypto/tls.(*Conn).Write` or
+`Writer::write` symbol with the expected calling convention. Stripping and
+inlining can remove those symbols. Flow association requires exactly one
+connected TCP socket in the process. Connection pools and other established
+sockets in the same process can leave otherwise captured SQL unassociated.
+On Linux amd64, Go 1.24.3 and rustls 0.23.49 built with rustc 1.98.1 have been
+verified against PostgreSQL over TLS 1.3 in Kubernetes pods with separate PID
+namespaces. Compatibility across other toolchain versions remains unverified.
+
+After enabling `agent.sslUprobe`, check the agent startup log for
+`TLS plaintext capture started` and query SQL for a window that includes fresh
+traffic. This option defaults to off because sampling adds work to TLS calls.
+Further controls:
 `LIDLESSEYE_TLS_MAX_PAYLOAD` (1–2048 bytes, default 2048) and
 `LIDLESSEYE_TLS_SAMPLE_RATE` (0–1, default 1.0). Credentials, cookies and SQL
 parameters are redacted before parsing and plaintext payloads are not persisted.

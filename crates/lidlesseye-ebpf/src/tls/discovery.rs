@@ -12,7 +12,7 @@
 //! the report keeps both facts. Processes are identified by `(pid, start_time)`
 //! so a recycled PID is a different process.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -234,9 +234,10 @@ pub fn classify_by_symbols(symbols: &[String]) -> Option<(Runtime, Confidence)> 
 /// Scan every process visible in `/proc`.
 pub fn scan_processes(config: &DiscoveryConfig) -> Vec<ProcessReport> {
     let mut reports = Vec::new();
+    let probe_symbols = probe_symbols();
     if let Some(pids) = &config.pids {
         for &pid in pids {
-            if let Some(report) = inspect_process(pid, config) {
+            if let Some(report) = inspect_process_with_symbols(pid, config, &probe_symbols) {
                 reports.push(report);
             }
         }
@@ -253,7 +254,7 @@ pub fn scan_processes(config: &DiscoveryConfig) -> Vec<ProcessReport> {
         else {
             continue;
         };
-        if let Some(report) = inspect_process(pid, config) {
+        if let Some(report) = inspect_process_with_symbols(pid, config, &probe_symbols) {
             reports.push(report);
         }
     }
@@ -264,6 +265,14 @@ pub fn scan_processes(config: &DiscoveryConfig) -> Vec<ProcessReport> {
 /// Inspect one process. Returns `None` when the process disappeared while it
 /// was being read.
 pub fn inspect_process(pid: u32, config: &DiscoveryConfig) -> Option<ProcessReport> {
+    inspect_process_with_symbols(pid, config, &probe_symbols())
+}
+
+fn inspect_process_with_symbols(
+    pid: u32,
+    config: &DiscoveryConfig,
+    probe_symbols: &HashSet<String>,
+) -> Option<ProcessReport> {
     let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     let start_time = parse_start_time(&stat)?;
     let comm = parse_comm(&stat).unwrap_or_default();
@@ -284,7 +293,12 @@ pub fn inspect_process(pid: u32, config: &DiscoveryConfig) -> Option<ProcessRepo
             else {
                 continue;
             };
-            let info = inspect_elf(&host_path, path.clone(), Linking::Dynamic);
+            let info = inspect_elf_with_symbols(
+                &host_path,
+                path.clone(),
+                Linking::Dynamic,
+                Some(probe_symbols),
+            );
             let (runtime, confidence) = match &info {
                 Some(info) if !info.symbols.is_empty() => {
                     classify_by_symbols(&info.symbols).unwrap_or((runtime, name_confidence))
@@ -313,10 +327,11 @@ pub fn inspect_process(pid: u32, config: &DiscoveryConfig) -> Option<ProcessRepo
     }
     if config.detect_static_linking
         && let Some(exe_path) = &exe
-        && let Some(info) = inspect_elf(
+        && let Some(info) = inspect_elf_with_symbols(
             &root.join(exe_path.strip_prefix("/").unwrap_or(exe_path)),
             exe_path.clone(),
             Linking::Static,
+            Some(probe_symbols),
         )
         && let Some((runtime, confidence)) = classify_by_symbols(&info.symbols)
     {
@@ -420,9 +435,41 @@ pub fn resolve_path(root: &Path, path: &Path) -> PathBuf {
 /// Read ELF metadata and symbols of a library or binary. Returns `None` when
 /// the file is not a readable ELF image.
 pub fn inspect_elf(host_path: &Path, visible_path: PathBuf, linking: Linking) -> Option<ImageInfo> {
+    inspect_elf_with_symbols(host_path, visible_path, linking, None)
+}
+
+fn probe_symbols() -> HashSet<String> {
+    let mut names: HashSet<_> = [
+        "AWSLC_version_number",
+        "LIBRESSL_version_number",
+        "OPENSSL_init_ssl",
+        "gnutls_global_init",
+        "PR_Write",
+        "PR_Read",
+        "wolfSSL_Init",
+        "mbedtls_ssl_init",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect();
+    for profile in profiles::profiles() {
+        names.extend(profile.points.into_iter().map(|point| point.symbol));
+        names.extend(profile.auxiliary.into_iter().map(|point| point.symbol));
+    }
+    names
+}
+
+fn inspect_elf_with_symbols(
+    host_path: &Path,
+    visible_path: PathBuf,
+    linking: Linking,
+    probe_symbols: Option<&HashSet<String>>,
+) -> Option<ImageInfo> {
     use object::{Object, ObjectSection, ObjectSymbol};
-    let bytes = std::fs::read(host_path).ok()?;
-    let file = object::read::File::parse(bytes.as_slice()).ok()?;
+    // Pull metadata and symbol sections on demand. Debug sections and large
+    // executable segments are irrelevant to discovery.
+    let bytes = object::read::ReadCache::new(std::fs::File::open(host_path).ok()?);
+    let file = object::read::File::parse(&bytes).ok()?;
     let dynstr = file
         .section_by_name(".dynstr")
         .and_then(|section| section.data().ok())
@@ -441,6 +488,13 @@ pub fn inspect_elf(host_path: &Path, visible_path: PathBuf, linking: Linking) ->
     for symbol in file.dynamic_symbols().chain(file.symbols()) {
         if let Ok(name) = symbol.name()
             && !name.is_empty()
+            && probe_symbols.is_none_or(|names| {
+                names.contains(name)
+                    || name.starts_with("OPENSSL_")
+                    || name.starts_with("BORSSL_")
+                    || name.starts_with("aws_lc_")
+                    || rustls_writer_symbol(name)
+            })
         {
             symbols.push(name.to_string());
         }
@@ -550,7 +604,9 @@ fn parse_release(raw: &str) -> Option<(u32, u32, u32)> {
 /// Version strings declared by the ELF's symbol-version definitions
 /// (`.gnu.version_d`). This is where OpenSSL's `OPENSSL_3.0.0` style names
 /// live: the exported symbols themselves are unversioned in `.dynsym`.
-fn version_definitions<'a>(file: &object::read::File<'a, &'a [u8]>) -> Vec<String> {
+fn version_definitions<'a, R: object::read::ReadRef<'a>>(
+    file: &object::read::File<'a, R>,
+) -> Vec<String> {
     use object::{Object, ObjectSection};
     let mut versions = Vec::new();
     let Some(section) = file.section_by_name(".gnu.version_d") else {

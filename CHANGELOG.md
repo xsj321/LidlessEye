@@ -1,3 +1,15 @@
+## [0.5.23] - 2026-12-30
+
+### Fixed
+
+- Keep the collector's process ID when TLS probes run in a workload's private PID namespace. This restores SQL observation for compatible Go TLS and rustls clients in Kubernetes.
+- Read ELF metadata and symbol tables on demand during TLS discovery and retain only the symbols needed for runtime identification and probe attachment.
+
+### Verification and deployment
+
+- Verified PostgreSQL over TLS 1.3 on Linux amd64 with Go 1.24.3 and rustls 0.23.49 built with rustc 1.98.1. Static linking, symbol stripping, inlining and multiple TCP connections can still affect visibility and flow association.
+- TLS capture remains opt-in with `agent.sslUprobe=true`. In the development cluster, 1536 MiB was insufficient for the busy worker. A 3 GiB agent memory limit was used for end-to-end validation. See the [deployment guide](https://github.com/xsj321/LidlessEye/blob/v0.5.23/docs/deployment.md) for compatibility and troubleshooting.
+
 ## [0.5.22] - 2026-12-30 — Crystal
 
 ### Changed

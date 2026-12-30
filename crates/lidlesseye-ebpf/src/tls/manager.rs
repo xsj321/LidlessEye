@@ -188,7 +188,7 @@ mod platform {
     use super::*;
 
     use aya::maps::{PerCpuArray, RingBuf};
-    use aya::programs::uprobe::{UProbeLinkId, UProbeScope};
+    use aya::programs::uprobe::{UProbeAttachPoint, UProbeLinkId, UProbeScope};
     use aya::programs::{ProgramError, UProbe};
     use aya::{Ebpf, EbpfLoader};
 
@@ -269,18 +269,9 @@ mod platform {
 
     impl Manager {
         fn load(config: &TlsConfig) -> Result<Self, TlsStartError> {
-            use std::os::unix::fs::MetadataExt;
             let tunables = config.kernel_tunables();
             let mut loader = EbpfLoader::new();
-            // BPF's current pid is in the initial namespace. Discovery and
-            // /proc use the agent's namespace, which can differ on Kubernetes.
-            let pidns = std::fs::metadata("/proc/self/ns/pid")
-                .map_err(|err| TlsStartError::Object(format!("reading PID namespace: {err}")))?;
-            let pidns_dev = pidns.dev();
-            let pidns_ino = pidns.ino();
             loader
-                .override_global("tls_pidns_dev", &pidns_dev, false)
-                .override_global("tls_pidns_ino", &pidns_ino, false)
                 .override_global("tls_min_gap_ns", &tunables.min_gap_ns, false)
                 .override_global("tls_sample_percent", &tunables.sample_percent, false)
                 .override_global("tls_max_payload", &tunables.max_payload, false)
@@ -428,7 +419,14 @@ mod platform {
                         return Err(format!("could not load `{program_name}`: {err}"));
                     }
                 }
-                match probe.attach([symbol.as_str()], target, UProbeScope::OneProcess(pid)) {
+                // Each link is scoped to one process. Pass its /proc PID
+                // through the link so correlation uses the same namespace as
+                // discovery, even for a workload in a nested PID namespace.
+                let point = UProbeAttachPoint {
+                    location: symbol.as_str().into(),
+                    cookie: Some(u64::from(pid.get())),
+                };
+                match probe.attach([point], target, UProbeScope::OneProcess(pid)) {
                     Ok(link) => links.push((link, program_name)),
                     Err(err) => {
                         self.detach_links(links);

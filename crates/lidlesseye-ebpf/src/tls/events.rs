@@ -79,7 +79,9 @@ pub enum Direction {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TlsEvent {
     pub timestamp_ns: u64,
+    /// Process ID in the collector's /proc view.
     pub pid: u32,
+    /// Kernel thread ID in the initial PID namespace.
     pub tid: u32,
     pub runtime: Runtime,
     pub direction: Direction,

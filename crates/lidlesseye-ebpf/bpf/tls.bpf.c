@@ -64,12 +64,10 @@ static __u64 (*const bpf_ktime_get_ns)(void) = (void *)5;
 static __u32 (*const bpf_get_prandom_u32)(void) = (void *)7;
 static __u64 (*const bpf_get_current_pid_tgid)(void) = (void *)14;
 static __u64 (*const bpf_get_current_cgroup_id)(void) = (void *)80;
-struct ns_pid_tgid { __u32 pid; __u32 tgid; };
-static long (*const bpf_get_ns_current_pid_tgid)(__u64 dev, __u64 ino,
-    struct ns_pid_tgid *ids, __u32 size) = (void *)120;
 static long (*const bpf_probe_read_user)(void *dst, __u32 size, const void *src) = (void *)112;
 static long (*const bpf_ringbuf_output)(void *ringbuf, void *data, __u64 size,
                                         __u64 flags) = (void *)130;
+static __u64 (*const bpf_get_attach_cookie)(void *ctx) = (void *)174;
 
 /* ---- user-space ABI --------------------------------------------------- */
 /* Keep in sync with `tls/events.rs`: HEADER is 64 bytes, payload starts there. */
@@ -159,8 +157,6 @@ const volatile __u32 tls_sample_percent = 100;
 const volatile __u32 tls_max_payload = TLS_SAMPLE;
 const volatile __u32 tls_capture_outbound = 1;
 const volatile __u32 tls_capture_inbound = 1;
-const volatile __u64 tls_pidns_dev = 0;
-const volatile __u64 tls_pidns_ino = 0;
 
 /* ---- maps ------------------------------------------------------------- */
 struct pending_io {
@@ -275,6 +271,12 @@ static __always_inline int tls_begin(struct pt_regs *ctx, __u32 kind, __u32 runt
 
     __u64 cgroup = bpf_get_current_cgroup_id();
     __u64 key = bpf_get_current_pid_tgid();
+    /* The link carries the target PID as seen by the collector's /proc.
+     * Keep the kernel thread ID for pairing entry and return probes. */
+    __u32 pid = (__u32)bpf_get_attach_cookie(ctx);
+    if (!pid) {
+        return 0;
+    }
     struct pending_io pending = {};
     pending.ssl = ssl;
     pending.buf = buf;
@@ -282,15 +284,8 @@ static __always_inline int tls_begin(struct pt_regs *ctx, __u32 kind, __u32 runt
     pending.cgroup = cgroup;
     pending.requested = num > 0xffffffffULL ? 0xffffffffU : (__u32)num;
     pending.kind = kind;
-    pending.pid = (__u32)(key >> 32);
+    pending.pid = pid;
     pending.tid = (__u32)key;
-    if (tls_pidns_ino) {
-        struct ns_pid_tgid ids = {};
-        if (bpf_get_ns_current_pid_tgid(tls_pidns_dev, tls_pidns_ino, &ids, sizeof(ids)) != 0)
-            return 0;
-        pending.pid = ids.tgid;
-        pending.tid = ids.pid;
-    }
     pending.runtime = runtime;
     bpf_map_update_elem((void *)&tls_pending, &key, &pending, BPF_ANY);
     return 0;
