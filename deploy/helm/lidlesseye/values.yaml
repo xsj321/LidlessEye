@@ -202,11 +202,9 @@ agent:
     # interval, and their samples are stored against the pod UID meanwhile.
     refresh: 30s
 
-  # Attach a uprobe to TLS libraries (`SSL_write`) so encrypted HTTP and
-  # database traffic can contribute a requested host and a SQL statement to the
-  # service map. Off by default: every TLS write pays a user-memory read and a
-  # protocol check.
-  sslUprobe: false
+  # Observe HTTP host and SQL metadata through compatible TLS library uprobes.
+  # Set false to disable probing explicitly.
+  sslUprobe: true
 
   # Legacy allocator shim permission. Enable only for a release whose agent
   # actively uses the ephemeral-container shim against workloads.

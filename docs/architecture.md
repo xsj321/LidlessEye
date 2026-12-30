@@ -588,7 +588,7 @@ ranked by observed calls with share and per-digest series, and the latest
 statements. Calls are kernel observations, not database-side execution
 counters; the BPF sampler reads at most twelve writes per connection per window
 and only recognises MySQL `COM_QUERY`/`COM_STMT_PREPARE` and PostgreSQL
-`Query`/`Parse`. Traffic inside TLS is only visible when the optional TLS
+`Query`/`Parse`. Traffic inside TLS is only visible when the TLS
 uprobe is enabled. `sql_stats` follows the tenant retention and disk-cap
 policy like the other time-scoped tables.
 
@@ -620,8 +620,8 @@ rather than a misread one. Plaintext recovered by the TLS uprobe subsystem
 (OpenSSL, BoringSSL, LibreSSL, AWS-LC, GnuTLS, NSS, wolfSSL, mbedTLS) arrives
 through its own decrypted-record path and still feeds the same parsers.
 
-Encrypted traffic needs the optional unified TLS subsystem (`LIDLESSEYE_TLS=1`
-on the agent; `LIDLESSEYE_SSL_UPROBE=1` is kept as an alias). The TLS manager
+The unified TLS subsystem is enabled by default. Set `LIDLESSEYE_TLS=0` on
+the Agent to disable it. `LIDLESSEYE_SSL_UPROBE` remains an alias. The TLS manager
 scans `/proc` for processes that map or statically embed a TLS library,
 inspects the ELF images and attaches a probe profile per process. Each profile
 declares the symbols, the entry and exit programs (plus the auxiliary
@@ -651,8 +651,7 @@ direction, TLS object, socket cookie, FD, lengths, flags and payload) and are
 correlated to TCP flows through `/proc/<pid>/fd` and `/proc/<pid>/net/tcp{,6}`
 instead of the cgroup. The connection map merges them into the same detail
 the plaintext probes produce, so MySQL and PostgreSQL over TLS are covered
-too. Ciphertext is never parsed as application data. It is off by default:
-every TLS call pays a user-memory read. Credentials, cookies and SQL parameters
+too. The probes add a user-memory read to eligible TLS calls. Credentials, cookies and SQL parameters
 are redacted and plaintext payloads are not persisted.
 
 The protocol label falls back to the server port's guess when the classifier

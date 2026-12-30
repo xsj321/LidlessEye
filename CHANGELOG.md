@@ -1,3 +1,10 @@
+## [0.5.25] - 2026-12-31
+
+### Changed
+
+- Enable TLS uprobes by default for all recognized runtimes with compatible probe profiles. The Agent and Helm chart both retain an explicit opt-out. Use `LIDLESSEYE_TLS=0`, the legacy environment alias, or `agent.sslUprobe=false` in Helm.
+- Enforce the per-process link budget before attaching an additional TLS profile.
+
 ## [0.5.24] - 2026-12-31
 
 ### Dashboard

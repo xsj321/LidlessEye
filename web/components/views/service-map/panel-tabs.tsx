@@ -948,9 +948,8 @@ export function NetTab({ node, data, inbound, outbound, windowSec, nodes, onSele
         ) : (
           <Note>
             No request named a host in this window. A plaintext HTTP request carries its{" "}
-            <code className="font-mono">Host</code> header; set{" "}
-            <code className="font-mono">LIDLESSEYE_SSL_UPROBE=1</code> on the agent to read it
-            from TLS as well. HTTP/2 keeps its headers compressed and is not covered. Host names are
+            <code className="font-mono">Host</code> header. The Agent also observes it
+            through compatible TLS probes when TLS capture is enabled. HTTP/2 keeps its headers compressed and is not covered. Host names are
             client-supplied and are shown verbatim.
           </Note>
         )}

@@ -144,8 +144,7 @@ pub struct ConntrackConfig {
     /// How often the kernel map is drained. Matches the service map window.
     pub flush_interval: Duration,
     /// Attach a uprobe to TLS libraries so encrypted HTTP and database
-    /// traffic can contribute a Host and a SQL statement. Off by default:
-    /// every TLS write pays a user-memory read and the protocol parsers.
+    /// traffic can contribute a Host and a SQL statement.
     pub ssl_uprobe: bool,
 }
 
@@ -153,7 +152,7 @@ impl Default for ConntrackConfig {
     fn default() -> Self {
         ConntrackConfig {
             flush_interval: Duration::from_secs(10),
-            ssl_uprobe: false,
+            ssl_uprobe: crate::tls::TlsConfig::from_env().enabled,
         }
     }
 }
@@ -785,9 +784,7 @@ where
     // the SQL behind encryption. `LIDLESSEYE_SSL_UPROBE=1` remains an alias
     // for enabling the subsystem through `TlsConfig::from_env`.
     let mut tls_config = crate::tls::TlsConfig::from_env();
-    if config.ssl_uprobe {
-        tls_config.enabled = true;
-    }
+    tls_config.enabled = config.ssl_uprobe;
     let tls = if tls_config.enabled {
         match crate::tls::start(tls_config) {
             Ok(handle) => {

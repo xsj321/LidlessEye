@@ -113,7 +113,7 @@ pub struct NetMapConfig {
     /// Prefer the eBPF source, falling back to `/proc` when it cannot attach.
     pub ebpf: bool,
     /// Attach TLS uprobes to read the plaintext Host/SQL behind encryption.
-    /// Off by default: every TLS write pays a user-memory read and parsing.
+    /// Enabled by default; either TLS environment switch can disable it.
     pub ssl_uprobe: bool,
 }
 
@@ -124,10 +124,6 @@ impl NetMapConfig {
             pods,
             services: None,
             ebpf: true,
-            // Opt-in because the uprobe runs on every TLS write. The DaemonSet
-            // enables it with `LIDLESSEYE_SSL_UPROBE=1` (or the newer
-            // `LIDLESSEYE_TLS=1`) rather than a CLI flag, so an embedded agent
-            // does not grow an argument it cannot use.
             ssl_uprobe: lidlesseye_ebpf::tls::TlsConfig::from_env().enabled,
         }
     }

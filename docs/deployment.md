@@ -121,17 +121,20 @@ and a CI runner keep naming series after the process.
 ### Encrypted request detail
 
 The service map reads a client's `Host:` header and the text of a MySQL or
-PostgreSQL statement from the first bytes of a write. Plaintext traffic needs
-nothing; TLS hides those bytes, so the agent can attach a uprobe to the TLS
-library instead:
+PostgreSQL statement from the first bytes of a write. The Agent enables TLS
+uprobes by default for compatible libraries. To disable them in Helm:
 
 ```bash
 helm upgrade lidlesseye deploy/helm/lidlesseye \
-  --reuse-values --set agent.sslUprobe=true
+  --reuse-values --set agent.sslUprobe=false
 ```
 
-The chart sets `LIDLESSEYE_SSL_UPROBE=1`, which is an alias for the unified
-TLS subsystem (`LIDLESSEYE_TLS=1`). The agent scans `/proc` for processes that
+For a standalone Agent, set `LIDLESSEYE_TLS=0` or the legacy alias
+`LIDLESSEYE_SSL_UPROBE=0`. If both are set, `LIDLESSEYE_TLS` takes precedence.
+The chart renders `LIDLESSEYE_SSL_UPROBE` as `1` or `0` so an explicit
+`agent.sslUprobe=false` also remains effective during an upgrade.
+
+The TLS subsystem scans `/proc` for processes that
 map a TLS library or carry one statically, inspects the ELF images (SONAME,
 Build ID, symbols, version definitions) and attaches the validated probe
 profile only to the images that export the full API the profile needs.
@@ -174,9 +177,9 @@ On Linux amd64, Go 1.24.3 and rustls 0.23.49 built with rustc 1.98.1 have been
 verified against PostgreSQL over TLS 1.3 in Kubernetes pods with separate PID
 namespaces. Compatibility across other toolchain versions remains unverified.
 
-After enabling `agent.sslUprobe`, check the agent startup log for
+Check the agent startup log for
 `TLS plaintext capture started` and query SQL for a window that includes fresh
-traffic. This option defaults to off because sampling adds work to TLS calls.
+traffic. Sampling adds work to eligible TLS calls.
 Further controls:
 `LIDLESSEYE_TLS_MAX_PAYLOAD` (1–2048 bytes, default 2048) and
 `LIDLESSEYE_TLS_SAMPLE_RATE` (0–1, default 1.0). Credentials, cookies and SQL

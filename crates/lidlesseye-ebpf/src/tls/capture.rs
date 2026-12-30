@@ -1,8 +1,8 @@
 //! Capture policy and the unified TLS configuration.
 //!
 //! One struct describes every knob the subsystem understands. The defaults are
-//! conservative: capture is opt-in (`enabled` is false), plaintext is never
-//! persisted, and inbound and outbound capture are both on once enabled.
+//! bounded: compatible probes are enabled by default, plaintext is never
+//! persisted, and inbound and outbound capture are independently configurable.
 
 use std::time::Duration;
 
@@ -24,19 +24,18 @@ pub struct ProbeSelection {
 
 impl Default for ProbeSelection {
     fn default() -> Self {
-        // Only adapters whose ABI has been validated on this build are on by
-        // default; the rest are detected but reported as unsupported.
+        // The manager checks for a matching ABI profile before attaching.
         ProbeSelection {
             openssl: true,
-            boringssl: false,
-            libressl: false,
+            boringssl: true,
+            libressl: true,
             gotls: true,
             rustls: true,
-            gnutls: false,
-            nss: false,
-            wolfssl: false,
-            mbedtls: false,
-            awslc: false,
+            gnutls: true,
+            nss: true,
+            wolfssl: true,
+            mbedtls: true,
+            awslc: true,
         }
     }
 }
@@ -133,7 +132,7 @@ impl Default for SecurityConfig {
 }
 
 /// Unified TLS configuration. Mirrors the `tls:` block of the issue.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct TlsConfig {
     pub enabled: bool,
     pub discovery: DiscoveryConfig,
@@ -143,16 +142,34 @@ pub struct TlsConfig {
     pub security: SecurityConfig,
 }
 
+impl Default for TlsConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            discovery: DiscoveryConfig::default(),
+            capture: CaptureOptions::default(),
+            probes: ProbeSelection::default(),
+            limits: LimitsConfig::default(),
+            security: SecurityConfig::default(),
+        }
+    }
+}
+
+fn capture_enabled(primary: Option<&str>, legacy: Option<&str>) -> bool {
+    primary.or(legacy).is_none_or(|value| {
+        matches!(
+            value.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes"
+        )
+    })
+}
+
 impl TlsConfig {
-    /// Read the handful of environment controls the agent has always used,
-    /// preserving `LIDLESSEYE_SSL_UPROBE=1` as an alias for enabling OpenSSL.
+    /// The canonical switch takes precedence over the older SSL uprobe alias.
     pub fn from_env() -> Self {
-        let enabled = std::env::var("LIDLESSEYE_TLS")
-            .map(|value| matches!(value.as_str(), "1" | "true" | "yes"))
-            .unwrap_or(false)
-            || std::env::var("LIDLESSEYE_SSL_UPROBE")
-                .map(|value| matches!(value.as_str(), "1" | "true" | "yes"))
-                .unwrap_or(false);
+        let primary = std::env::var("LIDLESSEYE_TLS").ok();
+        let legacy = std::env::var("LIDLESSEYE_SSL_UPROBE").ok();
+        let enabled = capture_enabled(primary.as_deref(), legacy.as_deref());
         let mut config = TlsConfig {
             enabled,
             ..TlsConfig::default()
@@ -207,9 +224,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn capture_is_opt_in_and_defaults_are_bounded() {
+    fn capture_is_enabled_and_defaults_are_bounded() {
         let config = TlsConfig::default();
-        assert!(!config.enabled);
+        assert!(config.enabled);
         assert!(config.security.disable_payload_persistence);
         assert_eq!(config.discovery.interval, Duration::from_secs(30));
         let tunables = config.kernel_tunables();
@@ -218,6 +235,16 @@ mod tests {
         assert_eq!(tunables.capture_inbound, 1);
         assert_eq!(tunables.min_gap_ns, 0);
         assert_eq!(tunables.sample_percent, 100);
+    }
+
+    #[test]
+    fn environment_switches_can_disable_capture() {
+        assert!(capture_enabled(None, None));
+        assert!(!capture_enabled(None, Some("0")));
+        assert!(!capture_enabled(Some("false"), Some("1")));
+        assert!(capture_enabled(Some("yes"), Some("0")));
+        assert!(capture_enabled(None, Some("TRUE")));
+        assert!(!capture_enabled(Some("invalid"), None));
     }
 
     #[test]

@@ -323,6 +323,9 @@ mod platform {
                     attached_here.push(key);
                     continue;
                 }
+                if profile.probe_count() > budget {
+                    continue;
+                }
                 // A failed image is not retried on every scan: remember the
                 // failure and try again after the backoff.
                 if let Some(failed_at) = self.failed_images.get(&scoped)
