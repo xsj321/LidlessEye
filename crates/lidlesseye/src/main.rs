@@ -496,7 +496,10 @@ where
 }
 
 async fn report_agent_status(publisher: &lidlesseye::PublisherHandle, state: &str) {
+    #[cfg(target_os = "linux")]
     let node = lidlesseye::ebpf::procfs::hostname();
+    #[cfg(not(target_os = "linux"))]
+    let node = String::from("unknown");
     let id = std::env::var("HOSTNAME").unwrap_or_else(|_| node.clone());
     let (dropped_reports, dropped_maps) = publisher.drop_stats();
     let report = lidlesseye::core::agent::AgentReport {
