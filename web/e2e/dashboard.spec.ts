@@ -742,8 +742,8 @@ test.describe("service map sheet", () => {
       namespace: "bulk",
       workload: `k${index}`,
       kind: "workload" as const,
-      pods: 0,
-      ready: 0,
+      pods: 1,
+      ready: 1,
       connections: 10 - index,
     }));
     await page.route(/\/api\/v1\/servicemap\?/, (route) =>
@@ -756,6 +756,7 @@ test.describe("service map sheet", () => {
             ...SERVICE_MAP.edges,
             ...extras.map((node, index) => ({
               client: node.id,
+              client_pod: node.workload,
               server: "shop/a",
               protocol: "tcp",
               connections: 10 - index,
@@ -766,9 +767,8 @@ test.describe("service map sheet", () => {
         }),
       }),
     );
-    // The detail endpoint is asked for every visible card. The bulk callers have
-    // no pods; without this override the catch-all fixture would hand them
-    // shop/a's replicas and inflate the column.
+    // The bulk callers have pod IDs on their edges. Serve empty detail for
+    // them so the catch-all fixture does not assign shop/a's metadata.
     await page.route(/\/api\/v1\/servicemap\/history\?/, (route) => {
       const requested = new URL(route.request().url()).searchParams.get("node") ?? "";
       if (!requested.startsWith("bulk/")) return route.fallback();
