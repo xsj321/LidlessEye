@@ -4170,7 +4170,7 @@ impl Store {
 /// One service-map window written by an agent.
 enum ServiceMapStage<'conn> {
     Append(duckdb::Appender<'conn>),
-    Upsert(duckdb::Statement<'conn>),
+    Upsert(Box<duckdb::Statement<'conn>>),
 }
 
 impl<'conn> ServiceMapStage<'conn> {
@@ -4178,7 +4178,9 @@ impl<'conn> ServiceMapStage<'conn> {
         if unique {
             Ok(Self::Append(conn.appender(table).map_err(db_err)?))
         } else {
-            Ok(Self::Upsert(conn.prepare(upsert).map_err(db_err)?))
+            Ok(Self::Upsert(Box::new(
+                conn.prepare(upsert).map_err(db_err)?,
+            )))
         }
     }
 
