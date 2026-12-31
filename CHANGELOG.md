@@ -1,3 +1,16 @@
+## [0.5.27] - 2026-12-31
+
+### SQL and service maps
+
+- Preserve observed SQL with a known client pod when a TLS connection pool prevents identifying the database endpoint. SQL Insights shows the unknown endpoint without counting it as an identified server or drawing a topology edge.
+- Preserve SQL when its connection is missing traffic counters or both endpoints belong to the same workload. Let a live SQL query complete before the next refresh.
+- Commit groups of service-map windows together and use columnar appends for staging rows with distinct keys. Windows with overlapping keys retain the existing merge behavior.
+
+### Dashboard
+
+- Show only pods with observed connections in the service-map neighbourhood.
+- Use symmetric pill-shaped hover highlights on the time-mode and service-map metric controls.
+
 ## [0.5.26] - 2026-12-31
 
 ### Dashboard

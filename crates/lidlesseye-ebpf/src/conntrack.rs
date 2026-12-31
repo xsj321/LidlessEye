@@ -267,6 +267,7 @@ struct L7Cache {
     /// covers both the idle client and the sample that arrives just past a
     /// drain boundary.
     by_flow: HashMap<FlowKey, FlowStamp>,
+    sql_without_peer: Vec<SqlWithoutPeer>,
     /// Latest detail per cgroup, with the arrival order used to bound it.
     by_cgroup: HashMap<u64, Stamped>,
     seq: u64,
@@ -316,6 +317,15 @@ struct PartialHead {
 /// header blocks are well under a kilobyte; the room is for cookies.
 const PARTIAL_HEAD_MAX: usize = 8192;
 
+/// A client statement observed in a known pod without a resolved TCP peer.
+pub struct SqlWithoutPeer {
+    pub pod_uid: String,
+    pub protocol: u32,
+    pub statement: String,
+}
+
+const SQL_WITHOUT_PEER_LIMIT: usize = 4096;
+
 struct Stamped {
     detail: l7::Detail,
     seq: u64,
@@ -325,31 +335,73 @@ struct Stamped {
 struct FlowStamp {
     detail: l7::Detail,
     window: u64,
-    /// Each statement observed for this flow since the last apply. Left here
-    /// when the counter map is momentarily empty, so a short query is not lost
-    /// just because its socket was not in the drained key set.
+    /// Each statement observed for this flow since the last drain.
     sql_events: Vec<String>,
+    sql_role: Role,
+}
+
+impl FlowStamp {
+    fn apply(&mut self, flow: &mut Flow, window: u64) {
+        flow.protocols |= self.detail.protocol;
+        copy_detail(flow, &self.detail);
+        if !self.sql_events.is_empty() && flow.role == Role::Unknown {
+            flow.role = self.sql_role;
+        }
+        flow.sql_events.append(&mut self.sql_events);
+        self.window = window;
+    }
 }
 
 impl L7Cache {
+    fn absorb_tls_records(&mut self, records: Vec<crate::tls::TlsRecord>) {
+        use crate::tls::events::Direction;
+        let mut pod_uids = HashMap::new();
+        for record in records {
+            if record.flow.is_none()
+                && record.direction() == Direction::Outbound
+                && self.sql_without_peer.len() < SQL_WITHOUT_PEER_LIMIT
+                && let Some(detail) = record
+                    .observation
+                    .as_ref()
+                    .map(|observation| &observation.detail)
+                && let Some(statement) = &detail.sql
+                && let Some(uid) = pod_uids.entry(record.event.pid).or_insert_with(|| {
+                    procfs::read_cgroup(record.event.pid)
+                        .and_then(|cgroup| procfs::parse_pod_uid(&cgroup))
+                })
+            {
+                self.sql_without_peer.push(SqlWithoutPeer {
+                    pod_uid: uid.clone(),
+                    protocol: detail.protocol,
+                    statement: statement.clone(),
+                });
+                self.parsed += 1;
+                continue;
+            }
+            self.absorb_tls(&record);
+        }
+    }
+
     fn apply(&mut self, key: &FlowKey, flow: &mut Flow) {
         let window = self.window;
         if let Some(stamped) = self.by_flow.get_mut(key) {
-            // The probe only classifies a payload it recognises, so a parse on
-            // this path is a second opinion that can only add a bit the port
-            // guess would have missed.
-            flow.protocols |= stamped.detail.protocol;
-            copy_detail(flow, &stamped.detail);
-            // Move, not clone: each observation is counted once, by the first
-            // drain that sees its connection. If the key is missing from the
-            // counter map the events wait here for the next drain.
-            flow.sql_events.append(&mut stamped.sql_events);
-            // Say "this answer is current": an entry that keeps being used must
-            // not age out while its connection is alive.
-            stamped.window = window;
+            stamped.apply(flow, window);
         }
         if let Some(stamped) = self.by_cgroup.get(&flow.cgroup) {
             copy_detail(flow, &stamped.detail);
+        }
+    }
+
+    /// A parsed statement with an exact socket tuple is still an observation
+    /// when the independently sampled traffic counters missed that socket.
+    fn drain_sql_without_counters(&mut self, out: &mut Vec<Flow>) {
+        for (key, stamp) in &mut self.by_flow {
+            if !stamp.sql_events.is_empty()
+                && let Some(mut flow) = to_flow(key, &FlowStats::default())
+            {
+                stamp.apply(&mut flow, self.window);
+                out.push(flow);
+            }
         }
     }
 
@@ -371,6 +423,10 @@ impl L7Cache {
         let key = FlowKey::from_ne_bytes(bytes);
         let detail = record.observation.as_ref().map(|obs| &obs.detail);
         let sql = detail.and_then(|detail| detail.sql.clone());
+        let sql_role = match record.direction() {
+            crate::tls::events::Direction::Outbound => Role::Client,
+            crate::tls::events::Direction::Inbound => Role::Server,
+        };
         if detail.is_none() && sql.is_none() {
             self.unparsed += 1;
             return false;
@@ -382,6 +438,7 @@ impl L7Cache {
                 stamp.window = self.window;
                 if let Some(sql) = &sql {
                     stamp.sql_events.push(sql.clone());
+                    stamp.sql_role = sql_role;
                 }
                 if let Some(detail) = detail {
                     // A connection can carry more than one protocol (HTTP
@@ -406,6 +463,7 @@ impl L7Cache {
                     detail: detail.clone(),
                     window: self.window,
                     sql_events: sql.into_iter().collect(),
+                    sql_role,
                 });
             }
         }
@@ -602,6 +660,7 @@ impl L7Cache {
                         stamp.window = self.window;
                         if let Some(sql) = &detail.sql {
                             stamp.sql_events.push(sql.clone());
+                            stamp.sql_role = Role::Client;
                         }
                         stamp.detail = detail;
                     }
@@ -614,6 +673,7 @@ impl L7Cache {
                             detail,
                             window: self.window,
                             sql_events,
+                            sql_role: Role::Client,
                         });
                     }
                 }
@@ -710,6 +770,19 @@ fn open_l7_ring(ebpf: &mut Ebpf) -> Result<L7Ring, String> {
 pub fn start<F>(config: ConntrackConfig, on_flows: F) -> Result<ConntrackHandle, String>
 where
     F: Fn(Vec<Flow>) + Send + 'static,
+{
+    start_with_sql(config, move |flows, _| {
+        if !flows.is_empty() {
+            on_flows(flows);
+        }
+    })
+}
+
+/// Start connection accounting and deliver SQL with an identified client pod
+/// even when the process owns multiple TCP sockets and the peer is unknown.
+pub fn start_with_sql<F>(config: ConntrackConfig, on_window: F) -> Result<ConntrackHandle, String>
+where
+    F: Fn(Vec<Flow>, Vec<SqlWithoutPeer>) + Send + 'static,
 {
     if !procfs::is_privileged() {
         return Err("the conntrack collector must run as root (or with CAP_BPF)".to_string());
@@ -826,9 +899,7 @@ where
                 let deadline = std::time::Instant::now() + interval;
                 while std::time::Instant::now() < deadline && !flag.load(Ordering::Relaxed) {
                     if let Some(handle) = tls.as_ref() {
-                        for record in handle.take_records() {
-                            cache.absorb_tls(&record);
-                        }
+                        cache.absorb_tls_records(handle.take_records());
                     }
                     if let Some(ring) = ring.as_mut() {
                         ring.drain(&mut cache);
@@ -839,26 +910,26 @@ where
                     break;
                 }
                 if let Some(handle) = tls.as_ref() {
-                    for record in handle.take_records() {
-                        cache.absorb_tls(&record);
-                    }
+                    cache.absorb_tls_records(handle.take_records());
                 }
                 if let Some(ring) = ring.as_mut() {
                     ring.drain(&mut cache);
                 }
                 match drain(&mut ebpf, &mut cache) {
                     Ok(batch) => {
-                        if !batch.is_empty() {
+                        let sql_without_peer = std::mem::take(&mut cache.sql_without_peer);
+                        if !batch.is_empty() || !sql_without_peer.is_empty() {
                             counter.fetch_add(batch.len() as u64, Ordering::Relaxed);
                             debug!(
                                 flows = batch.len(),
+                                sql_without_peer = sql_without_peer.len(),
                                 samples = cache.seen,
                                 parsed = cache.parsed,
                                 unparsed = cache.unparsed,
                                 lost = cache.lost,
                                 "drained connection window"
                             );
-                            on_flows(batch);
+                            on_window(batch, sql_without_peer);
                         }
                     }
                     Err(err) => warn!(error = %err, "could not drain connection counters"),
@@ -928,6 +999,7 @@ fn drain(ebpf: &mut Ebpf, cache: &mut L7Cache) -> Result<Vec<Flow>, String> {
             out.push(flow);
         }
     }
+    cache.drain_sql_without_counters(&mut out);
     cache.retain();
     // The window counter moves after the prune so an entry recorded during
     // this drain is stamped with the window it was recorded in.
@@ -1183,6 +1255,7 @@ mod tests {
                 },
                 window: cache.window,
                 sql_events: Vec::new(),
+                sql_role: Role::Unknown,
             },
         );
 
@@ -1368,6 +1441,23 @@ mod tests {
         assert!(!cache.absorb_tls(&record));
         assert_eq!(cache.unparsed, 1);
         assert!(cache.by_flow.is_empty());
+    }
+
+    #[test]
+    fn sql_with_a_socket_tuple_is_drained_without_traffic_counters() {
+        let mut cache = L7Cache::default();
+        let k = key([10, 0, 0, 2], [10, 0, 0, 7], 43224, 5432);
+        let request = b"Q\x00\x00\x00\x0dSELECT 1\x00";
+        assert!(cache.absorb_tls(&tls_record(&k, request)));
+
+        let mut flows = Vec::new();
+        cache.drain_sql_without_counters(&mut flows);
+        assert_eq!(flows.len(), 1);
+        assert_eq!(flows[0].sql_events, ["SELECT 1"]);
+        assert_eq!(flows[0].role, Role::Client);
+        assert_eq!(flows[0].opens, 0);
+        cache.drain_sql_without_counters(&mut flows);
+        assert_eq!(flows.len(), 1);
     }
 
     /// The raw `l7_event` record the kernel perf ring writes: the flow key,

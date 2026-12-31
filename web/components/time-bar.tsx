@@ -572,7 +572,7 @@ function TimeSegment({
   return (
     <ToggleGroupItem
       {...props}
-      className="relative z-10 h-7 rounded-full px-2.5 text-xs data-[spacing=0]:rounded-full data-[state=on]:bg-transparent data-[state=on]:text-primary"
+      className="relative z-10 h-7 px-2.5 text-xs data-[state=on]:bg-transparent data-[state=on]:text-primary"
     >
       <span className="relative z-20">{children}</span>
     </ToggleGroupItem>

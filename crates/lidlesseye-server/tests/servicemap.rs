@@ -328,12 +328,13 @@ async fn sql_insights_are_ingested_and_returned_by_window() {
         &app,
         "POST",
         "/api/v1/servicemap/ingest",
-        Some(json!({ "batches": [payload] })),
+        Some(json!({ "batches": [payload.clone(), payload] })),
         &[],
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["sql"], 1, "{body}");
+    assert_eq!(body["accepted"], 2, "{body}");
+    assert_eq!(body["sql"], 2, "{body}");
 
     let (status, body) = call(
         &app,
@@ -345,13 +346,13 @@ async fn sql_insights_are_ingested_and_returned_by_window() {
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["summary"]["statements"], 1, "{body}");
-    assert_eq!(body["summary"]["calls"], 2, "{body}");
+    assert_eq!(body["summary"]["calls"], 4, "{body}");
     assert_eq!(body["summary"]["clients"], 1, "{body}");
     assert_eq!(body["summary"]["servers"], 1, "{body}");
     assert_eq!(body["buckets"].as_array().unwrap().len(), 10, "{body}");
     let hot = &body["hot"][0];
     assert_eq!(hot["fingerprint"], "select * from orders where id = ?");
-    assert_eq!(hot["calls"], 2);
+    assert_eq!(hot["calls"], 4);
     assert_eq!(hot["share"], 1.0);
     assert_eq!(hot["series"].as_array().unwrap().len(), 1, "{body}");
     assert_eq!(
@@ -362,6 +363,41 @@ async fn sql_insights_are_ingested_and_returned_by_window() {
     assert_eq!(recent["client"], "shop/checkout");
     assert_eq!(recent["server"], "shop/payments");
     assert_eq!(recent["sql"], "SELECT * FROM orders WHERE id = 1");
+}
+
+#[tokio::test]
+async fn sql_with_unknown_server_counts_calls_without_counting_a_server() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = router(dir.path()).await;
+    let start = lidlesseye_core::now_ns() - 60_000_000_000;
+    let (status, body) = call(
+        &app,
+        "POST",
+        "/api/v1/servicemap/ingest",
+        Some(json!({
+            "start_ns": start,
+            "end_ns": start + 10_000_000_000u64,
+            "sql_events": [{
+                "sql": "SELECT 1",
+                "fingerprint": "select ?",
+                "protocol": "postgres",
+                "client": "shop/checkout",
+                "calls": 3
+            }]
+        })),
+        &[],
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let (status, body) = call(&app, "GET", "/api/v1/sql?from=now-5m", None, &[]).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["summary"]["calls"], 3, "{body}");
+    assert_eq!(body["summary"]["clients"], 1, "{body}");
+    assert_eq!(body["summary"]["servers"], 0, "{body}");
+    assert_eq!(body["hot"][0]["servers"], 0, "{body}");
+    assert_eq!(body["recent"][0]["server"], "", "{body}");
+    assert_eq!(body["facets"]["servers"], json!([]), "{body}");
 }
 
 #[tokio::test]

@@ -504,10 +504,7 @@ export function NodePanel({
     containers: [...new Set([...(current.containers ?? []), ...data.containers])],
   } : null, [current, data.instances, data.containers]);
 
-  // The map payload carries counts, not pod names, so the neighbourhood used to
-  // draw every workload as one card. Fetch one hop's details and hand the
-  // drawing a node map that knows its pods; a daemonset with eleven pods then
-  // shows eleven cards, which is the point of opening its neighbourhood.
+  // Fetch one hop's replica metadata to label the pods named on traffic edges.
   const neighbourIds = useMemo(() => {
     if (!current) return [];
     const ids = new Set<string>();

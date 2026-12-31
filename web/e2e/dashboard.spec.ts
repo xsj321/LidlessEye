@@ -549,7 +549,7 @@ test.describe("service map sheet", () => {
     ).toHaveCount(0);
   });
 
-  test("a neighbourhood shows named Pod replicas, including idle ones", async ({ page }) => {
+  test("a neighbourhood shows only Pod replicas with traffic", async ({ page }) => {
     await mockApi(page);
     await page.route(/\/api\/v1\/servicemap\/history\?/, (route) => {
       const requested = new URL(route.request().url()).searchParams.get("node");
@@ -574,9 +574,9 @@ test.describe("service map sheet", () => {
       });
     });
     await openMap(page, "shop/a");
-    await expect(page.locator('[data-testid="map-neighborhood-self"][data-pod-uid]')).toHaveCount(3);
-    await expect(page.locator('article[data-pod-uid="uid-a-idle"]')).toHaveCount(1);
-    await expect(page.locator('article[data-pod-uid="uid-c-idle"]')).toHaveCount(1);
+    await expect(page.locator('[data-testid="map-neighborhood-self"][data-pod-uid]')).toHaveCount(2);
+    await expect(page.locator('article[data-pod-uid="uid-c-1"]')).toBeAttached();
+    await expect(page.locator('article[data-pod-uid="uid-a-idle"], article[data-pod-uid="uid-c-idle"]')).toHaveCount(0);
   });
 
   test("a node with no edges is left out of the drawing", async ({ page }) => {
@@ -827,6 +827,7 @@ test.describe("service map sheet", () => {
             ...extras.map((node, index) => ({
               client: node.id,
               server: "shop/a",
+              client_pod: `uid-${node.workload}`,
               protocol: "tcp",
               connections: 10 - index,
               tx_bytes: 100,
@@ -863,7 +864,7 @@ test.describe("service map sheet", () => {
             step_ns: 15_000_000_000,
             points: [],
             edges: [],
-            instances: [],
+            instances: [{ uid: `uid-${requested.slice(5)}`, name: requested.slice(5), ready: true }],
             containers: [],
             runtime: null,
           }),
@@ -1172,6 +1173,17 @@ test("opens a workload memory flamegraph from its process detail", async ({ page
 });
 
 test.describe("sql page", () => {
+  test("shows results when a live query outlasts the refresh interval", async ({ page }) => {
+    await mockApi(page);
+    await page.route(/\/api\/v1\/sql\?/, async (route) => {
+      await new Promise((resolve) => setTimeout(resolve, 3500));
+      await route.fallback();
+    });
+
+    await page.goto("/#/sql?tenant=default");
+    await expect(page.locator('[data-testid="sql-hot-row"]')).toHaveCount(2);
+  });
+
   test("shows the live SQL overview and switches the inspected statement", async ({ page }) => {
     const captured = await mockApi(page);
     await page.goto("/");
@@ -1393,5 +1405,30 @@ test("aligns the single-row headbar across dashboard views", async ({ page }) =>
     const refresh = await header.getByRole("button", { name: "Refresh", exact: true }).boundingBox();
     expect(tenant?.x).toBeGreaterThan(refresh?.x ?? 0);
     expect(Math.abs((tenant!.y + tenant!.height / 2) - (refresh!.y + refresh!.height / 2))).toBeLessThan(1);
+  }
+});
+
+test("keeps the segmented controls pill-shaped on hover", async ({ page }) => {
+  await page.setViewportSize({ width: 1158, height: 947 });
+  await mockApi(page);
+  await page.goto("/#/servicemap?type=cpu&range=1h&tenant=default");
+
+  for (const group of ["range-mode", "map-metric"]) {
+    const segments = page.locator(`#${group}`).getByRole("radio");
+    await expect(segments).toHaveCount(3);
+    for (const segment of await segments.all()) {
+      await segment.hover();
+      const corners = await segment.evaluate((button) => {
+        const style = getComputedStyle(button);
+        return [
+          style.borderTopLeftRadius,
+          style.borderTopRightRadius,
+          style.borderBottomRightRadius,
+          style.borderBottomLeftRadius,
+        ].map((radius) => parseFloat(radius));
+      });
+      expect(new Set(corners).size).toBe(1);
+      expect(corners[0]).toBeGreaterThanOrEqual((await segment.boundingBox())!.height / 2);
+    }
   }
 });

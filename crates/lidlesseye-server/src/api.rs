@@ -1073,9 +1073,7 @@ pub async fn servicemap_ingest(
     let started = std::time::Instant::now();
     let result = tokio::task::spawn_blocking(move || -> lidlesseye_core::Result<()> {
         let blocking_started = std::time::Instant::now();
-        for batch in &batches {
-            store.append_servicemap(batch)?;
-        }
+        store.append_servicemap_upload(batches)?;
         tracing::debug!(
             stage = "servicemap_append",
             batches = accepted,

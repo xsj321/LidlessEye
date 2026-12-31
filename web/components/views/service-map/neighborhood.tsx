@@ -310,7 +310,7 @@ export function Neighborhood({
   // pointer pan — off-screen cards stay rendered and reachable.
   const upGroups = allUp;
   const downGroups = allDown;
-  // Use replica metadata for cards, even for replicas without traffic in this window.
+  // Only traffic creates a replica card. Metadata supplies its display name.
   const slots = useMemo<Slot[]>(() => {
     const names = new Map<string, string>();
     for (const info of nodes.values()) {
@@ -321,31 +321,34 @@ export function Neighborhood({
     const pushFor = (out: Slot[], id: string, side: Slot["side"], related: ServiceMapEdge[]) => {
       const info = nodes.get(id);
       if (!info) return;
-      const instances = new Map((info.instances ?? []).filter((item) => item.uid).map((item) => [item.uid, item.name]));
+      const connected = new Set<string>();
       const prefix = side === "self" ? "self" : `${side}:${id}`;
       let unattributed = false;
+      const addEndpoint = (uid: string) => {
+        if (uid) connected.add(uid);
+        else unattributed = true;
+      };
       for (const edge of related) {
-        const uid = podUidForCard(edge, id, side);
-        if (uid && !instances.has(uid)) instances.set(uid, names.get(uid) ?? uid);
-        if (!uid) unattributed = true;
+        if (side !== "down" && edge.client === id) addEndpoint(podUidOf(edge, "client"));
+        if (side !== "up" && edge.server === id) addEndpoint(podUidOf(edge, "server"));
       }
-      for (const [uid, name] of instances) {
-        out.push({ key: `${prefix}::pod:${uid}`, id, side, podUid: uid, podName: name });
+      for (const uid of connected) {
+        out.push({ key: `${prefix}::pod:${uid}`, id, side, podUid: uid, podName: names.get(uid) ?? uid });
       }
       // Retain unassigned traffic separately without pretending it belongs to
       // a particular replica. Service and external endpoints keep their identity.
-      if (unattributed || !instances.size) {
-        const workload = !info.kind || info.kind === "workload";
+      if (unattributed || (side === "self" && connected.size === 0)) {
+        const workload = unattributed && (!info.kind || info.kind === "workload");
         out.push({ key: prefix, id, side, podName: workload ? t("Unknown pod") : undefined });
       }
     };
 
     const out: Slot[] = [];
     for (const group of upGroups) pushFor(out, group.id, "up", group.edges);
-    pushFor(out, node.id, "self", [...inbound, ...outbound]);
+    pushFor(out, node.id, "self", related);
     for (const group of downGroups) pushFor(out, group.id, "down", group.edges);
     return out;
-  }, [upGroups, downGroups, node.id, nodes, inbound, outbound, t]);
+  }, [upGroups, downGroups, node.id, nodes, related, t]);
 
   /** The card(s) a node has, so a peer-to-peer line can pick a side. */
   const slotsOf = useMemo(() => {

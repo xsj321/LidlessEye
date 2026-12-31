@@ -752,7 +752,7 @@ enum WriteJob {
         reply: SyncSender<Result<Vec<Result<Arc<BatchMeta>>>>>,
     },
     ServiceMap {
-        batch: ServiceMapBatch,
+        batches: Vec<ServiceMapBatch>,
         reply: SyncSender<Result<()>>,
     },
     /// Run something that needs the writer to itself (flush, prune). The
@@ -871,6 +871,9 @@ impl WriterHandle {
     }
 }
 
+/// Maximum number of service-map windows staged in one writer transaction.
+const MAX_COALESCED_MAPS: usize = 64;
+
 /// Body of the writer thread.
 ///
 /// Holds a `Weak`, not an `Arc`: the store owns the sender, so an `Arc` here
@@ -888,12 +891,6 @@ fn writer_loop(store: Weak<Store>, jobs: Receiver<WriteJob>) {
     const MAX_COALESCED_REPORTS: usize = 256;
     /// Limits how many tiny jobs can be drained in one pass.
     const MAX_COALESCED_JOBS: usize = 64;
-    /// Service-map windows committed in one transaction.
-    ///
-    /// One large tenant can have hundreds of agents uploading every ten
-    /// seconds; a bigger group amortises the manifest rewrite over the whole
-    /// backlog without changing per-window row semantics.
-    const MAX_COALESCED_MAPS: usize = 64;
 
     enum AppendReply {
         One(SyncSender<Result<Arc<BatchMeta>>>),
@@ -996,11 +993,17 @@ fn writer_loop(store: Weak<Store>, jobs: Receiver<WriteJob>) {
                     "drained coalesced append jobs"
                 );
             }
-            job @ WriteJob::ServiceMap { .. } => {
-                let mut queued = vec![job];
-                while queued.len() < MAX_COALESCED_MAPS {
+            WriteJob::ServiceMap { mut batches, reply } => {
+                let mut replies = vec![reply];
+                while batches.len() < MAX_COALESCED_MAPS {
                     match jobs.try_recv() {
-                        Ok(next @ WriteJob::ServiceMap { .. }) => queued.push(next),
+                        Ok(WriteJob::ServiceMap {
+                            batches: mut next,
+                            reply,
+                        }) if batches.len() + next.len() <= MAX_COALESCED_MAPS => {
+                            batches.append(&mut next);
+                            replies.push(reply);
+                        }
                         Ok(other) => {
                             pending = Some(other);
                             break;
@@ -1009,18 +1012,7 @@ fn writer_loop(store: Weak<Store>, jobs: Receiver<WriteJob>) {
                         Err(std::sync::mpsc::TryRecvError::Disconnected) => break,
                     }
                 }
-                let queued_jobs = queued.len();
-                let mut batches = Vec::with_capacity(queued.len());
-                let mut replies = Vec::with_capacity(queued.len());
-                for job in queued {
-                    match job {
-                        WriteJob::ServiceMap { batch, reply } => {
-                            batches.push(batch);
-                            replies.push(reply);
-                        }
-                        _ => unreachable!(),
-                    }
-                }
+                let queued_jobs = replies.len();
                 let coalesced_started = Instant::now();
                 let result = run_guarded(|| store.append_servicemaps_now(&batches));
                 let message = result.as_ref().err().map(ToString::to_string);
@@ -4176,24 +4168,66 @@ impl Store {
 }
 
 /// One service-map window written by an agent.
+enum ServiceMapStage<'conn> {
+    Append(duckdb::Appender<'conn>),
+    Upsert(duckdb::Statement<'conn>),
+}
+
+impl<'conn> ServiceMapStage<'conn> {
+    fn new(conn: &'conn Connection, table: &str, unique: bool, upsert: &str) -> Result<Self> {
+        if unique {
+            Ok(Self::Append(conn.appender(table).map_err(db_err)?))
+        } else {
+            Ok(Self::Upsert(conn.prepare(upsert).map_err(db_err)?))
+        }
+    }
+
+    fn write(&mut self, row: &[&dyn duckdb::ToSql]) -> Result<()> {
+        match self {
+            Self::Append(appender) => appender.append_row(row).map_err(db_err),
+            Self::Upsert(statement) => statement.execute(row).map(|_| ()).map_err(db_err),
+        }
+    }
+
+    fn finish(&mut self) -> Result<()> {
+        if let Self::Append(appender) = self {
+            appender.flush().map_err(db_err)?;
+        }
+        Ok(())
+    }
+}
+
 impl Store {
     /// Persist a service-map delta. Nodes and edges of one window go in one
     /// transaction: a half-written window would draw edges to nothing.
     pub fn append_servicemap(&self, batch: &ServiceMapBatch) -> Result<()> {
-        if batch.is_empty() {
-            return Ok(());
-        }
         if self.writer.get().is_none() {
             return self.append_servicemap_now(batch);
         }
-        let (reply, answer) = std::sync::mpsc::sync_channel(1);
-        self.queue(
-            WriteJob::ServiceMap {
-                batch: batch.clone(),
-                reply,
-            },
-            answer,
-        )
+        self.append_servicemap_upload(vec![batch.clone()])
+    }
+
+    /// Keep windows from one HTTP upload together within the writer's limit.
+    pub fn append_servicemap_upload(&self, batches: Vec<ServiceMapBatch>) -> Result<()> {
+        let mut batches = batches.into_iter().filter(|batch| !batch.is_empty());
+        loop {
+            let next: Vec<_> = batches.by_ref().take(MAX_COALESCED_MAPS).collect();
+            if next.is_empty() {
+                return Ok(());
+            }
+            if self.writer.get().is_none() {
+                self.append_servicemaps_now(&next)?;
+            } else {
+                let (reply, answer) = std::sync::mpsc::sync_channel(1);
+                self.queue(
+                    WriteJob::ServiceMap {
+                        batches: next,
+                        reply,
+                    },
+                    answer,
+                )?;
+            }
+        }
     }
 
     fn append_servicemap_now(&self, batch: &ServiceMapBatch) -> Result<()> {
@@ -4216,11 +4250,18 @@ impl Store {
         let mut node_rows = 0usize;
         let mut edge_rows = 0usize;
         let mut sql_rows = 0usize;
+        let mut buckets = HashSet::new();
         for batch in &batches {
             node_rows += batch.nodes.len();
             edge_rows += batch.edges.len();
             sql_rows += batch.sql_events.len();
         }
+        // Distinct windows cannot conflict. Within a window SQL observations
+        // are folded below, while nodes and edges may still contain duplicate
+        // keys from older publishers. Keep the existing upserts for those.
+        let distinct_windows = batches
+            .iter()
+            .all(|batch| buckets.insert(ts(batch.start_ns)));
         let min_ns = batches
             .iter()
             .map(|batch| batch.start_ns)
@@ -4252,9 +4293,15 @@ impl Store {
                 for batch in &batches {
                     let bucket = ts(batch.start_ns);
                     if !batch.nodes.is_empty() {
-                        let mut stmt = conn
-                        .prepare(&format!(
-                        "INSERT INTO {nodes_t} (bucket_ns, node_id, namespace, workload, service, \
+                        let mut ids = HashSet::new();
+                        let unique =
+                            distinct_windows && batch.nodes.iter().all(|node| ids.insert(&node.id));
+                        let mut stage = ServiceMapStage::new(
+                            conn,
+                            nodes_t,
+                            unique,
+                            &format!(
+                                "INSERT INTO {nodes_t} (bucket_ns, node_id, namespace, workload, service, \
                              kind, k8s_node, rx_bytes, tx_bytes, connections, retransmits, pods, ready, \
                              instances, containers, workload_kind) \
                              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
@@ -4273,10 +4320,10 @@ impl Store {
                              instances = excluded.instances, containers = excluded.containers, \
                              workload_kind = CASE WHEN excluded.workload_kind <> '' \
                                  THEN excluded.workload_kind ELSE {nodes_t}.workload_kind END"
-                        ))
-                        .map_err(db_err)?;
+                            ),
+                        )?;
                         for node in &batch.nodes {
-                            stmt.execute(params![
+                            stage.write(params![
                                 bucket,
                                 node.id,
                                 node.namespace,
@@ -4295,14 +4342,30 @@ impl Store {
                                 serde_json::to_string(&node.containers)
                                     .unwrap_or_else(|_| "[]".into()),
                                 node.workload_kind,
-                            ])
-                            .map_err(db_err)?;
+                            ])?;
                         }
+                        stage.finish()?;
                     }
                     if !batch.edges.is_empty() {
-                        let mut stmt = conn
-                        .prepare(&format!(
-                            "INSERT INTO {edges_t} (bucket_ns, client_id, server_id, protocol, \
+                        let mut keys = HashSet::new();
+                        let unique = distinct_windows
+                            && batch.edges.iter().all(|edge| {
+                                keys.insert((
+                                    &edge.client,
+                                    &edge.server,
+                                    &edge.protocol,
+                                    &edge.client_pod,
+                                    &edge.server_pod,
+                                    &edge.host,
+                                    &edge.sql,
+                                ))
+                            });
+                        let mut stage = ServiceMapStage::new(
+                            conn,
+                            edges_t,
+                            unique,
+                            &format!(
+                                "INSERT INTO {edges_t} (bucket_ns, client_id, server_id, protocol, \
                              client_container, server_container, client_pod, server_pod, \
                              connections, retransmits, tx_bytes, rx_bytes, rtt_us_sum, rtt_samples, \
                              host, sql) \
@@ -4317,10 +4380,10 @@ impl Store {
                              rx_bytes = {edges_t}.rx_bytes + excluded.rx_bytes, \
                              rtt_us_sum = {edges_t}.rtt_us_sum + excluded.rtt_us_sum, \
                              rtt_samples = {edges_t}.rtt_samples + excluded.rtt_samples"
-                        ))
-                        .map_err(db_err)?;
+                            ),
+                        )?;
                         for edge in &batch.edges {
-                            stmt.execute(params![
+                            stage.write(params![
                                 bucket,
                                 edge.client,
                                 edge.server,
@@ -4337,15 +4400,18 @@ impl Store {
                                 edge.rtt_samples as i64,
                                 edge.host,
                                 edge.sql,
-                            ])
-                            .map_err(db_err)?;
+                            ])?;
                         }
+                        stage.finish()?;
                     }
                     if !batch.sql_events.is_empty() {
                         let sql_events = aggregate_sql_observations(&batch.sql_events);
                         if !sql_events.is_empty() {
-                            let mut stmt = conn
-                                .prepare(&format!(
+                            let mut stage = ServiceMapStage::new(
+                                conn,
+                                sql_t,
+                                distinct_windows,
+                                &format!(
                                     "INSERT INTO {sql_t} (bucket_ns, fingerprint, sql, protocol, \
                                  client_id, server_id, client_container, server_container, \
                                  client_pod, server_pod, calls) \
@@ -4355,10 +4421,10 @@ impl Store {
                                  DO UPDATE SET \
                                  sql = excluded.sql, \
                                  calls = {sql_t}.calls + excluded.calls"
-                                ))
-                                .map_err(db_err)?;
+                                ),
+                            )?;
                             for event in &sql_events {
-                                stmt.execute(params![
+                                stage.write(params![
                                     bucket,
                                     event.fingerprint,
                                     event.sql,
@@ -4370,9 +4436,9 @@ impl Store {
                                     event.client_pod,
                                     event.server_pod,
                                     event.calls.max(1) as i64,
-                                ])
-                                .map_err(db_err)?;
+                                ])?;
                             }
+                            stage.finish()?;
                         }
                     }
                 }
@@ -4738,7 +4804,7 @@ impl Store {
             .query_row(
                 &query_sql(
                     "count(DISTINCT fingerprint), coalesce(sum(calls), 0), \
-                     count(DISTINCT client_id), count(DISTINCT server_id)",
+                     count(DISTINCT NULLIF(client_id, '')), count(DISTINCT NULLIF(server_id, ''))",
                     "",
                 ),
                 duckdb::params_from_iter(where_values.iter().cloned()),
@@ -4763,7 +4829,8 @@ impl Store {
             let mut stmt = conn
                 .prepare_cached(&query_sql(
                     "fingerprint, arg_max(sql, bucket_ns), arg_max(protocol, bucket_ns), \
-                     sum(calls), count(DISTINCT client_id), count(DISTINCT server_id), \
+                     sum(calls), count(DISTINCT NULLIF(client_id, '')), \
+                     count(DISTINCT NULLIF(server_id, '')), \
                      max(bucket_ns)",
                     "GROUP BY fingerprint ORDER BY sum(calls) DESC, fingerprint LIMIT ?",
                 ))

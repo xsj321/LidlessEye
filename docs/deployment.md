@@ -171,8 +171,9 @@ version, the rustls crate version or the Rust compiler version. On x86_64,
 outbound sampling requires an executed `crypto/tls.(*Conn).Write` or
 `Writer::write` symbol with the expected calling convention. Stripping and
 inlining can remove those symbols. Flow association requires exactly one
-connected TCP socket in the process. Connection pools and other established
-sockets in the same process can leave otherwise captured SQL unassociated.
+connected TCP socket in the process. If the process has several connections
+and its client pod is known, SQL Insights keeps the observed statement and
+shows the database endpoint as unknown. This does not create a service-map edge.
 On Linux amd64, Go 1.24.3 and rustls 0.23.49 built with rustc 1.98.1 have been
 verified against PostgreSQL over TLS 1.3 in Kubernetes pods with separate PID
 namespaces. Compatibility across other toolchain versions remains unverified.

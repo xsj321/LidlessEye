@@ -43,7 +43,9 @@ use lidlesseye_core::servicemap::{
     EXTERNAL_ID, InstanceInfo, NodeKind, ServiceEdge, ServiceMapBatch, ServiceNode, SqlObservation,
     SqlObservationKey, protocol_for_port, protocol_label, sql_fingerprint,
 };
-use lidlesseye_ebpf::conntrack::{self, ConntrackConfig, ConntrackHandle, Flow, Role};
+use lidlesseye_ebpf::conntrack::{
+    self, ConntrackConfig, ConntrackHandle, Flow, Role, SqlWithoutPeer,
+};
 use lidlesseye_ebpf::k8s::{PodIndex, PodMeta};
 use tracing::{debug, warn};
 
@@ -196,13 +198,14 @@ where
         services: config.services.clone(),
         node: lidlesseye_ebpf::procfs::hostname(),
     };
-    conntrack::start(
+    conntrack::start_with_sql(
         ConntrackConfig {
             flush_interval: config.interval,
             ssl_uprobe: config.ssl_uprobe,
         },
-        move |flows| {
-            let batch = mapper.batch(flows, lidlesseye_core::now_ns());
+        move |flows, sql_without_peer| {
+            let mut batch = mapper.batch(flows, lidlesseye_core::now_ns());
+            mapper.append_sql_without_peer(&mut batch, sql_without_peer);
             if !batch.is_empty() {
                 sink(batch);
             }
@@ -276,6 +279,37 @@ struct FlowMapper {
 }
 
 impl FlowMapper {
+    fn append_sql_without_peer(&self, batch: &mut ServiceMapBatch, samples: Vec<SqlWithoutPeer>) {
+        let mut index: HashMap<SqlObservationKey, usize> = HashMap::new();
+        for sample in samples {
+            let Some(pod) = self.pods.lookup(&sample.pod_uid) else {
+                continue;
+            };
+            let fingerprint = sql_fingerprint(&sample.statement);
+            if fingerprint.is_empty() {
+                continue;
+            }
+            let observation = SqlObservation {
+                sql: sample.statement,
+                fingerprint,
+                protocol: protocol_label(sample.protocol, "tcp"),
+                client: pod_node(&pod).id,
+                client_pod: pod.uid,
+                calls: 1,
+                ..Default::default()
+            };
+            match index.entry(observation.key()) {
+                std::collections::hash_map::Entry::Occupied(slot) => {
+                    batch.sql_events[*slot.get()].calls += 1;
+                }
+                std::collections::hash_map::Entry::Vacant(slot) => {
+                    slot.insert(batch.sql_events.len());
+                    batch.sql_events.push(observation);
+                }
+            }
+        }
+    }
+
     fn batch(&self, flows: Vec<Flow>, start_ns: u64) -> ServiceMapBatch {
         let mut batch = ServiceMapBatch {
             start_ns,
@@ -330,10 +364,6 @@ impl FlowMapper {
             let (client, server, server_port, swapped) = match (role, &peer) {
                 (Role::Client, Peer::Pod(other)) => {
                     let node = pod_node(other);
-                    if node.id == local_node.id {
-                        // A pod talking to itself is not an edge.
-                        continue;
-                    }
                     (local_node.id.clone(), node.id.clone(), flow.remote.1, false)
                 }
                 (Role::Client, Peer::Service(service)) => {
@@ -482,6 +512,11 @@ impl FlowMapper {
                         batch.sql_events.push(observation);
                     }
                 }
+            }
+            // Same-workload connections do not create topology edges. Their
+            // statements still belong in SQL insights, including sidecar DBs.
+            if client == server {
+                continue;
             }
             let this = nodes
                 .entry(local_node.id.clone())
@@ -2029,5 +2064,19 @@ mod tests {
         assert_eq!(batch.sql_events.len(), 2, "{:?}", batch.sql_events);
         assert_eq!(batch.sql_events[0].calls, 3);
         assert_eq!(batch.sql_events[1].calls, 1);
+    }
+
+    #[test]
+    fn sql_within_one_workload_is_kept_without_a_topology_edge() {
+        let mapper = mapper(&[("u1", "shop", "api", "10.0.0.2")]);
+        let mut client = flow(("10.0.0.2", 43210), ("10.0.0.2", 5432), Role::Client, 0, 0);
+        client.opens = 0;
+        client.sql_events.push("SELECT 1".to_string());
+
+        let batch = mapper.batch(vec![client], 1);
+        assert!(batch.edges.is_empty());
+        assert_eq!(batch.sql_events.len(), 1);
+        assert_eq!(batch.sql_events[0].client, "shop/api");
+        assert_eq!(batch.sql_events[0].server, "shop/api");
     }
 }

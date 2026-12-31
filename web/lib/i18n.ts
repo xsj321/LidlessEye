@@ -356,6 +356,7 @@ const ZH: Record<string, string> = {
   "Copy SQL": "复制 SQL",
   "Could not copy SQL": "无法复制 SQL",
   "Unknown pod": "Pod 未识别",
+  "Unknown": "未知",
   "Open memory flamegraph": "打开内存火焰图",
   "SQL insights": "SQL 洞察",
   "Observed MySQL and PostgreSQL statements in the cluster.":

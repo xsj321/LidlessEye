@@ -120,6 +120,7 @@ function EndpointCell({
   pod: string;
   container: string;
 }) {
+  const t = useT();
   const detail = endpointDetail(pod, container);
   return (
     <TableCell className="max-w-[180px]">
@@ -134,7 +135,7 @@ function EndpointCell({
           {name}
         </button>
       ) : (
-        <span className="font-mono text-[11px]">—</span>
+        <span className="text-[11px] text-muted-foreground">{t("Unknown")}</span>
       )}
       {detail ? (
         <div className="truncate text-[10px] text-muted-foreground" title={detail}>
@@ -436,17 +437,19 @@ export function SqlView({ header }: { header: HTMLDivElement | null }) {
       }
     };
 
-    void load();
-    if (live) {
-      timer = window.setInterval(() => {
-        if (document.visibilityState === "visible") void load();
-      }, POLL_MS);
-    }
+    const poll = async (initial = false) => {
+      if (stopped) return;
+      if (initial || document.visibilityState === "visible") await load();
+      if (live && !stopped) {
+        timer = window.setTimeout(() => void poll(), POLL_MS);
+      }
+    };
+    void poll(true);
 
     return () => {
       stopped = true;
       active?.abort();
-      if (timer !== undefined) window.clearInterval(timer);
+      if (timer !== undefined) window.clearTimeout(timer);
     };
   }, [minutes, live, time.tenant, time.refreshTick, nonce, query, protocol, client, server]);
 

@@ -211,6 +211,9 @@
   background-color: color-mix(in srgb, var(--glass-raised-fill) 38%, transparent);
   border-color: var(--glass-rim);
 }
+.glass-segment-track > [data-slot="toggle-group-item"] {
+  border-radius: 999px;
+}
 .glass-raised {
   position: relative;
 }
