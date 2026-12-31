@@ -20,6 +20,8 @@ use crate::tls::capture::{DiscoveryConfig, ProbeSelection};
 use crate::tls::events::Runtime;
 use crate::tls::profiles::{self, ProbeProfile};
 
+const GO_TLS_WRITE: &str = "crypto/tls.(*Conn).Write";
+
 /// Identity of a process that survives PID reuse: the start time from
 /// `/proc/<pid>/stat` (field 22, clock ticks since boot).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -65,6 +67,8 @@ pub struct ImageInfo {
     /// Symbols from the dynamic and (for static binaries) static tables that
     /// the profile validation looks at.
     pub symbols: Vec<String>,
+    /// File offset of a stripped Go TLS writer resolved from its Go function table.
+    pub go_tls_offset: Option<u64>,
     /// Numeric release version read from symbol-version definitions, when
     /// the image declares one (for example `3.0.0` for OpenSSL 3.0.x).
     pub version: Option<String>,
@@ -103,7 +107,16 @@ pub fn matching_profile(
     detected: &DetectedRuntime,
     arch: &str,
 ) -> Option<(ProbeProfile, ImageInfo)> {
+    matching_profiles(detected, arch).into_iter().next()
+}
+
+/// Select one compatible profile for each mapped image.
+pub(crate) fn matching_profiles(
+    detected: &DetectedRuntime,
+    arch: &str,
+) -> Vec<(ProbeProfile, ImageInfo)> {
     let candidates = profiles::for_runtime(detected.runtime);
+    let mut matches = Vec::new();
     for image in &detected.images {
         for profile in &candidates {
             if !profile.supports_arch(arch) {
@@ -113,7 +126,8 @@ pub fn matching_profile(
                 if let Some(symbol) = image.symbols.iter().find(|s| rustls_writer_symbol(s)) {
                     let mut resolved = profile.clone();
                     resolved.points[0].symbol = symbol.clone();
-                    return Some((resolved, image.clone()));
+                    matches.push((resolved, image.clone()));
+                    break;
                 }
                 continue;
             }
@@ -122,11 +136,12 @@ pub fn matching_profile(
                 .iter()
                 .all(|symbol| image.symbols.iter().any(|exported| exported == symbol))
             {
-                return Some((profile.clone(), image.clone()));
+                matches.push((profile.clone(), image.clone()));
+                break;
             }
         }
     }
-    None
+    matches
 }
 
 /// Match the native rustls plaintext writer, excluding ciphertext transport
@@ -225,7 +240,7 @@ pub fn classify_by_symbols(symbols: &[String]) -> Option<(Runtime, Confidence)> 
     if symbols.iter().any(|s| rustls_writer_symbol(s)) {
         return Some((Runtime::Rustls, Confidence::High));
     }
-    if has("crypto/tls.(*Conn).Write") {
+    if has(GO_TLS_WRITE) {
         return Some((Runtime::GoTls, Confidence::High));
     }
     None
@@ -282,18 +297,16 @@ fn inspect_process_with_symbols(
 
     let mut by_runtime: BTreeMap<u32, DetectedRuntime> = BTreeMap::new();
     if config.detect_dynamic_libraries {
-        for (path, offset) in mapped_files(pid) {
-            // Only file-backed executable mappings can contain the library
-            // text; an r--p mapping of the same file is the same image and
-            // would otherwise be inspected twice.
-            if offset != 0 {
-                continue;
-            }
-            let host_path = resolve_path(&root, &path);
+        let mut visited = HashSet::new();
+        for (path, _) in mapped_files(pid) {
             let Some((runtime, name_confidence)) = classify_library_name(&path.to_string_lossy())
             else {
                 continue;
             };
+            if !visited.insert(path.clone()) {
+                continue;
+            }
+            let host_path = resolve_path(&root, &path);
             let info = inspect_elf_with_symbols(
                 &host_path,
                 path.clone(),
@@ -514,7 +527,8 @@ fn read_elf<'a, R: object::read::ReadRef<'a>>(
     });
     let mut symbols: Vec<String> = Vec::new();
     for symbol in file.dynamic_symbols().chain(file.symbols()) {
-        if let Ok(name) = symbol.name()
+        if !symbol.is_undefined()
+            && let Ok(name) = symbol.name()
             && !name.is_empty()
             && probe_symbols.is_none_or(|names| {
                 names.contains(name)
@@ -527,6 +541,18 @@ fn read_elf<'a, R: object::read::ReadRef<'a>>(
             symbols.push(name.to_string());
         }
     }
+    #[cfg(target_os = "linux")]
+    let go_tls_offset =
+        if linking == Linking::Static && !symbols.iter().any(|symbol| symbol == GO_TLS_WRITE) {
+            stripped_go_tls_offset(&file)
+        } else {
+            None
+        };
+    #[cfg(not(target_os = "linux"))]
+    let go_tls_offset = None;
+    if go_tls_offset.is_some() {
+        symbols.push(GO_TLS_WRITE.to_owned());
+    }
     symbols.sort();
     symbols.dedup();
     let version = version_from_names(declared_versions.iter().chain(symbols.iter()));
@@ -537,7 +563,41 @@ fn read_elf<'a, R: object::read::ReadRef<'a>>(
         build_id,
         linking,
         symbols,
+        go_tls_offset,
         version,
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn stripped_go_tls_offset<'a, R: object::read::ReadRef<'a>>(
+    file: &object::read::File<'a, R>,
+) -> Option<u64> {
+    use object::{Object, ObjectSection, ObjectSegment};
+    if file.architecture() != object::Architecture::X86_64 {
+        return None;
+    }
+    let section = file.section_by_name(".gopclntab").or_else(|| {
+        file.sections().find(|section| {
+            section
+                .name()
+                .is_ok_and(|name| name.ends_with(".gopclntab"))
+        })
+    })?;
+    // Bound transient memory on hosts that scan many stripped executables.
+    if section.size() > 32 * 1024 * 1024 {
+        return None;
+    }
+    let text = file.section_by_name(".text")?.address();
+    let entry =
+        crate::gopclntab::GoTable::parse(section.data().ok()?, text)?.entry_of(GO_TLS_WRITE)?;
+    file.segments().find_map(|segment| {
+        if !matches!(segment.flags(), object::SegmentFlags::Elf { p_flags, .. } if p_flags.contains(object::elf::PF_X))
+        {
+            return None;
+        }
+        let (offset, size) = segment.file_range();
+        let relative = entry.checked_sub(segment.address())?;
+        (relative < size).then(|| offset.checked_add(relative))?
     })
 }
 
@@ -831,6 +891,7 @@ mod tests {
                 build_id: None,
                 linking: Linking::Dynamic,
                 symbols: symbols.iter().map(|symbol| symbol.to_string()).collect(),
+                go_tls_offset: None,
                 version: None,
             }],
         }
@@ -883,6 +944,7 @@ mod tests {
                 build_id: None,
                 linking: Linking::Dynamic,
                 symbols: vec!["SSL_write".to_string()],
+                go_tls_offset: None,
                 version: None,
             }],
         };
@@ -913,11 +975,26 @@ mod tests {
                 build_id: None,
                 linking: Linking::Dynamic,
                 symbols,
+                go_tls_offset: None,
                 version: None,
             }],
         };
         let (profile, _) =
             matching_profile(&detected, std::env::consts::ARCH).expect("a matching profile");
         assert_eq!(profile.runtime, Runtime::OpenSsl);
+    }
+
+    #[test]
+    fn distinct_images_of_the_same_runtime_are_not_discarded() {
+        let mut runtime = detected(
+            Runtime::GnuTls,
+            &["gnutls_record_send", "gnutls_record_recv"],
+        );
+        let mut second = runtime.images[0].clone();
+        second.path = PathBuf::from("/opt/bundle/libgnutls.so.30");
+        runtime.images.push(second);
+        let images = matching_profiles(&runtime, std::env::consts::ARCH);
+        assert_eq!(images.len(), 2);
+        assert_ne!(images[0].1.path, images[1].1.path);
     }
 }

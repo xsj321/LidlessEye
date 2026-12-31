@@ -13,6 +13,7 @@ export type View =
   | "servicemap"
   | "sql"
   | "memory"
+  | "debug"
   | "overview";
 
 export const VIEWS: readonly View[] = [
@@ -24,8 +25,28 @@ export const VIEWS: readonly View[] = [
   "servicemap",
   "sql",
   "memory",
+  "debug",
   "overview",
 ];
+
+export interface AgentDiagnostics {
+  id: string;
+  node: string;
+  version: string;
+  state: string;
+  last_seen_ns: number;
+  stale: boolean;
+  dropped_reports: number;
+  dropped_maps: number;
+  probes: {
+    name: string;
+    kind: string;
+    state: "attached" | "partial" | "error" | "waiting" | "disabled" | "fallback";
+    attached: number;
+    detail?: string;
+    error?: string;
+  }[];
+}
 
 /**
  * One row of the label filter bar.

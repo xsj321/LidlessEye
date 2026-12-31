@@ -174,10 +174,17 @@ where
                     conntrack: Some(conntrack),
                 };
             }
-            Err(err) => warn!(
-                error = %err,
-                "eBPF connection accounting unavailable; falling back to /proc scanning"
-            ),
+            Err(err) => {
+                warn!(error = %err, "eBPF connection accounting unavailable; falling back to /proc scanning");
+                lidlesseye_ebpf::diagnostics::record(
+                    "network",
+                    "Service map",
+                    lidlesseye_core::agent::ProbeState::Fallback,
+                    0,
+                    Some("/proc socket counters".into()),
+                    Some(err),
+                );
+            }
         }
     }
     let (handle_stop, join) = start_scan(config, sink);

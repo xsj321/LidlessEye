@@ -1913,6 +1913,40 @@ pub async fn capabilities_report(
     }
     Ok(Json(json!({ "accepted": accepted })).into_response())
 }
+pub async fn debug_agents(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    let caller = state.authorize(&headers)?;
+    Ok(Json(json!({
+        "agents": state.inner.agents.list(caller.tenant.as_str(), now_ns()),
+    })))
+}
+
+pub async fn debug_agent_report(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(report): Json<lidlesseye_core::agent::AgentReport>,
+) -> Result<Response, ApiError> {
+    let caller = state.authorize(&headers)?;
+    if let Some(redirect) = writer_redirect(&state, "/api/v1/debug/agents", None) {
+        return Ok(redirect);
+    }
+    if !state.inner.lease.is_active() {
+        return Err(ApiError::unavailable(
+            "agent reports go to the active replica",
+        ));
+    }
+    if report.id.trim().is_empty() || report.id.len() > 253 || report.node.len() > 253 {
+        return Err(ApiError::bad_request("invalid agent identity"));
+    }
+    state
+        .inner
+        .agents
+        .record(caller.tenant.to_string(), report, now_ns());
+    Ok(Json(json!({ "accepted": true })).into_response())
+}
+
 /// `GET /api/v1/memory/processes?workload=&limit=`
 ///
 /// The processes a pod's own `/proc` walk found, merged across the workload's

@@ -11,6 +11,7 @@
 //! # }
 //! ```
 
+mod agents;
 mod api;
 mod cache;
 mod capabilities;
@@ -80,6 +81,7 @@ struct Inner {
     pub lease: Arc<lease::Lease>,
     /// Latest per-process memory report per (workload, pod).
     processes: Arc<processes::Processes>,
+    agents: agents::AgentDiagnostics,
     cfg: ServerConfig,
     metrics: Arc<Metrics>,
     started: Instant,
@@ -821,6 +823,7 @@ impl LidlessEye {
                     processes: Arc::new(processes::Processes::with_path(
                         cfg.data_dir.join("processes.json"),
                     )),
+                    agents: agents::AgentDiagnostics::default(),
                     cfg,
                     metrics: Arc::new(Metrics::default()),
                     started: Instant::now(),
@@ -1213,6 +1216,10 @@ fn build_router(state: AppState) -> Router {
         .route("/api/v1/health", get(api::health))
         .route("/api/v1/ready", get(api::ready))
         .route("/api/v1/stats", get(api::stats))
+        .route(
+            "/api/v1/debug/agents",
+            get(api::debug_agents).post(api::debug_agent_report),
+        )
         .route("/api/v1/tenants", get(api::tenants))
         .route("/api/v1/series", get(api::series))
         .route("/api/v1/profile_types", get(api::profile_types))

@@ -1432,3 +1432,23 @@ test("keeps the segmented controls pill-shaped on hover", async ({ page }) => {
     }
   }
 });
+
+test("debug shows individual agents, active probes and an attachment error", async ({ page }) => {
+  await mockApi(page);
+  await page.route("**/api/v1/debug/agents", (route) => route.fulfill({
+    json: { agents: [
+      { id: "agent-a", node: "worker-a", version: "test", state: "running", stale: false,
+        last_seen_ns: 1_800_000_000_000_000_000, dropped_reports: 0, dropped_maps: 0, probes: [
+          { kind: "kprobe", name: "tcp_sendmsg", state: "attached", attached: 1 },
+          { kind: "uprobe", name: "GoTls", state: "error", attached: 0, error: "writer symbol missing" },
+        ] },
+      { id: "agent-b", node: "worker-b", version: "test", state: "running", stale: true,
+        last_seen_ns: 1_800_000_000_000_000_000, dropped_reports: 0, dropped_maps: 0, probes: [] },
+    ] },
+  }));
+  await page.goto("/#/debug?tenant=default");
+  await expect(page.getByRole("heading", { name: "Debug" })).toBeVisible();
+  await expect(page.getByText("worker-a", { exact: true })).toBeVisible();
+  await expect(page.getByText("writer symbol missing")).toBeVisible();
+  await expect(page.getByText("Stale", { exact: true })).toBeVisible();
+});

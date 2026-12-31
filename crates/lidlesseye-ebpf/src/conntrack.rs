@@ -27,10 +27,11 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
+use crate::diagnostics::{attach_kprobe, record};
 use aya::Ebpf;
 use aya::maps::perf::{PerfEvent, PerfEventArrayBuffer};
 use aya::maps::{HashMap as AyaHashMap, MapData, PerfEventArray};
-use aya::programs::KProbe;
+use lidlesseye_core::agent::ProbeState;
 use tracing::{debug, info, warn};
 
 use crate::l7;
@@ -866,10 +867,26 @@ where
             }
             Err(err) => {
                 warn!(error = %err, "TLS plaintext capture unavailable; hosts and SQL behind encryption stay empty");
+                record(
+                    "discovery",
+                    "TLS discovery",
+                    ProbeState::Error,
+                    0,
+                    None,
+                    Some(err.to_string()),
+                );
                 None
             }
         }
     } else {
+        record(
+            "discovery",
+            "TLS discovery",
+            ProbeState::Disabled,
+            0,
+            None,
+            None,
+        );
         None
     };
 
@@ -877,9 +894,27 @@ where
     // be drained while waiting too: a burst that fills it loses samples, and
     // the burst is exactly what a dashboard is opened to see.
     let mut ring = match open_l7_ring(&mut ebpf) {
-        Ok(ring) => Some(ring),
+        Ok(ring) => {
+            record(
+                "perf_buffer",
+                "Network payload events",
+                ProbeState::Attached,
+                ring.buffers.len(),
+                None,
+                None,
+            );
+            Some(ring)
+        }
         Err(err) => {
             warn!(error = %err, "payload capture is off; hosts and SQL stay empty");
+            record(
+                "perf_buffer",
+                "Network payload events",
+                ProbeState::Error,
+                0,
+                None,
+                Some(err),
+            );
             None
         }
     };
@@ -944,42 +979,6 @@ where
         thread: Some(thread),
         flows,
     })
-}
-
-/// Load `program` once and attach it to the first symbol this kernel has.
-///
-/// Symbol names move between releases and compilers (`tcp_set_state` becomes
-/// `tcp_set_state.isra.0` when GCC clones it), so candidates are tried in
-/// order. Loading is separate from attaching because aya rejects a second
-/// `load()` on a program that is already loaded.
-fn attach_kprobe(ebpf: &mut Ebpf, program: &str, symbols: &[&'static str]) -> Option<&'static str> {
-    let probe: &mut KProbe = match ebpf.program_mut(program) {
-        Some(raw) => match raw.try_into() {
-            Ok(probe) => probe,
-            Err(err) => {
-                debug!(program, error = %err, "not a kprobe program");
-                return None;
-            }
-        },
-        None => {
-            debug!(program, "program missing from net.bpf.o");
-            return None;
-        }
-    };
-    if let Err(err) = probe.load() {
-        debug!(program, error = ?err, "could not load kprobe");
-        return None;
-    }
-    for symbol in symbols {
-        match probe.attach(symbol, 0) {
-            Ok(_) => {
-                debug!(program, symbol, "attached kprobe");
-                return Some(symbol);
-            }
-            Err(err) => debug!(program, symbol, error = ?err, "kprobe attach failed"),
-        }
-    }
-    None
 }
 
 fn drain(ebpf: &mut Ebpf, cache: &mut L7Cache) -> Result<Vec<Flow>, String> {

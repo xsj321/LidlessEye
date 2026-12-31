@@ -18,6 +18,7 @@ import { FlamegraphView } from "@/components/views/flamegraph-view";
 import { LabelsView } from "@/components/views/labels-view";
 import { MemoryView } from "@/components/views/memory-view";
 import { OverviewView } from "@/components/views/overview-view";
+import { DebugView } from "@/components/views/debug-view";
 import { ServiceMapView } from "@/components/views/service-map-view";
 import { SqlView } from "@/components/views/sql-view";
 import { TimeseriesView } from "@/components/views/timeseries-view";
@@ -51,6 +52,8 @@ function ViewSwitch({ view, headerControls }: { view: View; headerControls: HTML
       return <SqlView header={headerControls} />;
     case "overview":
       return <OverviewView />;
+    case "debug":
+      return <DebugView />;
     default:
       return null;
   }
@@ -72,7 +75,7 @@ export function Dashboard() {
     ? state.tenants
     : [state.tenant || "default"];
 
-  const showProfileFilters = state.view !== "servicemap" && state.view !== "sql" && state.view !== "memory";
+  const showProfileFilters = state.view !== "servicemap" && state.view !== "sql" && state.view !== "memory" && state.view !== "debug";
 
   const shortcuts = NAV.slice(0, 4).map(({ value, label, icon: Icon }) => ({
     value,
@@ -103,7 +106,7 @@ export function Dashboard() {
                 <div ref={setHeaderControls} className="contents" />
                 {state.view !== "sql" && (
                   <>
-                    <div className="dashboard-headbar-auto shrink-0" title={t("Auto refresh")}>
+                    {state.view !== "debug" && <div className="dashboard-headbar-auto shrink-0" title={t("Auto refresh")}>
                       <GlassSwitch
                         size="sm"
                         label={t("Auto refresh")}
@@ -111,7 +114,7 @@ export function Dashboard() {
                         checked={state.auto}
                         onChange={(checked) => dashboardStore.setAuto(checked)}
                       />
-                    </div>
+                    </div>}
                     <GlassButton
                       material="tinted"
                       size="sm"
@@ -147,7 +150,7 @@ export function Dashboard() {
               <FilterBar />
             </div>
           )}
-          {state.view !== "sql" && <TimeBar header={headerControls} />}
+          {state.view !== "sql" && state.view !== "debug" && <TimeBar header={headerControls} />}
         </div>
         <Banner />
 

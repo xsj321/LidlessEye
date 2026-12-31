@@ -22,6 +22,7 @@
 //! # }
 //! ```
 
+pub mod agent;
 pub mod error;
 pub mod folded;
 pub mod migrate;

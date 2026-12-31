@@ -365,6 +365,20 @@ impl PublisherHandle {
         Ok(())
     }
 
+    pub async fn report_agent_status(
+        &self,
+        report: &lidlesseye_core::agent::AgentReport,
+    ) -> Result<(), String> {
+        self.client
+            .post(format!("{}/api/v1/debug/agents", self.base))
+            .json(report)
+            .send()
+            .await
+            .and_then(reqwest::Response::error_for_status)
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+    }
+
     pub async fn report_process_memory(&self, reports: &[serde_json::Value]) -> Result<(), String> {
         self.client
             .post(format!("{}/api/v1/memory/processes", self.base))

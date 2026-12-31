@@ -30,6 +30,7 @@ mod collector;
 /// these programs costs the map its counters, not the flamegraph its samples.
 #[cfg(target_os = "linux")]
 pub mod conntrack;
+pub mod diagnostics;
 #[cfg(target_os = "linux")]
 pub mod goheap;
 #[cfg(target_os = "linux")]

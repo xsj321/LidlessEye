@@ -5,6 +5,7 @@
 // server's own error message.
 
 import type {
+  AgentDiagnostics,
   DiffPayload,
   FlamegraphPayload,
   LabelNamesPayload,
@@ -354,6 +355,8 @@ export const api = {
   health: (signal?: AbortSignal) => request<unknown>("/api/v1/health", undefined, { signal }),
   version: (signal?: AbortSignal) => request<VersionPayload>("/api/v1/version", undefined, { signal }),
   stats: (signal?: AbortSignal) => request<StatsPayload>("/api/v1/stats", undefined, { signal }),
+  agentDiagnostics: (signal?: AbortSignal) =>
+    request<{ agents: AgentDiagnostics[] }>("/api/v1/debug/agents", undefined, { signal }),
   tenants: (signal?: AbortSignal) => request<TenantsPayload>("/api/v1/tenants", undefined, { signal }),
 
   profileTypes: (params?: QueryParams, signal?: AbortSignal) =>

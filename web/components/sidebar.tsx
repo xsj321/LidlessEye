@@ -17,6 +17,7 @@ import { GlassLayer } from "@/components/liquid-glass/glass-layer";
 import { useEffect, useState } from "react";
 import {
   Activity,
+  Bug,
   Database,
   Flame,
   GitCompare,
@@ -56,6 +57,7 @@ export const NAV: ReadonlyArray<NavItem> = [
   { value: "timeseries", label: "Time series", icon: Activity },
   { value: "memory", label: "Memory", icon: MemoryStick },
   { value: "labels", label: "Labels", icon: Tags },
+  { value: "debug", label: "Debug", icon: Bug },
 ];
 
 const COLLAPSED_KEY = "lidlesseye.sidebar.collapsed";

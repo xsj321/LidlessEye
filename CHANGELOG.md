@@ -1,3 +1,14 @@
+## [0.5.28] - 2026-12-31
+
+### SQL capture
+
+- Discover TLS write functions in stripped Go binaries using their Go function table. Check each mapped TLS image for compatible probes so a process can be observed across multiple libraries.
+
+### Agent diagnostics
+
+- Add a tenant-scoped Debug page with Agent heartbeats, dropped upload counts, and the attachment status, targets, and errors for kprobes, TLS uprobes, CPU perf events, and network sampling buffers.
+- Show TLS runtime discovery separately from successful probe attachments. Upgrade both the server and Agents to populate Debug.
+
 ## [0.5.27] - 2026-12-31
 
 ### SQL and service maps

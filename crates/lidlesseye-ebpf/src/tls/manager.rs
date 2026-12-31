@@ -72,6 +72,8 @@ pub struct TlsRuntimeInfo {
     pub attached_probes: usize,
     /// Number of distinct images a probe is attached to.
     pub attached_images: usize,
+    pub detected_processes: usize,
+    pub attached_processes: usize,
     /// Last attach error for this runtime, if any.
     pub last_error: Option<String>,
     /// Whether the build has a validated profile for this runtime.
@@ -188,7 +190,9 @@ mod platform {
     use super::*;
 
     use aya::maps::{PerCpuArray, RingBuf};
-    use aya::programs::uprobe::{UProbeAttachPoint, UProbeLinkId, UProbeScope};
+    use aya::programs::uprobe::{
+        UProbeAttachLocation, UProbeAttachPoint, UProbeLinkId, UProbeScope,
+    };
     use aya::programs::{ProgramError, UProbe};
     use aya::{Ebpf, EbpfLoader};
 
@@ -220,13 +224,11 @@ mod platform {
         /// exit or stop matching.
         process_images: BTreeMap<ProcessKey, Vec<(Runtime, PathBuf)>>,
         attach_errors: Vec<String>,
-        /// Last attach error per runtime, cleared when an attach succeeds.
-        runtime_errors: BTreeMap<u32, String>,
         /// Images whose attach failed, with the time of the failure. A
         /// binary that rejected its probes (wrong ABI, stripped symbols, an
         /// old kernel) is not retried on every scan; it is retried after a
         /// backoff so an operator who fixes the host does not wait forever.
-        failed_images: HashMap<(ProcessKey, Runtime, PathBuf), Instant>,
+        failed_images: HashMap<(ProcessKey, Runtime, PathBuf), (Instant, String)>,
         /// When the user-space capture budget window started and how many
         /// captured bytes it has admitted so far.
         budget: RateBudget,
@@ -292,7 +294,6 @@ mod platform {
                 attached_images: HashSet::new(),
                 process_images: BTreeMap::new(),
                 attach_errors: Vec::new(),
-                runtime_errors: BTreeMap::new(),
                 failed_images: HashMap::new(),
                 budget: RateBudget::new(),
             })
@@ -306,18 +307,15 @@ mod platform {
             // process only; each process gets its own links.
             let mut budget = config.limits.max_probes_per_process;
             let now = Instant::now();
-            for detected in discovery::selected(report, &config.probes) {
-                let Some((profile, image)) = discovery::matching_profile(detected, arch()) else {
-                    continue;
-                };
-                if !discovery::is_supported(detected.runtime) {
-                    continue;
-                }
+            let candidates = discovery::selected(report, &config.probes)
+                .into_iter()
+                .flat_map(|runtime| discovery::matching_profiles(runtime, arch()));
+            for (profile, image) in candidates {
                 if budget == 0 {
                     break;
                 }
-                let key = (detected.runtime, image.path.clone());
-                let scoped = (report.key, detected.runtime, image.path.clone());
+                let key = (profile.runtime, image.path.clone());
+                let scoped = (report.key, profile.runtime, image.path.clone());
                 if self.attached_images.contains(&scoped) {
                     budget = budget.saturating_sub(profile.probe_count());
                     attached_here.push(key);
@@ -328,7 +326,7 @@ mod platform {
                 }
                 // A failed image is not retried on every scan: remember the
                 // failure and try again after the backoff.
-                if let Some(failed_at) = self.failed_images.get(&scoped)
+                if let Some((failed_at, _)) = self.failed_images.get(&scoped)
                     && now.duration_since(*failed_at) < ATTACH_RETRY
                 {
                     continue;
@@ -344,13 +342,12 @@ mod platform {
                         budget = budget.saturating_sub(links);
                     }
                     Err(err) => {
-                        self.failed_images.insert(scoped, now);
                         let message =
-                            format!("{:?} on {}: {err}", detected.runtime, image.path.display());
+                            format!("{:?} on {}: {err}", profile.runtime, image.path.display());
                         if self.attach_errors.len() < 32 {
-                            self.attach_errors.push(message);
+                            self.attach_errors.push(message.clone());
                         }
-                        self.runtime_errors.insert(detected.runtime.to_wire(), err);
+                        self.failed_images.insert(scoped, (now, message));
                     }
                 }
             }
@@ -426,7 +423,13 @@ mod platform {
                 // through the link so correlation uses the same namespace as
                 // discovery, even for a workload in a nested PID namespace.
                 let point = UProbeAttachPoint {
-                    location: symbol.as_str().into(),
+                    location: image
+                        .go_tls_offset
+                        .filter(|_| profile.runtime == Runtime::GoTls)
+                        .map_or(
+                            UProbeAttachLocation::Symbol(&symbol),
+                            UProbeAttachLocation::AbsoluteOffset,
+                        ),
                     cookie: Some(u64::from(pid.get())),
                 };
                 match probe.attach([point], target, UProbeScope::OneProcess(pid)) {
@@ -447,7 +450,6 @@ mod platform {
                     image: image.path.clone(),
                 });
             }
-            self.runtime_errors.remove(&profile.runtime.to_wire());
             Ok(attached)
         }
 
@@ -582,7 +584,11 @@ mod platform {
             (drops, read_failures)
         }
 
-        fn runtime_info(&self, config: &TlsConfig) -> Vec<TlsRuntimeInfo> {
+        fn runtime_info(
+            &self,
+            config: &TlsConfig,
+            reports: &[ProcessReport],
+        ) -> Vec<TlsRuntimeInfo> {
             let mut info: BTreeMap<u32, TlsRuntimeInfo> = BTreeMap::new();
             let mut all = vec![
                 Runtime::OpenSsl,
@@ -608,16 +614,39 @@ mod platform {
                     .attachments
                     .iter()
                     .filter(|attachment| attachment.runtime == runtime)
-                    .map(|attachment| attachment.image.clone())
+                    .map(|attachment| (attachment.process, &attachment.image))
                     .collect::<HashSet<_>>()
                     .len();
+                let attached_processes = self
+                    .attachments
+                    .iter()
+                    .filter(|attachment| attachment.runtime == runtime)
+                    .map(|attachment| attachment.process)
+                    .collect::<HashSet<_>>()
+                    .len();
+                let detected_processes = reports
+                    .iter()
+                    .filter(|report| {
+                        report.runtimes.iter().any(|image| {
+                            image.runtime == runtime
+                                && image.confidence >= discovery::Confidence::Medium
+                        })
+                    })
+                    .count();
                 info.insert(
                     runtime.to_wire(),
                     TlsRuntimeInfo {
                         runtime,
                         attached_probes,
                         attached_images,
-                        last_error: self.runtime_errors.get(&runtime.to_wire()).cloned(),
+                        detected_processes,
+                        attached_processes,
+                        last_error: self
+                            .failed_images
+                            .iter()
+                            .filter(|((_, failed_runtime, _), _)| *failed_runtime == runtime)
+                            .max_by_key(|(_, (time, _))| *time)
+                            .map(|(_, (_, error))| error.clone()),
                         supported,
                     },
                 );
@@ -699,8 +728,10 @@ mod platform {
                             stored.clear();
                             stored.extend(manager.attach_errors.iter().cloned());
                         }
+                        let runtimes = manager.runtime_info(&config, &reports);
+                        report_diagnostics(&runtimes, reports.len());
                         if let Ok(mut stored) = thread_runtimes.lock() {
-                            *stored = manager.runtime_info(&config);
+                            *stored = runtimes;
                         }
                     }
                     batch.clear();
@@ -744,6 +775,57 @@ mod platform {
             records,
             runtimes,
         })
+    }
+
+    fn report_diagnostics(runtimes: &[TlsRuntimeInfo], scanned: usize) {
+        use lidlesseye_core::agent::ProbeState;
+        let links: usize = runtimes.iter().map(|runtime| runtime.attached_probes).sum();
+        crate::diagnostics::record(
+            "discovery",
+            "TLS discovery",
+            if links > 0 {
+                ProbeState::Attached
+            } else {
+                ProbeState::Waiting
+            },
+            0,
+            Some(format!(
+                "{scanned} processes scanned · {links} active links"
+            )),
+            None,
+        );
+        for runtime in runtimes {
+            let (state, error) = match (runtime.detected_processes, runtime.attached_processes) {
+                (0, _) => (ProbeState::Waiting, None),
+                (_, 0) => (
+                    ProbeState::Error,
+                    Some(
+                        runtime
+                            .last_error
+                            .clone()
+                            .unwrap_or_else(|| "No compatible attachment".into()),
+                    ),
+                ),
+                (detected, attached) if detected > attached => (
+                    ProbeState::Partial,
+                    Some(runtime.last_error.clone().unwrap_or_else(|| {
+                        "Some detected processes have no compatible attachment".into()
+                    })),
+                ),
+                _ => (ProbeState::Attached, None),
+            };
+            crate::diagnostics::record(
+                "uprobe",
+                &format!("{:?}", runtime.runtime),
+                state,
+                runtime.attached_probes,
+                Some(format!(
+                    "{}/{} processes attached · {} mapped images",
+                    runtime.attached_processes, runtime.detected_processes, runtime.attached_images
+                )),
+                error,
+            );
+        }
     }
 }
 

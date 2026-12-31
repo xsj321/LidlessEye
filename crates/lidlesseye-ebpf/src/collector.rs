@@ -23,10 +23,12 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use crate::diagnostics::{attach_kprobe, record};
 use aya::Ebpf;
 use aya::maps::{HashMap as AyaHashMap, MapData, StackTraceMap};
+use aya::programs::PerfEvent;
 use aya::programs::perf_event::{PerfEventConfig, PerfEventScope, SamplePolicy, SoftwareEvent};
-use aya::programs::{KProbe, PerfEvent};
+use lidlesseye_core::agent::ProbeState;
 use lidlesseye_core::model::{Frame, ProfileType, Report, ReportBuilder};
 use lidlesseye_core::now_ns;
 use tracing::{debug, info, warn};
@@ -536,6 +538,14 @@ where
             if let Err(err) = run(config, on_report, thread_stop, thread_stats.clone()) {
                 thread_stats.errors.fetch_add(1, Ordering::Relaxed);
                 warn!(error = %err, "collector stopped with an error");
+                record(
+                    "collector",
+                    "Profile collector",
+                    ProbeState::Error,
+                    0,
+                    None,
+                    Some(err),
+                );
             }
         })
         .map_err(|err| format!("failed to spawn collector thread: {err}"))?;
@@ -613,6 +623,7 @@ where
     );
 
     let mut cpu_events = 0usize;
+    let mut cpu_error = None;
     if config.collect_cpu {
         let program: &mut PerfEvent = ebpf
             .program_mut("lidlesseye_cpu")
@@ -631,12 +642,41 @@ where
                 true,
             ) {
                 Ok(_) => cpu_events += 1,
-                Err(err) => warn!(cpu, error = %err, "failed to attach CPU sampler"),
+                Err(err) => {
+                    warn!(cpu, error = %err, "failed to attach CPU sampler");
+                    cpu_error = Some(format!("CPU {cpu}: {err}"));
+                }
             }
         }
+        let state = match cpu_events {
+            0 => ProbeState::Error,
+            count if count == cpus.len() => ProbeState::Attached,
+            _ => ProbeState::Partial,
+        };
+        record(
+            "perf_event",
+            "CPU sampler",
+            state,
+            cpu_events,
+            Some(format!(
+                "{cpu_events}/{} CPUs · {} Hz",
+                cpus.len(),
+                config.frequency_hz
+            )),
+            cpu_error,
+        );
         if cpu_events == 0 {
             return Err("could not attach the CPU sampler to any CPU".to_string());
         }
+    } else {
+        record(
+            "perf_event",
+            "CPU sampler",
+            ProbeState::Disabled,
+            0,
+            None,
+            None,
+        );
     }
 
     let mut offcpu_attached = false;
@@ -657,6 +697,15 @@ where
         if !offcpu_attached {
             warn!("could not attach off-CPU probes; continuing with on-CPU only");
         }
+    } else {
+        record(
+            "kprobe",
+            "Off-CPU sampling",
+            ProbeState::Disabled,
+            0,
+            None,
+            None,
+        );
     }
 
     // The perf-event and kprobe programs are the sampled half; the two memory
@@ -712,47 +761,6 @@ where
 
     info!("collector stopping, detaching eBPF programs");
     Ok(())
-}
-
-/// Load `program` once and attach it to the first symbol that exists on this
-/// kernel. Returns the symbol that worked, or `None`.
-///
-/// Symbol names move around between kernel versions and compiler settings
-/// (`finish_task_switch` becomes `finish_task_switch.isra.0` once GCC decides
-/// to clone it), so every candidate has to be tried. Loading is separate from
-/// attaching because aya rejects a second `load()` on a program that is
-/// already loaded — the very thing that used to make the fallback list fail.
-fn attach_kprobe(ebpf: &mut Ebpf, program: &str, symbols: &[&'static str]) -> Option<&'static str> {
-    let probe: &mut KProbe = match ebpf.program_mut(program) {
-        Some(raw) => match raw.try_into() {
-            Ok(probe) => probe,
-            Err(err) => {
-                debug!(program, error = %err, "not a kprobe program");
-                return None;
-            }
-        },
-        None => {
-            debug!(program, "program missing from the eBPF object");
-            return None;
-        }
-    };
-    if let Err(err) = probe.load() {
-        debug!(program, error = %err, "could not load kprobe");
-        return None;
-    }
-
-    let mut last_error = String::new();
-    for symbol in symbols {
-        match probe.attach(symbol, 0) {
-            Ok(_) => {
-                debug!(program, symbol, "attached kprobe");
-                return Some(symbol);
-            }
-            Err(err) => last_error = format!("{symbol}: {err}"),
-        }
-    }
-    debug!(program, error = %last_error, "no candidate symbol could be attached");
-    None
 }
 
 #[allow(clippy::too_many_arguments)]

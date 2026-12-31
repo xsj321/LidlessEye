@@ -187,6 +187,18 @@ Further controls:
 parameters are redacted before parsing and plaintext payloads are not persisted.
 Java's JSSE and HTTP/2's compressed headers contribute no host either way.
 
+### Agent diagnostics
+
+Open **Debug** in the dashboard to see the most recent report from each Agent
+for the selected tenant. It shows CPU perf events, kernel probes, network
+payload buffers and TLS uprobe coverage by runtime, including attachment
+errors. An Agent that has not reported for 90 seconds is marked stale.
+Reports are kept in memory by the active server for up to one hour. Older
+Agents and Pods that have never started do not send diagnostics.
+
+For x86_64 Go binaries built with `-ldflags="-s -w"`, TLS discovery can use
+the retained Go function table to locate `crypto/tls.(*Conn).Write`.
+
 ### Agent memory
 
 CPU and off-CPU symbolization can cause short RSS peaks when the agent opens

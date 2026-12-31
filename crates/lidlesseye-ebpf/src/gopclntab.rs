@@ -185,6 +185,13 @@ impl GoTable {
         self.name_at(func.name)
     }
 
+    pub(crate) fn entry_of(&self, name: &str) -> Option<u64> {
+        let function = self.funcs.iter().find(|function| {
+            function.end > function.start && self.name_at(function.name) == Some(name)
+        })?;
+        self.text.checked_add(u64::from(function.start))
+    }
+
     fn name_at(&self, name: u32) -> Option<&str> {
         let rest = self.names.get(name as usize..)?;
         let len = rest.iter().position(|&byte| byte == 0)?;

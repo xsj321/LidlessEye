@@ -978,7 +978,7 @@ export class DashboardStore {
     try {
       const view = this.state.view;
 
-      if (view === "memory" || view === "sql") {
+      if (view === "memory" || view === "sql" || view === "debug") {
         // These views own their data fetching; the tick above is the signal
         // that a global Refresh/R asked them to refetch. No profile query exists.
         return;

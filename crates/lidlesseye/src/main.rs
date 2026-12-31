@@ -495,6 +495,24 @@ where
     Some(lidlesseye::netmap::start(config, sink))
 }
 
+async fn report_agent_status(publisher: &lidlesseye::PublisherHandle, state: &str) {
+    let node = lidlesseye::ebpf::procfs::hostname();
+    let id = std::env::var("HOSTNAME").unwrap_or_else(|_| node.clone());
+    let (dropped_reports, dropped_maps) = publisher.drop_stats();
+    let report = lidlesseye::core::agent::AgentReport {
+        id,
+        node,
+        version: env!("CARGO_PKG_VERSION").into(),
+        state: state.into(),
+        probes: lidlesseye::ebpf::diagnostics::snapshot(),
+        dropped_reports,
+        dropped_maps,
+    };
+    if let Err(error) = publisher.report_agent_status(&report).await {
+        tracing::debug!(%error, "could not publish agent diagnostics");
+    }
+}
+
 async fn collect(args: CollectArgs) -> anyhow::Result<()> {
     lidlesseye::init_tracing("lidlesseye=info");
     if !cfg!(target_os = "linux") {
@@ -605,13 +623,33 @@ async fn collect(args: CollectArgs) -> anyhow::Result<()> {
             }
         });
     }
-    let handle = lidlesseye::ebpf::start(collector_cfg, move |report| {
-        sink.send(report);
-    })
-    .map_err(anyhow::Error::msg)?;
+    use lidlesseye::core::agent::ProbeState;
+    let handle = match lidlesseye::ebpf::start(collector_cfg, move |report| sink.send(report)) {
+        Ok(handle) => handle,
+        Err(error) => {
+            lidlesseye::ebpf::diagnostics::record(
+                "collector",
+                "Profile collector",
+                ProbeState::Error,
+                0,
+                None,
+                Some(error.clone()),
+            );
+            report_agent_status(&publisher, "failed").await;
+            return Err(anyhow::Error::msg(error));
+        }
+    };
 
     #[cfg(target_os = "linux")]
     let mut netmap = if args.no_netmap {
+        lidlesseye::ebpf::diagnostics::record(
+            "network",
+            "Service map",
+            ProbeState::Disabled,
+            0,
+            None,
+            None,
+        );
         None
     } else {
         start_netmap(pod_refresh, parse_duration(&args.flush)?, {
@@ -619,6 +657,16 @@ async fn collect(args: CollectArgs) -> anyhow::Result<()> {
             move |batch| publisher.send_servicemap(batch)
         })
     };
+
+    {
+        let publisher = publisher.clone();
+        tokio::spawn(async move {
+            loop {
+                report_agent_status(&publisher, "running").await;
+                tokio::time::sleep(Duration::from_secs(20)).await;
+            }
+        });
+    }
 
     // Say what each switch is doing, every cycle.
     //
