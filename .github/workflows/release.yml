@@ -79,7 +79,7 @@ jobs:
         run: helm package deploy/helm/lidlesseye --destination dist
 
       - name: Publish the release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           name: ${{ steps.notes.outputs.title }}
           body_path: release-notes.md
